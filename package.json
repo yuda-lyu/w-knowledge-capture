@@ -1,16 +1,16 @@
 {
   "name": "w-knowledge-capture",
-  "version": "1.0.57",
+  "version": "1.0.58",
   "main": "dist/w-knowledge-capture.umd.js",
   "dependencies": {
     "opencc-js": "^1.4.2",
-    "w-data-pipeline": "^1.0.61",
-    "w-dispatch-ai": "^1.0.122",
-    "w-dwdata-hub": "^1.0.63",
-    "w-fetch-web": "^1.0.69",
-    "w-orm-lmdb": "^1.0.90",
+    "w-data-pipeline": "^1.0.62",
+    "w-dispatch-ai": "^1.0.123",
+    "w-dwdata-hub": "^1.0.64",
+    "w-fetch-web": "^1.0.70",
+    "w-orm-lmdb": "^1.0.91",
     "w-playwright": "^1.0.7",
-    "wsemi": "^1.9.83"
+    "wsemi": "^1.9.84"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.32"
