@@ -1,6 +1,6 @@
 {
   "name": "w-knowledge-capture",
-  "version": "1.0.63",
+  "version": "1.0.64",
   "main": "dist/w-knowledge-capture.umd.js",
   "dependencies": {
     "opencc-js": "^1.4.2",
@@ -10,7 +10,7 @@
     "w-fetch-web": "^1.0.75",
     "w-orm-lmdb": "^1.0.97",
     "w-playwright": "^1.0.8",
-    "wsemi": "^1.9.90"
+    "wsemi": "^1.9.91"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.33"
