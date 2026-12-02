@@ -569,7 +569,7 @@ node src/bench/cli.mjs [--models <id,…>|free] [--cases <題組 json>] [--vocab
 - **報表**:`<out>/area-bench-<時間戳>` 之逐模型 CSV、逐案 CSV、Markdown(分數表、逐案明細、未通過原因)、JSON;逐回進度另寫 `.progress.jsonl`(中途被終止也留得下)。預設 `--out ./bench-out`(cwd)。單次報表在 `--out`;跨次之現況總表在 `--board`(上述評比表)。
 - **程式呼叫**:`runAreaBench({ models, cases, runs, aiAdapter | adapterOf, domain | domainOf, ... })`。**正式管線覆寫了提示詞者**,評分時一併給 `domain`／`domainOf`,才是量正式提示詞。
 - **分數會浮動**:每案只跑 `runs` 回,同一模型兩次評分可差 1～2 案;據以換席位前,宜加大 `--runs` 或重跑一次確認。
-- **免費額度**:opencode 免費模型有每日額度(實測於 UTC 0 時重置)。一次全量(10 模型 × 16 案 × 2 回)約 320 次呼叫;同日再跑會撞額度——CLI 不結束、以逾時回報,評分以「連續 2 回失敗停測」收場,該模型之分數無效,須隔日重跑。
+- **免費額度**:opencode 免費模型有每日額度(實測於 UTC 0 時重置)。一次全量(9 模型 × 16 案 × 2 回)約 288 次呼叫;同日再跑會撞額度——CLI 不結束、以逾時回報,評分以「連續 2 回失敗停測」收場,該模型之分數無效,須隔日重跑。
 
 ---
 

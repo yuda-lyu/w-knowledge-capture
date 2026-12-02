@@ -412,7 +412,8 @@ describe('unit-bench', function() {
         const seat = resolveSettings({}).capture.discover.ai
         assert.equal(DEFAULT_FREE_MODELS[0], seat.use, '預設席位之首選(capture.discover.ai.use)在前')
         for (const m of [seat.use, ...seat.fallback]) assert.ok(DEFAULT_FREE_MODELS.includes(m), `預設席位成員 ${m} 須在受測名單內`)
-        assert.deepEqual(DEFAULT_FREE_MODELS.slice(0, 3), ['oc:opencode/mimo-v2.6-flash-free', 'oc:opencode/big-pickle', 'oc:opencode/beam-free'])
+        // 規則:首選在前、其餘依目錄順序(見 DEFAULT_FREE_MODELS 之 JSDoc)——前三條取自預設席位首選與目錄推得者之順序,不另抄 id 字面(目錄下架條目時不須同步改此行)
+        assert.deepEqual(DEFAULT_FREE_MODELS.slice(0, 3), [seat.use, ...freeModelsOf().filter((x) => x !== seat.use)].slice(0, 3))
         assert.deepEqual(freeModelsOf([{ id: 'a-free', kind: 'opencode' }, { id: 'b', model: 'x-free', kind: 'opencode' }, { id: 'c', kind: 'claude' }, { id: 'd-free', kind: 'api-typesafe-systemone' }]), ['a-free', 'b'])
     })
 

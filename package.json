@@ -1,11 +1,11 @@
 {
   "name": "w-knowledge-capture",
-  "version": "1.0.68",
+  "version": "1.0.69",
   "main": "dist/w-knowledge-capture.umd.js",
   "dependencies": {
     "opencc-js": "^1.4.2",
     "w-data-pipeline": "^1.0.71",
-    "w-dispatch-ai": "^1.0.133",
+    "w-dispatch-ai": "^1.0.134",
     "w-dwdata-hub": "^1.0.73",
     "w-fetch-web": "^1.0.79",
     "w-orm-lmdb": "^1.0.101",

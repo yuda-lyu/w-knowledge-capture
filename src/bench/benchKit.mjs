@@ -104,9 +104,9 @@ function isSubscriptionEntry(p) {
  *
  * 判準(與 freeModelsOf 同一判準):條目 id 或 model 含「free」(免費模型之命名慣例),另加 oc:opencode/big-pickle(定價為免費而命名不帶 free);
  * 排除非文字生成之決策模型(kind 'api-typesafe-systemone');排除走付費訂閱額度之條目(ocgo: OpenCode Go 月費訂閱,須持已訂閱之金鑰
- * OPENCODE_GO_KEYS,其 beam-free、iceman-contributor-free 雖帶 free 字樣但屬訂閱方案內之限時免費期,見 isSubscriptionEntry)。
+ * OPENCODE_GO_KEYS,其 iceman-contributor-free 雖帶 free 字樣但屬訂閱方案內之限時免費期,見 isSubscriptionEntry)。
  * 現存免費池條目皆為 provider opencode、useStoredAuth false、無 envVar(匿名可跑)。目錄隨模型輪替增刪,升級 w-dispatch-ai 後須以 freeModelsOf 比對本清單
- * (單元測試據此抓漂移;本清單對照 w-dispatch-ai 1.0.128 之目錄)。zen: 開頭之條目走 REST 並宣告金鑰變數,未給金鑰時調度層判為不可用
+ * (單元測試據此抓漂移;本清單對照 w-dispatch-ai 1.0.134 之目錄)。zen: 開頭之條目走 REST 並宣告金鑰變數,未給金鑰時調度層判為不可用
  * (該模型各回記未呼叫;目錄目前無 zen: 之免費文字生成條目)。
  * 末兩條 iceman-free、seaglass-alpha-free 為上游目錄殿後之條目:上游載明其免費期間資料保留並用於改進模型,自備題組(--cases)含敏感內容時以 --models 另列受測名單、不用預設。
  * 可覆寫:runBench 之 models、命令列之 --models;角色另有其席位順序者以角色定義之 models 給
@@ -116,7 +116,6 @@ function isSubscriptionEntry(p) {
 export const DEFAULT_FREE_MODELS = Object.freeze([
     'oc:opencode/mimo-v2.6-flash-free',
     'oc:opencode/big-pickle',
-    'oc:opencode/beam-free',
     'oc:opencode/deepseek-v4.1-flash-free',
     'oc:opencode/hy4-flash-free',
     'oc:opencode/flint-40b-free',

@@ -1657,7 +1657,7 @@ area＝領域發現之提示詞;末參數 ctx 為 { kbLabel, domain, contract, d
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line152">line 152</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line151">line 151</a>
     </li></ul></dd>
     
 
@@ -1724,7 +1724,7 @@ area＝領域發現之提示詞;末參數 ctx 為 { kbLabel, domain, contract, d
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line149">line 149</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line148">line 148</a>
     </li></ul></dd>
     
 
@@ -2003,7 +2003,7 @@ area＝領域發現之提示詞;末參數 ctx 為 { kbLabel, domain, contract, d
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line618">line 618</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line617">line 617</a>
     </li></ul></dd>
     
 
@@ -2405,7 +2405,7 @@ area＝領域發現之提示詞;末參數 ctx 為 { kbLabel, domain, contract, d
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line160">line 160</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line159">line 159</a>
     </li></ul></dd>
     
 
@@ -3606,7 +3606,7 @@ hygiene(孤兒回收)與 areas(領域清單)為機制性子階段、無動作鏈
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line172">line 172</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line171">line 171</a>
     </li></ul></dd>
     
 
@@ -3753,7 +3753,7 @@ hygiene(孤兒回收)與 areas(領域清單)為機制性子階段、無動作鏈
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line178">line 178</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line177">line 177</a>
     </li></ul></dd>
     
 
@@ -5100,7 +5100,7 @@ hygiene(孤兒回收)與 areas(領域清單)為機制性子階段、無動作鏈
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line182">line 182</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line181">line 181</a>
     </li></ul></dd>
     
 
@@ -5242,9 +5242,9 @@ hygiene(孤兒回收)與 areas(領域清單)為機制性子階段、無動作鏈
     <dd class="tag-description"><ul class="dummy"><li><p>預設受測名單:w-dispatch-ai 內建目錄(src/providers.mjs)之免費文字生成條目;受測順序為預設領域發現席位之首選(capture.discover.ai 之 use)在前,其餘依目錄順序</p>
 <p>判準(與 freeModelsOf 同一判準):條目 id 或 model 含「free」(免費模型之命名慣例),另加 oc:opencode/big-pickle(定價為免費而命名不帶 free);
 排除非文字生成之決策模型(kind 'api-typesafe-systemone');排除走付費訂閱額度之條目(ocgo: OpenCode Go 月費訂閱,須持已訂閱之金鑰
-OPENCODE_GO_KEYS,其 beam-free、iceman-contributor-free 雖帶 free 字樣但屬訂閱方案內之限時免費期,見 isSubscriptionEntry)。
+OPENCODE_GO_KEYS,其 iceman-contributor-free 雖帶 free 字樣但屬訂閱方案內之限時免費期,見 isSubscriptionEntry)。
 現存免費池條目皆為 provider opencode、useStoredAuth false、無 envVar(匿名可跑)。目錄隨模型輪替增刪,升級 w-dispatch-ai 後須以 freeModelsOf 比對本清單
-(單元測試據此抓漂移;本清單對照 w-dispatch-ai 1.0.128 之目錄)。zen: 開頭之條目走 REST 並宣告金鑰變數,未給金鑰時調度層判為不可用
+(單元測試據此抓漂移;本清單對照 w-dispatch-ai 1.0.134 之目錄)。zen: 開頭之條目走 REST 並宣告金鑰變數,未給金鑰時調度層判為不可用
 (該模型各回記未呼叫;目錄目前無 zen: 之免費文字生成條目)。
 末兩條 iceman-free、seaglass-alpha-free 為上游目錄殿後之條目:上游載明其免費期間資料保留並用於改進模型,自備題組(--cases)含敏感內容時以 --models 另列受測名單、不用預設。
 可覆寫:runBench 之 models、命令列之 --models;角色另有其席位順序者以角色定義之 models 給</p></li></ul></dd>
@@ -5296,9 +5296,9 @@ OPENCODE_GO_KEYS,其 beam-free、iceman-contributor-free 雖帶 free 字樣但�
     <p>預設受測名單:w-dispatch-ai 內建目錄(src/providers.mjs)之免費文字生成條目;受測順序為預設領域發現席位之首選(capture.discover.ai 之 use)在前,其餘依目錄順序</p>
 <p>判準(與 freeModelsOf 同一判準):條目 id 或 model 含「free」(免費模型之命名慣例),另加 oc:opencode/big-pickle(定價為免費而命名不帶 free);
 排除非文字生成之決策模型(kind 'api-typesafe-systemone');排除走付費訂閱額度之條目(ocgo: OpenCode Go 月費訂閱,須持已訂閱之金鑰
-OPENCODE_GO_KEYS,其 beam-free、iceman-contributor-free 雖帶 free 字樣但屬訂閱方案內之限時免費期,見 isSubscriptionEntry)。
+OPENCODE_GO_KEYS,其 iceman-contributor-free 雖帶 free 字樣但屬訂閱方案內之限時免費期,見 isSubscriptionEntry)。
 現存免費池條目皆為 provider opencode、useStoredAuth false、無 envVar(匿名可跑)。目錄隨模型輪替增刪,升級 w-dispatch-ai 後須以 freeModelsOf 比對本清單
-(單元測試據此抓漂移;本清單對照 w-dispatch-ai 1.0.128 之目錄)。zen: 開頭之條目走 REST 並宣告金鑰變數,未給金鑰時調度層判為不可用
+(單元測試據此抓漂移;本清單對照 w-dispatch-ai 1.0.134 之目錄)。zen: 開頭之條目走 REST 並宣告金鑰變數,未給金鑰時調度層判為不可用
 (該模型各回記未呼叫;目錄目前無 zen: 之免費文字生成條目)。
 末兩條 iceman-free、seaglass-alpha-free 為上游目錄殿後之條目:上游載明其免費期間資料保留並用於改進模型,自備題組(--cases)含敏感內容時以 --models 另列受測名單、不用預設。
 可覆寫:runBench 之 models、命令列之 --models;角色另有其席位順序者以角色定義之 models 給</p>
@@ -5473,7 +5473,7 @@ OPENCODE_GO_KEYS,其 beam-free、iceman-contributor-free 雖帶 free 字樣但�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line188">line 188</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line187">line 187</a>
     </li></ul></dd>
     
 
@@ -8001,7 +8001,7 @@ env 為 createContentGate 於建構期正規化之門檻與樣式(opt)加每篇�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line621">line 621</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line620">line 620</a>
     </li></ul></dd>
     
 
@@ -11078,7 +11078,7 @@ idahostatesman 780 字皆為 404 頁);只比對標題與正文開頭 1,200 字(�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line175">line 175</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line174">line 174</a>
     </li></ul></dd>
     
 
@@ -11145,7 +11145,7 @@ idahostatesman 780 字皆為 404 頁);只比對標題與正文開頭 1,200 字(�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line155">line 155</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line154">line 154</a>
     </li></ul></dd>
     
 
@@ -11212,7 +11212,7 @@ idahostatesman 780 字皆為 404 頁);只比對標題與正文開頭 1,200 字(�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line166">line 166</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line165">line 165</a>
     </li></ul></dd>
     
 
@@ -11279,7 +11279,7 @@ idahostatesman 780 字皆為 404 頁);只比對標題與正文開頭 1,200 字(�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line163">line 163</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line162">line 162</a>
     </li></ul></dd>
     
 
@@ -11491,7 +11491,7 @@ idahostatesman 780 字皆為 404 頁);只比對標題與正文開頭 1,200 字(�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line169">line 169</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line168">line 168</a>
     </li></ul></dd>
     
 
@@ -14154,7 +14154,7 @@ console.log(report.ok)</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1426">line 1426</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1425">line 1425</a>
     </li></ul></dd>
     
 
@@ -14228,7 +14228,7 @@ console.log(opt.flag, opt.key, opt.help, opt.parse('8', '--batch'))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1269">line 1269</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1268">line 1268</a>
     </li></ul></dd>
     
 
@@ -16267,7 +16267,7 @@ console.log(halted, out.stats, patches[0].status, patches[0].skipKind)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1373">line 1373</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1372">line 1372</a>
     </li></ul></dd>
     
 
@@ -16407,7 +16407,7 @@ console.log(halted, out.stats, patches[0].status, patches[0].skipKind)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1257">line 1257</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1256">line 1256</a>
     </li></ul></dd>
     
 
@@ -16480,7 +16480,7 @@ console.log(halted, out.stats, patches[0].status, patches[0].skipKind)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1300">line 1300</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1299">line 1299</a>
     </li></ul></dd>
     
 
@@ -26665,7 +26665,7 @@ violations:[{ id, detail }], undetermineds:[{ id, detail }], waiveds:[{ id, deta
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1441">line 1441</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1440">line 1440</a>
     </li></ul></dd>
     
 
@@ -27115,7 +27115,7 @@ console.log(row[0], row[1], row[4], row[5])
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line637">line 637</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line636">line 636</a>
     </li></ul></dd>
     
 
@@ -27819,7 +27819,7 @@ console.log(benchModelsCsv(result, role).split('\n')[1].split(',').slice(0, 4))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1409">line 1409</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1408">line 1408</a>
     </li></ul></dd>
     
 
@@ -28064,7 +28064,7 @@ try { benchPintOf(0, 3, 'batch') } catch (e) { console.log(e.message) }
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line702">line 702</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line701">line 701</a>
     </li></ul></dd>
     
 
@@ -28228,7 +28228,7 @@ try { benchPintOf(0, 3, 'batch') } catch (e) { console.log(e.message) }
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1485">line 1485</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1484">line 1484</a>
     </li></ul></dd>
     
 
@@ -28404,7 +28404,7 @@ console.log(lines[lines.length - 1])
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1387">line 1387</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1386">line 1386</a>
     </li></ul></dd>
     
 
@@ -31383,7 +31383,7 @@ errorType budget／aborted</p></li></ul></dd>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line964">line 964</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line963">line 963</a>
     </li></ul></dd>
     
 
@@ -33729,7 +33729,7 @@ console.log(captureSummaryOf({ listFetch: reports.listFetch }) === '')
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line716">line 716</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line715">line 715</a>
     </li></ul></dd>
     
 
@@ -37324,7 +37324,7 @@ console.log(classifyFetch({ ok: false, reason: 'empty', fetcherId: 'article' }).
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1454">line 1454</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1453">line 1453</a>
     </li></ul></dd>
     
 
@@ -54249,7 +54249,7 @@ cases(同頁之案), roleOpt }。
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line258">line 258</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line257">line 257</a>
     </li></ul></dd>
     
 
@@ -59535,7 +59535,7 @@ console.log(r.text, r.from, r.currentPage, await docTextOf({ docs }, 'd1'))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1354">line 1354</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1353">line 1353</a>
     </li></ul></dd>
     
 
@@ -59744,7 +59744,7 @@ console.log([need(null), need({}), need({ buildPrompt() {} }), need({ buildPromp
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line463">line 463</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line462">line 462</a>
     </li></ul></dd>
     
 
@@ -59927,7 +59927,7 @@ base:opt.domain 給了即用之;opt.vocab 給了以 domainOf(vocab) 建;皆未�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line727">line 727</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line726">line 726</a>
     </li></ul></dd>
     
 
@@ -66255,7 +66255,7 @@ console.log(r.kept.map((x) => x.id), r.dropped)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line138">line 138</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line137">line 137</a>
     </li></ul></dd>
     
 
@@ -68761,7 +68761,7 @@ console.log(src.name, src.kind, src.origin, src.enabled)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1281">line 1281</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1280">line 1280</a>
     </li></ul></dd>
     
 
@@ -72228,7 +72228,7 @@ console.log(r.fresh.map((x) => x.title), r.invalid.length, r.dupInBatch, r.dropp
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1330">line 1330</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1329">line 1329</a>
     </li></ul></dd>
     
 
@@ -76282,7 +76282,7 @@ console.log(judgeArticleRefetch(doc, { ok: false, reason: 'timeout', message: 'x
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line670">line 670</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line669">line 669</a>
     </li></ul></dd>
     
 
@@ -80155,7 +80155,7 @@ try { loadAreaCases('./no-such-cases.json') } catch (e) { console.log(e.message.
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line591">line 591</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line590">line 590</a>
     </li></ul></dd>
     
 
@@ -83072,7 +83072,7 @@ console.log(maxPromptCharsOf({ id: 'agy:g', kind: 'antigravity', maxPromptChars:
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1008">line 1008</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1007">line 1007</a>
     </li></ul></dd>
     
 
@@ -88444,7 +88444,7 @@ console.log(normalizeUrl(undefined))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line924">line 924</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line923">line 923</a>
     </li></ul></dd>
     
 
@@ -91913,7 +91913,7 @@ console.log(f('v'), overridablePrompt({ a: null }, 'a', (x) => `p:${x}`)('v'))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line783">line 783</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line782">line 782</a>
     </li></ul></dd>
     
 
@@ -92260,7 +92260,7 @@ console.log(typeof gz, unpackText(gz), JSON.stringify(packText('')))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1315">line 1315</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1314">line 1314</a>
     </li></ul></dd>
     
 
@@ -93103,7 +93103,7 @@ console.log(m.get('2401.01234v2').title, m.get('2401.01234').title)
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1530">line 1530</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1529">line 1529</a>
     </li></ul></dd>
     
 
@@ -97236,7 +97236,7 @@ console.log(pickKeyedJson('{"result":{"verdicts":[]}}', ['verdicts']))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1039">line 1039</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1038">line 1038</a>
     </li></ul></dd>
     
 
@@ -98418,7 +98418,7 @@ try { pkgIdOf('not a url') } catch (e) { console.log(e.message) } //誤給路徑
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line885">line 885</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line884">line 884</a>
     </li></ul></dd>
     
 
@@ -101084,7 +101084,7 @@ route?:{ action:'final'|'browser'|'refetch'|'retry', cls, why }(violation 才有
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line795">line 795</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line794">line 794</a>
     </li></ul></dd>
     
 
@@ -102332,7 +102332,7 @@ console.log(await probeSiteFeed({ type: 'keyword', value: '黑洞光譜' }, {}))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line480">line 480</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line479">line 479</a>
     </li></ul></dd>
     
 
@@ -105533,7 +105533,7 @@ console.log(queueAge([{ collectedAt: '2026-09-01T00:00:00Z' }, { collectedAt: ''
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1592">line 1592</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1591">line 1591</a>
     </li></ul></dd>
     
 
@@ -108057,7 +108057,7 @@ let j = readRunSummary('./log/20260921/20260921120000-run.json')</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1613">line 1613</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1612">line 1612</a>
     </li></ul></dd>
     
 
@@ -108269,7 +108269,7 @@ let j = readRunSummary('./log/20260921/20260921120000-run.json')</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line909">line 909</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line908">line 908</a>
     </li></ul></dd>
     
 
@@ -120432,7 +120432,7 @@ byClass:Object, sample:Array(前 5 筆 url) }</p>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line758">line 758</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line757">line 757</a>
     </li></ul></dd>
     
 
@@ -124083,7 +124083,7 @@ console.log(r.report.files.md)</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1083">line 1083</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1082">line 1082</a>
     </li></ul></dd>
     
 
@@ -124924,7 +124924,7 @@ runBench(每回結果一完成即附寫逐回進度檔) → 寫報表 → (--boa
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1643">line 1643</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1642">line 1642</a>
     </li></ul></dd>
     
 
@@ -126778,7 +126778,7 @@ emit 衍生之訊息入佇列於後續波次處理;stats／fails／errors 之加
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1018">line 1018</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1017">line 1017</a>
     </li></ul></dd>
     
 
@@ -135104,7 +135104,7 @@ console.log(sourceStopReasonOf({ failCount: 8 }, { maxConsecFails: 0 }))
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line770">line 770</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line769">line 769</a>
     </li></ul></dd>
     
 
@@ -145121,7 +145121,7 @@ console.log(await syncSeedAreas(areas, [['黑洞光譜', 'black hole spectra']],
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line1000">line 1000</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line999">line 999</a>
     </li></ul></dd>
     
 
@@ -145608,7 +145608,7 @@ console.log(await syncSeedAreas(areas, [['黑洞光譜', 'black hole spectra']],
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line446">line 446</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line445">line 445</a>
     </li></ul></dd>
     
 
@@ -149202,7 +149202,7 @@ OpenAlex 回 429 時 reason 為固定訊息 OPENALEX_QUOTA_MESSAGE 並另帶 quo
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line518">line 518</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line517">line 517</a>
     </li></ul></dd>
     
 
@@ -149618,7 +149618,7 @@ try { validateBenchCases(role, [{ id: 't1', input: { text: '黑洞光譜' }, exp
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line935">line 935</a>
+        <a href="bench_benchKit.mjs.html">bench/benchKit.mjs</a>, <a href="bench_benchKit.mjs.html#line934">line 934</a>
     </li></ul></dd>
     
 
@@ -153985,7 +153985,7 @@ let file = writeRunSummary({ dir: './log', stamp: '20260921120000', summary: { a
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 02 2026 10:20:44 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 02 2026 11:54:25 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
