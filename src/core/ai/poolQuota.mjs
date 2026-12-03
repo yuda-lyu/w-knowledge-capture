@@ -45,8 +45,11 @@ export function defaultOpencodeLog() {
     return path.join(os.homedir(), '.local', 'share', 'opencode', 'log', 'opencode.log')
 }
 
+/** 一日之毫秒數(JS 時間無閏秒,UTC 日界恆為其整數倍) */
+const DAY_MS = 86400_000
+
 /**
- * 本日額度週期之起點:最近一次(含當下)之 UTC resetUtcHour 時整
+ * 本日額度週期之起點:最近一次(含當下)之 UTC resetUtcHour 時整(與主機時區無關)
  *
  * @param {Number} nowMs 輸入當下時刻毫秒數
  * @param {Integer} [resetUtcHour=0] 輸入每日重置之 UTC 小時(0～23；UTC 0 時即 UTC+8 之 08:00)，非 0～23 之整數視為 0
@@ -57,10 +60,10 @@ export function defaultOpencodeLog() {
  */
 export function resetStartMs(nowMs, resetUtcHour = 0) {
     const h = Number.isInteger(resetUtcHour) && resetUtcHour >= 0 && resetUtcHour <= 23 ? resetUtcHour : 0
-    const d = new Date(nowMs)
-    let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), h)
-    if (t > nowMs) t -= 86400e3
-    return t
+    // 只做毫秒整除,不拆曆法欄位再組(Date.UTC 會把年份 0～99 當作 19xx);經 Date 者:非法或超出可表示範圍得 NaN
+    const dayStart = Math.floor(new Date(nowMs).getTime() / DAY_MS) * DAY_MS // 當日 UTC 0 時
+    const t = new Date(dayStart + h * 3_600_000).getTime()
+    return t > nowMs ? t - DAY_MS : t
 }
 
 /**

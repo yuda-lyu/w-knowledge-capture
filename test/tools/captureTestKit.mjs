@@ -7,11 +7,15 @@
 //   ③不做本機網路探測(netGuard:null;斷網情境由測試明給真探測器指向死埠)
 //   ④孤兒瀏覽器回收一律關閉(capture.browser.hygiene:它掃整台機器之行程,測試不可殺掉使用者或他專案之行程);
 //     Camofox 預設關閉(capture.browser.camofox.enabled:避免與他處搶其伺服器埠)。
+// 【瀏覽器】預設測試不啟動系統安裝版瀏覽器:瀏覽器案以 useHeadlessShell 改走 Playwright 受管之 headless shell;
+//   系統 Chrome 之真實路徑只在 WKC_REAL_CHROME=1 時跑(assertChromeInstalled)。
 // 【暫存】test/_tmp 已入 .gitignore;各測試自建專用資料夾、測完即刪。
 // 【位置無關之共用件在 testKit】日誌之替身、暫存根、概念折疊之還原、子階段 report 與其斷言、集合之開關、AI 調度層之替身、設定覆寫之深層合併等取
 //   ./testKit.mjs(各套件同一份),本檔轉出之;本檔只放抓取之整合測試專屬者。
 
+import fs from 'node:fs'
 import wpw from 'w-playwright'
+import { runBrowserCli } from '../../src/fetchers/browserFetcher.mjs'
 import { createKnowledgeCapture } from '../../src/createKnowledgeCapture.mjs'
 import { resolveSettings } from '../../src/core/settingsDefault.mjs'
 import { expandDirs } from '../../src/core/dirs.mjs'
@@ -124,15 +128,70 @@ export function findSystemChrome() {
 }
 
 /**
- * 須有系統 Chrome 之測試的前置檢查:找不到即明確失敗並說明(不靜默略過——略過會使瀏覽器階梯之真實路徑在無 Chrome 環境從未被驗過)
+ * 是否明示開啟「啟動系統安裝版 Chrome」之測試(環境變數 WKC_REAL_CHROME=1;未設者預設測試不啟動任何安裝版瀏覽器)
  *
- * @throws {Error} 找不到系統 Chrome 時拋出
+ * @returns {Boolean} 回傳是否開啟
  */
-export function assertChromeInstalled() {
+export const realChromeEnabled = () => process.env.WKC_REAL_CHROME === '1'
+
+/**
+ * 須啟動系統 Chrome 之測試的前置檢查:未明示開啟(WKC_REAL_CHROME=1)即略過並印原因;已開啟而找不到系統 Chrome 即明確失敗
+ *
+ * @param {Object} ctx 輸入 mocha 之測試或鉤子 this(取 skip)
+ * @throws {Error} 已開啟而找不到系統 Chrome 時拋出
+ */
+export function assertChromeInstalled(ctx) {
+    if (!realChromeEnabled()) {
+        console.log('    略過：未設 WKC_REAL_CHROME=1（本案啟動系統安裝版 Google Chrome）')
+        ctx.skip()
+    }
     if (!findSystemChrome()) {
-        throw new Error('本機找不到系統 Google Chrome：瀏覽器階梯之 Playwright 階以 channel:\'chrome\' 啟動系統 Chrome，須先安裝才能驗證瀏覽器分流之真實路徑（本測試不略過）')
+        throw new Error('本機找不到系統 Google Chrome：WKC_REAL_CHROME=1 時以 channel:\'chrome\' 啟動系統 Chrome 驗證瀏覽器階梯之真實路徑，須先安裝')
     }
 }
 
+/** 改走 headless shell 之子行程預載件(file URL) */
+const HEADLESS_PRELOAD = new URL('./headlessShellPreload.mjs', import.meta.url).href
+
+/**
+ * 本行程其後啟動之子行程一律掛上 headlessShellPreload(瀏覽器改走 headless shell、安裝版攔下;紀錄寫入 logFile)
+ *
+ * @param {String} logFile 輸入紀錄檔路徑
+ * @returns {Function} 回傳還原函數(還原 NODE_OPTIONS 與 WKC_BROWSER_LOG)
+ */
+export function useHeadlessShell(logFile) {
+    const keys = ['NODE_OPTIONS', 'WKC_BROWSER_LOG']
+    const saved = keys.map((k) => process.env[k])
+    process.env.NODE_OPTIONS = [saved[0], `--import=${HEADLESS_PRELOAD}`].filter(Boolean).join(' ')
+    process.env.WKC_BROWSER_LOG = logFile
+    return () => keys.forEach((k, i) => {
+        if (saved[i] === undefined) delete process.env[k]
+        else process.env[k] = saved[i]
+    })
+}
+
+/**
+ * 讀 headlessShellPreload 之紀錄
+ *
+ * @param {String} logFile 輸入紀錄檔路徑
+ * @returns {Array<Object>} 回傳紀錄列(檔不存在回空陣列)
+ */
+export const browserLogOf = (logFile) => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
+
+/**
+ * 確認瀏覽器階梯之子行程確已掛上替身,未掛上即拋(使其後之瀏覽器案不執行);以空階梯走一次正式之子行程路徑,不啟動任何瀏覽器
+ *
+ * @param {String} logFile 輸入紀錄檔路徑(須已以 useHeadlessShell 掛上)
+ * @param {String} tmpDir 輸入暫存目錄
+ * @returns {Promise}
+ * @throws {Error} 子行程未載入替身時拋出
+ */
+export async function assertHeadlessShellActive(logFile, tmpDir) {
+    const n0 = browserLogOf(logFile).filter((r) => r.kind === 'preload' && r.cli).length
+    const r = await runBrowserCli('https://wiring.test/canary', [], { capture: {}, tmpDir, tag: 'canary' })
+    const n1 = browserLogOf(logFile).filter((x) => x.kind === 'preload' && x.cli).length
+    if (n1 <= n0) throw new Error(`瀏覽器子行程未掛上 headlessShellPreload，停止瀏覽器案（以免啟動安裝版瀏覽器）：${JSON.stringify(r).slice(0, 300)}`)
+}
+
 // 預設匯出只列本檔定義或匯入之名;自 testKit 轉出之共用件(recLog、removeRoots、resetConceptFold、subReport、assertSubStagesOk、withStores、deepMerge)請具名匯入
-export default { PKG_ROOT, settingsOf, tmpRoot, quiet, silentLog, stubAdapter, noAiAdapter, buildTestCapture, byUrl, docAtOf, findSystemChrome, assertChromeInstalled }
+export default { PKG_ROOT, settingsOf, tmpRoot, quiet, silentLog, stubAdapter, noAiAdapter, buildTestCapture, byUrl, docAtOf, findSystemChrome, realChromeEnabled, assertChromeInstalled, useHeadlessShell, browserLogOf, assertHeadlessShellActive }

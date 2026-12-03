@@ -4,9 +4,13 @@
 //   把「替身收到的合併後選項」逐筆追加至 WK_WPW_LOG 指向之檔(一行一筆 JSON),再拋錯拒絕啟動——測試據以斷言啟動點確經 w-playwright 且選項含守門。
 // 用法:node --import <本檔之 file URL> <fetch_web_cli.mjs> <url> <optsFile> <outputPath>,環境變數 WK_WPW_LOG=<記錄檔路徑>
 // 載不到 w-playwright 時本件即拋錯、子行程於載入階段結束(未執行任何啟動)
+// 另掛 installedBrowserGuard:替身未生效(例如依賴樹出現第二份 w-playwright)時安裝版瀏覽器仍起不了行程
 
 import fs from 'fs'
 import wpw from 'w-playwright'
+import { blockInstalledBrowsers } from './installedBrowserGuard.mjs'
+
+blockInstalledBrowsers()
 
 const logFile = process.env.WK_WPW_LOG
 if (!logFile) throw new Error('wpwFakeLaunch: 須以環境變數 WK_WPW_LOG 給記錄檔路徑')

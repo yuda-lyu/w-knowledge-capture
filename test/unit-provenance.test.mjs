@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as Entry from '../src/WKnowledgeCapture.mjs'
 import { tmpRoot } from './tools/captureTestKit.mjs'
 import { removeRoots, msgOf } from './tools/testKit.mjs'
+import { FIXED_ZONES, runInZone } from './tools/tzRunner.mjs'
 
 // 以命名空間取用:未實作時各案各自失敗(TypeError),而非整檔載入失敗
 const { makeProduced, appendProduced, pkgIdOf } = Entry
@@ -155,6 +156,44 @@ describe('unit-provenance', function() {
             assert.equal(makeProduced(single({ at: '2026-01-02T03:04:05+08:00' })).at, '2026-01-02T03:04:05+08:00')
             assert.equal(makeProduced(single({ at: '2026-08-18T04:00:00+00:00' })).at, '2026-08-18T04:00:00+00:00')
             assert.equal(makeProduced(single({ v: 1 })).v, 1)
+        })
+
+        it('at 之曆法邊界:閏日(含年份 0000、400 年規則)、兩位數年份、跨年、偏移上下限皆原樣保留', () => {
+            // 規則:格里曆、年份 0000～9999;時分秒 ≤ 23/59/59;偏移 ≤ 23:59、符號 ± 皆可
+            for (const at of ['2024-02-29T00:00:00+08:00', '2000-02-29T12:00:00+08:00', '0000-02-29T12:00:00+08:00', '0050-02-28T12:00:00+08:00', '0099-12-31T23:59:59+00:00',
+                '9999-12-31T23:59:59+23:59', '2026-01-01T00:00:00-00:00', '2026-12-31T23:59:59+14:00', '2026-03-08T02:30:00-05:00']) {
+                assert.equal(makeProduced(single({ at })).at, at, at)
+            }
+        })
+
+        it('at 不存在之日期、越界之時分秒與偏移、非本格式之時區寫法一律拒收(訊息同其他格式不符)', () => {
+            const MSG = 'invalid o.at: must be a local-time ISO string YYYY-MM-DDTHH:mm:ss±hh:mm'
+            for (const at of ['2023-02-29T00:00:00+08:00', '1900-02-29T00:00:00+08:00', '0100-02-29T00:00:00+08:00', '2026-04-31T00:00:00+08:00', '2026-00-10T00:00:00+08:00', '2026-13-01T00:00:00+08:00',
+                '2026-01-00T00:00:00+08:00', '2026-01-32T00:00:00+08:00', '2026-01-01T24:00:00+08:00', '2026-01-01T23:60:00+08:00', '2026-01-01T23:59:60+08:00',
+                // 偏移越界與非本格式:時區判定較寬之函數(收 'Z'、'|08:00'、'+99:99')不得拿來取代本判定
+                '2026-01-01T00:00:00+24:00', '2026-01-01T00:00:00+08:60', '2026-01-01T00:00:00+99:99', '2026-01-01T00:00:00|08:00', '2026-01-01T00:00:00Z',
+                '2026-01-01T00:00:00+0800', '2026-01-01 00:00:00+08:00', '2026-01-01T00:00:00.000+08:00', '2026-01-01T00:00:00+08:00\n', '10000-01-01T00:00:00+08:00']) {
+                assert.equal(msgOf(() => makeProduced(single({ at }))), MSG, JSON.stringify(at))
+            }
+        })
+
+        it('at 未給:各時區之偏移隨主機本地時區(子行程以 TZ 指定時區並確認偏移已生效;時刻為現在)', () => {
+            const sign = (off) => `${off < 0 ? '-' : '+'}${String(Math.floor(Math.abs(off) / 60)).padStart(2, '0')}:${String(Math.abs(off) % 60).padStart(2, '0')}`
+            for (const [zone, offset] of FIXED_ZONES) {
+                const r = runInZone(zone, 'produced-now')
+                assert.equal(r.offset, offset, `前提：子行程時區 ${zone} 之偏移須已生效`)
+                // 規則(規格 §5.1):at 未給取現在,機器本地時區 ISO(YYYY-MM-DDTHH:mm:ss±hh:mm)
+                assert.match(r.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/, zone)
+                assert.equal(r.at.slice(-6), sign(offset), `${zone}：${r.at}`)
+                const t = Date.parse(r.at)
+                assert.ok(t >= r.before - 1000 && t <= r.after, `${zone}：at 應為現在(取至秒)：${r.at}`)
+            }
+        })
+
+        it('at 未給:取呼叫當下之本機時區(同一行程內時區改變即隨之改變)', () => {
+            const rows = runInZone('UTC', 'produced-switch', ['UTC', 'Asia/Taipei', 'America/Phoenix'])
+            assert.deepEqual(rows.map((x) => x.offset), [0, 480, -420], '前提：同一行程內之時區切換已生效')
+            assert.deepEqual(rows.map((x) => x.at.slice(-6)), ['+00:00', '+08:00', '-07:00'])
         })
 
         it('不改輸入、不與輸入共享參考:輸入深度凍結後仍可組出;輸出之 steps／failures 為新物件(規格 §5.1:下游以此組,不自行拼物件)', () => {

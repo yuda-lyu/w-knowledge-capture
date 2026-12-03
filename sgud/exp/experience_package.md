@@ -60,3 +60,15 @@
 - **修前不得跑真瀏覽器,修前紅要換法**:舊版 w-fetch-web 直接以 playwright 啟動真 Chrome,修前對照不可跑。修前紅取:接線測試因 `w-playwright` 未安裝而載入失敗(`ERR_MODULE_NOT_FOUND`,不啟動任何東西)、`isEnvFailure` 案對舊正則紅(純函數)、`unit-package` ⑤ 對舊 `package.json` 紅。修前基線只跑不啟動真瀏覽器的檔(排除 `unit-flow-capture`)。
 - **`dependencies` 對帳規則要有明列例外**:`unit-package` ⑤ 原規定 `dependencies` 皆須被 `src/` import;`w-playwright` 是 dist 打包 w-fetch-web 原始碼後在執行期 require 的外部件(`gDistRollup` 的 `external`),`src/` 不 import。以 `DIST_EXTERNAL_ONLY` 明列(並斷言列者確在 `dependencies`、確不被 `src/` 使用),而不是放寬整條規則。
 - **同一依賴樹會有第二份 playwright-core**:Camofox(Firefox 系)自帶 `playwright-core@1.65.0`(頂層),w-playwright 精確釘的 1.64.1 在 `node_modules/w-playwright/node_modules/`;兩者並存屬正常——前者不啟動 Chromium、不受守門約束。盤點 R-PW-ONLY 時只看本套件自己的 import 與宣告,不看 `node_modules` 內的 playwright-core 份數。
+
+## 38. 日期處理改用 wsemi 與預設測試不啟動安裝版瀏覽器(2026-12-04;CAPX-14、CAPX-15)
+
+- **跑任何一次測試之前先裝攔截**:舊版 `unit-flow-capture` 一跑就啟動系統 Chrome(7 次),「改前基準」也不例外。基準以 `NODE_OPTIONS=--import=<暫存預載件>` 跑:攔 `ChildProcess.prototype.spawn`(含 `spawnSync`、`execFileSync`)拒起安裝版瀏覽器,瀏覽器 CLI 子行程另用 `setBrowserTypeForTest` 之 `next()` 改走 headless shell——未改任何受版控檔即得到「改前全綠」與「改前有 7 次要求系統 Chrome」之證據。自檢預載件只用不存在之路徑(`C:\...\chrome.exe`),不啟動任何東西。
+- **守門要「整檔預設開、例外才關」**:先做成每個瀏覽器 describe 各掛一次,變異顯示漏掛一個就在無外層攔截之 `npm test` 啟動安裝版;改為整檔掛、只有 RC1 暫時卸下,日後新增瀏覽器案不必自掛。
+- **替身失效要失敗而不是放行**:預載件未掛上時子行程照走系統 Chrome,故開檔先以**空階梯**走一次正式子行程路徑(不啟動瀏覽器),紀錄檔沒有預載件之紀錄就中止全檔;替身層(`setBrowserTypeForTest`)失效時另有 spawn 攔截這一層。
+- **子行程啟動點之改走**:`next({ ...o, channel: 去掉, headless: true })` 讓 w-playwright 以 headless shell 重走合併(守門參數仍在);w-playwright 依 `headless` 且無 `channel` 判為 headless shell,不自動下載(`autoInstall` 預設 false)。
+- **日期改寫之對拍**:`at` 判定以全年份(0000～9999)日期窮舉＋時分秒與偏移全組合比對舊版與獨立參考解;`resetStartMs` 以毫秒隨機值＋日界 ±1 毫秒比對。唯一差異是舊版 `Date.UTC` 把年份 0～99 當 19xx——這就是修前紅的來源,其餘靠變異證明鑑別力。
+- **攔截清單要照平台寫**(外審指出):只比 `chrome.exe`／`msedge.exe` 類基名會漏掉 macOS 之「Google Chrome」「Microsoft Edge」(含空白);改為「名稱含 chrome／chromium／msedge／Microsoft Edge 且非 headless shell 即攔」,並以各平台路徑之案釘住。後備攔截也要掛到**每一個**以替身為主之啟動子行程(接線案原只掛替身,依賴樹出現第二份 w-playwright 時會真的啟動)。
+- **改寫日界算式要連邊角一起對拍**:`Math.floor((now - shift) / DAY)` 版在一般值上與舊版全同,但對紀元前之小數毫秒與 `Date` 上限當日仍不同;改為「取當日 0 時＋重置時、經 `Date` 截界、晚於當下才退一日」即逐值一致。對拍語料須含小數與可表示範圍兩端。
+- **`istimeTZ` 比想像寬**:收 `Z`、`|08:00`、`+99:99`;要嚴格之「±hh:mm」須自帶格式與範圍檢查,只把日期時分秒交給 `istime`。
+- **多時區**:子行程以 `env.TZ` 指定並斷言 `getTimezoneOffset()` 已生效(`test/tools/tzRunner.mjs`);不用 shell 之 `TZ=區/城` 前置寫法。

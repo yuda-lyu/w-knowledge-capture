@@ -1,7 +1,8 @@
 // unit-flow-capture.test.mjs — 抓取流程整合測試:以總組裝 createKnowledgeCapture 跑完整抓取物件
 //   (hygiene → seedSync → listFetch → detailFetch → docMaintain → expand → areas;孤兒瀏覽器回收於測試組裝一律關閉),
 //   網路以本機假站台(固定埠 8826;127.0.0.1 與 127.0.0.2 兩個主機名)取代:rss 抓取器、curl、Readability 正文解析、連結轉錄、feed 探測、
-//   **瀏覽器階梯(子行程 CLI＋真系統 Chrome 無頭)**皆為真實路徑,不連外網、不呼叫 AI。
+//   **瀏覽器階梯(子行程 CLI＋真瀏覽器)**皆為真實路徑,不連外網、不呼叫 AI。瀏覽器預設為 Playwright 受管之 headless shell
+//   (test/tools/headlessShellPreload.mjs 把 w-fetch-web 之系統 Chrome 啟動改走之;安裝版瀏覽器 0 次);系統 Chrome 之真實路徑只在 RC1(WKC_REAL_CHROME=1)。
 //
 // 案號即本檔規格之編號(無 A10):
 //   A1  seedSync:種子來源入 sources(id＝sourceId(kind,url)、tier 照種子、enabled)
@@ -15,7 +16,7 @@
 //       (origin frontier:site:…)、線索 done;下輪該來源被輪抓,其文章入庫並補全文
 //   A8  報告契約:抓取段 summary「來源 N 個、新文件 N、素材 N、轉錄 N、放棄 N｜線索消化 N、新來源 N[｜瀏覽器 N 試 N 成、延後 N]」;
 //       各子階段 report.ok 非 false;run.json 落地
-//   A9  瀏覽器救回:JS 渲染頁 → curl 只見空殼 → 分流 render → 子行程 CLI 以真 Chrome 無頭渲染 → raw、textFrom browser:playwright-headless
+//   A9  瀏覽器救回:JS 渲染頁 → curl 只見空殼 → 分流 render → 子行程 CLI 以真瀏覽器無頭渲染 → raw、textFrom browser:playwright-headless
 //   A12 健全閘 placeholder:curl 見「Please enable JavaScript…」佔位文(≥300 字)→ 轉瀏覽器 → 渲染後之正文 → raw
 //   A13 健全閘 paywall:訂閱牆預告 → 一輪即 dead(lastReason paywall),不進瀏覽器
 //   A14 健全閘 mojibake:ISO-8859-1 頁被 curl 以 UTF-8 解碼成亂碼 → 轉瀏覽器 → Chrome 依 charset 正確解碼 → raw
@@ -26,11 +27,13 @@
 //   A17 本機網路不通:真 netGuard 探測不可達端點 → 網路子階段略過、文件／來源／線索之計次皆不變、WARN「本機網路不通」
 //   A8b 執行摘要(run.json)與開工標記(run.start.json)之結構化內容(createKnowledgeCapture 之收尾契約)
 //   A8c 日誌契約:真實日誌檔(本流程用套件之真日誌器)之段落完成行與積壓行,以 logContract 之 CAPTURE_LOG_PARSE 解析＝run 報告之數字
-//   X1  被擋(HTTP 403):curl 被拒 → 分流 http-blocked → 轉瀏覽器(Camofox 關閉)→ 真 Chrome 救回 → raw
+//   X1  被擋(HTTP 403):curl 被拒 → 分流 http-blocked → 轉瀏覽器(Camofox 關閉)→ 瀏覽器救回 → raw
+//   RC1 系統 Chrome 真路徑(僅 WKC_REAL_CHROME=1):不掛替身,瀏覽器階梯以 channel:'chrome' 啟動系統 Chrome 無頭取得 JS 渲染頁正文
 //   X2  暫時性失敗(HTTP 503):重試類(不轉瀏覽器)、計 tries、記時間退避;退避中之下一輪不取、不發請求
 //   X3  轉址:別名網址 301 至原文、內容相同 → 同一內容只入庫一次(另一篇記 skip duplicate)
 //   X4  feed 格式:Atom(content／summary)與 RSS 之 content:encoded——內文欄優先序、去 HTML 標籤、時間轉 UTC+8
-// 前提:本機須安裝 Google Chrome(w-fetch-web 之 Playwright 階以 channel:'chrome' 啟動系統 Chrome);未安裝時 A9／A11／A12／A14／A15／X1 明確失敗並說明。
+// 前提:本機須有 Playwright 受管之 headless shell(w-playwright 之 ensureChromium,kind 'headless-shell');未安裝時 A9／A11／A12／A14／A15／X1 明確失敗並說明。
+//   本檔不自動下載瀏覽器。
 // 執行:在套件根 npx mocha test/unit-flow-capture.test.mjs(暫存 test/_tmp/flow-*-<pid>,測完即刪)
 
 import assert from 'node:assert/strict'
@@ -43,7 +46,8 @@ import { readRunSummary, readRunStart } from '../src/core/ops/runSummary.mjs'
 import { createLogger } from '../src/core/runnerPackage.mjs'
 import { docArchiveOf } from '../src/core/stores/docTexts.mjs'
 import { CAPTURE_LOG_PARSE } from '../src/logContract.mjs'
-import { tmpRoot, removeRoots, resetConceptFold, buildTestCapture, quiet, recLog, subReport, assertSubStagesOk, withStores, byUrl, docAtOf, assertChromeInstalled } from './tools/captureTestKit.mjs'
+import { tmpRoot, removeRoots, resetConceptFold, buildTestCapture, quiet, recLog, subReport, assertSubStagesOk, withStores, byUrl, docAtOf, settingsOf, assertChromeInstalled, useHeadlessShell, assertHeadlessShellActive, browserLogOf } from './tools/captureTestKit.mjs'
+import { runBrowserCli, ladderTimeoutMs } from '../src/fetchers/browserFetcher.mjs'
 import { createFakeSite, flowPages, HUGE_FEED, FEED_TAGS, ARTICLE_PHRASE, LATIN1_WORD } from './tools/fakeSite.mjs'
 
 const PORT = 8826 // 固定埠(≥8000、不隨機)
@@ -74,10 +78,21 @@ describe('unit-flow-capture', function() {
     const docAt = docAtOf(H1)
     const feedSeed = (name, feed) => ({ kind: 'rss', tier: 1, name, url: `${H1}/${feed}`, lang: '' })
 
+    // 瀏覽器守門:整檔啟動之瀏覽器子行程一律改走 headless shell(預設即守,日後新增之瀏覽器案不必自掛);
+    //   未掛上替身即中止全檔,不啟動任何安裝版瀏覽器。只有 RC1(明示開啟時)暫時卸下。
+    let browserLog = ''
+    let restoreBrowser = null
+    let finished = false // 本檔已收尾(RC1 之 finally 不得在其後再掛回)
+
     before(async () => {
         await site.start()
+        browserLog = `${rootOf('flow-browser')}/browser.log`
+        restoreBrowser = useHeadlessShell(browserLog)
+        await assertHeadlessShellActive(browserLog, rootOf('flow-canary'))
     })
     after(async () => {
+        finished = true
+        if (restoreBrowser) restoreBrowser()
         await site.stop()
         removeRoots(roots)
         resetConceptFold()
@@ -269,13 +284,12 @@ describe('unit-flow-capture', function() {
         })
     })
 
-    // ── 瀏覽器分流(真 Chrome 無頭;Camofox 關閉以求確定性)──
+    // ── 瀏覽器分流(真瀏覽器無頭:headless shell;Camofox 關閉以求確定性)──
     describe('瀏覽器分流(A9／A12／A13／A14)', () => {
         let flow = null
         let rep = null
 
         before(async () => {
-            assertChromeInstalled()
             ;({ flow } = buildTestCapture(rootOf('flow-b'), {
                 data: { seedSources: [feedSeed('瀏覽器測試站', 'feed-b.xml')] },
                 capture: { browser: { perRun: 12 } }, // Camofox 由測試組裝預設關閉(capture.browser.camofox.enabled false)
@@ -289,10 +303,10 @@ describe('unit-flow-capture', function() {
             const s = rep.stages[0].result.summary
             // 規則:captureObject.captureSummaryOf 之瀏覽器段只在 >0 時附;付費牆 dead 計入失敗
             assert.match(s, /｜瀏覽器 3 試 3 成、延後 0｜失敗 1$/, `摘要尾附瀏覽器統計（只 >0 時；付費牆 dead 計入失敗）：${s}`)
-            assert.deepEqual([df.browserTried, df.browserOk, df.gate.paywall, df.gate.mojibake], [3, 3, 1, 1], `${JSON.stringify(df)}（若 browserOk 為 0 而有環境失敗：本機須安裝 Google Chrome）`)
+            assert.deepEqual([df.browserTried, df.browserOk, df.gate.paywall, df.gate.mojibake], [3, 3, 1, 1], `${JSON.stringify(df)}（若 browserOk 為 0 而有環境失敗：本機須安裝 Playwright 受管之 headless shell）`)
         })
 
-        it('A9 JS 渲染頁:curl 只見空殼 → 真 Chrome 無頭渲染 → raw、textFrom browser:playwright-headless', async () => {
+        it('A9 JS 渲染頁:curl 只見空殼 → 真瀏覽器無頭渲染 → raw、textFrom browser:playwright-headless', async () => {
             await withStores(flow, async (stores) => {
                 const d = await docAt('/js1')(stores)
                 // 規則:stages/detailFetchStage 之 browserRetry(同輪升級)＋persistOutcome(textFrom browser:<方法>、fetcher 清空)
@@ -318,7 +332,7 @@ describe('unit-flow-capture', function() {
             })
         })
 
-        it('A14 健全閘 mojibake:ISO-8859-1 頁被 curl 解成亂碼 → 轉瀏覽器 → Chrome 依 charset 正確解碼 → raw', async () => {
+        it('A14 健全閘 mojibake:ISO-8859-1 頁被 curl 解成亂碼 → 轉瀏覽器 → 瀏覽器依 charset 正確解碼 → raw', async () => {
             await withStores(flow, async (stores) => {
                 const d = await docAt('/mj')(stores)
                 // 規則:stores/contentGate 之亂碼判準(U+FFFD 個數與每千字)→ 分流 charset → 瀏覽器依 meta charset 解碼
@@ -335,7 +349,6 @@ describe('unit-flow-capture', function() {
         let deferredUrl = ''
 
         before(async () => {
-            assertChromeInstalled()
             ;({ flow } = buildTestCapture(rootOf('flow-c'), {
                 data: { seedSources: [feedSeed('配額測試站', 'feed-c.xml')] },
                 capture: { browser: { perRun: 1 } },
@@ -376,7 +389,6 @@ describe('unit-flow-capture', function() {
     // ── 格式雜訊 ──
     describe('格式雜訊(A15)', () => {
         it('A15 文章連結回 JSON 原文 → 健全閘 format-noise → 轉瀏覽器仍為 JSON → 不落 raw(留瀏覽器佇列或終態),不交下游', async () => {
-            assertChromeInstalled()
             const { flow } = buildTestCapture(rootOf('flow-d'), {
                 data: { seedSources: [feedSeed('格式雜訊測試站', 'feed-d.xml')] },
                 capture: { browser: { perRun: 2 } },
@@ -385,6 +397,8 @@ describe('unit-flow-capture', function() {
             const df = subReport(r, '抓取', 'detailFetch').detail
             // 規則:stores/contentGate 之格式雜訊判準(JSON 原文鍵值密度)——格式未處理乾淨之素材不得被當文章落 raw
             assert.ok((df.gate?.['format-noise'] || 0) >= 1, `健全閘攔下 format-noise：${JSON.stringify(df.gate)}`)
+            // 瀏覽器須確實取到 JSON 而由健全閘拒收(頁面失敗),不是瀏覽器環境不可用(只看 curl 之閘與「未落 raw」分不出兩者)
+            assert.deepEqual([df.browserTried, df.browserOk, df.browserEnvFail], [1, 0, 0], JSON.stringify(df))
             await withStores(flow, async (stores) => {
                 const d = (await byUrl(stores))[normalizeUrl(`${H1}/api.json`)]
                 assert.ok(d && d.status !== 'raw' && !d.text, `JSON 原文不得當文章落 raw：${d?.status}／${d?.lastReason}／${String(d?.text || '').slice(0, 60)}`)
@@ -425,7 +439,6 @@ describe('unit-flow-capture', function() {
         let rep1 = null
 
         before(async () => {
-            assertChromeInstalled()
             ;({ flow } = buildTestCapture(rootOf('flow-g'), {
                 data: { seedSources: [feedSeed('擋與忙測試站', 'feed-g.xml')] },
                 capture: { browser: { perRun: 4 } },
@@ -434,11 +447,11 @@ describe('unit-flow-capture', function() {
             rep1 = await quiet(() => flow.run())
         })
 
-        it('X1 被擋(HTTP 403):curl 被拒 → 分流 http-blocked → 轉瀏覽器(Camofox 關閉,故階梯只有 Playwright)→ 真 Chrome 救回 → raw、textFrom browser:playwright-headless', async () => {
+        it('X1 被擋(HTTP 403):curl 被拒 → 分流 http-blocked → 轉瀏覽器(Camofox 關閉,故階梯只有 Playwright)→ 瀏覽器救回 → raw、textFrom browser:playwright-headless', async () => {
             assertSubStagesOk(rep1, assert)
             const df = subReport(rep1, '抓取', 'detailFetch').detail
             // 規則:stores/fetchPolicy.classifyFetch——401／403 為轉瀏覽器類(http-blocked);ladderFor 於 capture.browser.camofox.enabled=false 時只剩 playwright
-            assert.deepEqual([df.browserTried, df.browserOk], [1, 1], `${JSON.stringify(df)}（若 browserOk 為 0 而有環境失敗：本機須安裝 Google Chrome）`)
+            assert.deepEqual([df.browserTried, df.browserOk], [1, 1], `${JSON.stringify(df)}（若 browserOk 為 0 而有環境失敗：本機須安裝 Playwright 受管之 headless shell）`)
             await withStores(flow, async (stores) => {
                 const d = await docAt('/blocked-page')(stores)
                 assert.deepEqual([d.status, d.textFrom, d.fetcher, d.fetchTries], ['raw', 'browser:playwright-headless', '', 1], d.lastError || '')
@@ -553,6 +566,38 @@ describe('unit-flow-capture', function() {
                 assert.deepEqual([c.status, c.tries], ['pending', 0], '線索計次不變')
             })
             assert.equal(ai.calls.length, 0, '網路不通時亦不呼叫 AI')
+        })
+    })
+
+    // ── 系統 Chrome 真路徑(僅明示開啟;暫時卸下替身)──
+    describe('系統 Chrome 真路徑(RC1)', () => {
+        it('RC1 瀏覽器階梯經 w-fetch-web → w-playwright 以 channel chrome 啟動系統 Chrome 無頭,JS 渲染頁取得正文', async function() {
+            assertChromeInstalled(this) // 未設 WKC_REAL_CHROME=1 即略過並印原因
+            const capture = settingsOf().capture
+            this.timeout(ladderTimeoutMs(['playwright'], capture) + 60_000) // 逾子行程上限,免得先逾時而在子行程未結束時收尾
+            restoreBrowser() // 此案走正式路徑
+            try {
+                const r = await runBrowserCli(`${H1}/js1`, ['playwright'], { capture, tmpDir: rootOf('flow-rc'), tag: 'rc1' })
+                assert.deepEqual([r.status, r.method], ['success', 'playwright-headless'], `${r.reason} ${r.message}`)
+                assert.ok(r.content.includes('木衛二冰殼下海洋之瀏覽器渲染正文'), String(r.content).slice(0, 80))
+            }
+            finally {
+                if (!finished) restoreBrowser = useHeadlessShell(browserLog)
+            }
+        })
+    })
+
+    // ── 守門紀錄(本檔之瀏覽器啟動)──
+    describe('瀏覽器啟動守門(安裝版 0 次)', () => {
+        it('瀏覽器案之啟動皆由系統 Chrome 改為 headless shell:替身確被呼叫、安裝版瀏覽器啟動 0 次', () => {
+            const rows = browserLogOf(browserLog)
+            const redirects = rows.filter((x) => x.kind === 'redirect')
+            const spawns = rows.filter((x) => x.kind === 'spawn')
+            // 規則:替身未被呼叫代表瀏覽器案沒走到啟動點(或依賴樹有第二份 w-playwright),不得以「0 次安裝版」充數
+            assert.ok(redirects.length > 0, '替身須被呼叫（只以 --grep 跑本案而未跑任何瀏覽器案時亦會如此）')
+            assert.deepEqual([...new Set(redirects.map((x) => `${x.channel}／${x.headless}`))], ['chrome／true'], '原要求者為系統 Chrome 通道、無頭')
+            assert.deepEqual(spawns.filter((x) => x.verdict !== 'allow'), [], '安裝版瀏覽器啟動 0 次')
+            assert.ok(spawns.length === redirects.length && spawns.every((x) => /^(chrome-headless-shell|headless_shell)(\.exe)?$/i.test(x.exe)), `每次改走各起一次 headless shell：${JSON.stringify({ redirects: redirects.length, spawns })}`)
         })
     })
 })

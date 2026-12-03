@@ -3,7 +3,8 @@
 // 本套件不直接啟動瀏覽器:階梯在子行程 CLI(src/fetchers/fetch_web_cli.mjs)內經 w-fetch-web 啟動。
 // 本檔以真子行程(真 CLI、真 runBrowserCli 暫存檔協定)走完整條鏈,只在最底層以 w-playwright 之 setBrowserTypeForTest 替身
 // (預載件 test/tools/wpwFakeLaunch.mjs)接住啟動、記下收到之合併後選項、拒絕啟動——不啟動任何瀏覽器、不連網、不碰錯誤密碼計數。
-// 真 Chrome 之啟動路徑(替身以外的真路徑)由 unit-flow-capture 之瀏覽器案走(subprocess → w-fetch-web → w-playwright → 系統 Chrome)。
+// 替身以外之真啟動路徑(subprocess → w-fetch-web → w-playwright → 瀏覽器)由 unit-flow-capture 之瀏覽器案走(預設改走 headless shell);
+//   系統 Chrome 之真路徑只在其 RC1(WKC_REAL_CHROME=1)。
 // 執行:自套件根 npx mocha test/unit-capture-launch-wiring.test.mjs(暫存 test/_tmp/launch-wiring-<pid>,測完即刪)
 
 import assert from 'node:assert/strict'
@@ -14,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import wpw from 'w-playwright'
 import { runBrowserCli } from '../src/fetchers/browserFetcher.mjs'
 import { BROWSER_STEPS } from '../src/stores/fetchPolicy.mjs'
+import { judgeExe } from './tools/installedBrowserGuard.mjs'
 
 const TMP = path.resolve(`test/_tmp/launch-wiring-${process.pid}`)
 const PRELOAD = pathToFileURL(fileURLToPath(new URL('./tools/wpwFakeLaunch.mjs', import.meta.url))).href
@@ -122,6 +124,22 @@ describe('瀏覽器階梯之啟動點接線(CAPX-13;Chromium 系一律經 w-play
         assert.deepEqual(r.envBroken, ['playwright'], JSON.stringify(r))
         assert.equal(r.reason, 'browser-env', JSON.stringify(r).slice(0, 300))
         assert.deepEqual(r.steps.map((s) => [s.step, !!s.env, s.skipped || '']), [['playwright', true, ''], ['playwright-redirect', false, 'env-broken']], '第一階標環境失敗,第二階因斷路略過')
+    })
+
+    it('子行程攔截之判定:各平台之安裝版瀏覽器執行檔名皆攔、headless shell 放行、其他程式不干預(CAPX-15)', () => {
+        for (const f of ['C:\\x\\chrome.exe', 'C:\\x\\msedge.exe', '/usr/bin/google-chrome-stable', '/usr/bin/chromium-browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Chromium.app/Contents/MacOS/Chromium', 'CHROME.EXE']) assert.equal(judgeExe(f), 'browser', f)
+        for (const f of ['C:\\x\\chrome-headless-shell.exe', '/x/chrome-headless-shell', '/x/headless_shell']) assert.equal(judgeExe(f), 'headless-shell', f)
+        for (const f of ['C:\\x\\node.exe', 'curl.exe', 'taskkill', '/usr/bin/camoufox', '', undefined]) assert.equal(judgeExe(f), 'other', String(f))
+    })
+
+    it('接線子行程掛有攔截:替身未生效時安裝版瀏覽器仍起不了行程(以不存在之路徑探,不啟動任何東西)', () => {
+        // 規則(CAPX-15):預設測試安裝版瀏覽器 0 次;接線案之子行程除替身外另有攔截
+        const code = 'import("node:child_process").then((cp) => { try { cp.spawn("Z:/wk-no-such-dir/chrome.exe"); console.log("SPAWNED") } catch (e) { console.log(e.message) } })'
+        const env = { ...process.env, WK_WPW_LOG: path.join(TMP, 'probe.log') }
+        const p = spawnSync(process.execPath, ['--import', PRELOAD, '-e', code], { env, encoding: 'utf8', windowsHide: true, timeout: 60000 })
+        assert.equal(p.status, 0, p.stderr)
+        assert.match(p.stdout, /已攔下安裝版瀏覽器之啟動（chrome\.exe）/, p.stdout)
     })
 
     it('對照:階梯無 playwright 階(空階)→ 替身 0 次被呼叫(替身只記 w-playwright 之啟動,不誤記;「確被呼叫」之斷言有鑑別力)', async () => {

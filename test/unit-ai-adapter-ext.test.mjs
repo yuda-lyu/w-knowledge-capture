@@ -28,6 +28,7 @@ import NO_SIDE_EFFECT from 'w-dispatch-ai/src/wkf/noSideEffectPrefix.mjs'
 import dispatchAntigravity from 'w-dispatch-ai/src/dispatchAntigravity.mjs'
 import { createAiAdapter } from '../src/core/ai/adapter.mjs'
 import { QUOTA_PATTERNS, parseQuotaLines, resetStartMs, createPoolQuota, defaultOpencodeLog } from '../src/core/ai/poolQuota.mjs'
+import { FIXED_ZONES, runInZone } from './tools/tzRunner.mjs'
 import { createProviderHealth } from '../src/core/ai/providerHealth.mjs'
 import { KIND_MAX_PROMPT_CHARS, maxPromptCharsOf, fitChain } from '../src/core/ai/capability.mjs'
 import { AI_DEFAULT, AI_SCHEMA, SETTING_TYPES, resolveSettings } from '../src/core/settingsDefault.mjs'
@@ -623,6 +624,58 @@ describe('unit-ai-adapter-ext', function() {
             assert.equal(resetStartMs(Date.parse('2026-10-03T03:00:00Z'), 5), Date.parse('2026-10-02T05:00:00Z'), '重置時刻未到則取前一日')
             assert.equal(resetStartMs(Date.parse('2026-10-03T03:00:00Z'), 99), Date.parse('2026-10-03T00:00:00Z'), '非 0～23 之整數視為 0')
             assert.match(defaultOpencodeLog(), /[\\/]\.local[\\/]share[\\/]opencode[\\/]log[\\/]opencode\.log$/)
+        })
+
+        // 期望值皆手寫之 UTC 時刻字串;Date.parse 對四位數年份(含 0000～0099)之 'Z' 字串不套兩位年對映
+        const T = (s) => Date.parse(s)
+        const RESET_CASES = [
+            ['跨月', '2026-11-01T00:00:00.000Z', 0, '2026-11-01T00:00:00Z'],
+            ['跨月前 1 毫秒', '2026-10-31T23:59:59.999Z', 0, '2026-10-31T00:00:00Z'],
+            ['跨年(重置時 5)', '2027-01-01T04:59:59.999Z', 5, '2026-12-31T05:00:00Z'],
+            ['跨年(恰在重置時刻)', '2027-01-01T05:00:00.000Z', 5, '2027-01-01T05:00:00Z'],
+            ['閏日之次日(重置時刻未到取閏日)', '2024-03-01T22:00:00.000Z', 23, '2024-02-29T23:00:00Z'],
+            ['平年二月末', '2026-03-01T00:00:00.000Z', 1, '2026-02-28T01:00:00Z'],
+            ['紀元起點(重置時未到)', '1970-01-01T00:00:00.000Z', 1, '1969-12-31T01:00:00Z'],
+            ['紀元以前', '1969-12-31T23:59:59.999Z', 0, '1969-12-31T00:00:00Z'],
+            ['年份 0050(兩位數年份不得當成 19xx)', '0050-03-04T10:00:00.000Z', 0, '0050-03-04T00:00:00Z'],
+            ['年份 0050、重置時刻未到', '0050-03-04T03:00:00.000Z', 5, '0050-03-03T05:00:00Z'],
+            ['年份 0099 年底', '0099-12-31T23:00:00.000Z', 12, '0099-12-31T12:00:00Z'],
+        ]
+
+        for (const [name, now, h, want] of RESET_CASES) {
+            it(`週期起點之日界:${name} → ${want}`, () => {
+                // 規則:最近一次(含當下)之 UTC resetUtcHour 時整
+                assert.equal(resetStartMs(T(now), h), T(want))
+            })
+        }
+
+        it('週期起點:非法時刻得 NaN(不拋錯、不虛構週期)', () => {
+            for (const bad of [NaN, undefined, Infinity, -Infinity, 8.64e15 + 1]) for (const h of [0, 3]) assert.ok(Number.isNaN(resetStartMs(bad, h)), `${bad}／${h}`)
+        })
+
+        it('週期起點:紀元前不足 1 毫秒之時刻屬前一週期;Date 可表示上限當日之非零重置時超出範圍 → NaN', () => {
+            // 規則:最近一次(不晚於當下)之重置時刻——-0.5 毫秒早於 1970-01-01T00:00Z
+            assert.equal(resetStartMs(-0.5, 0), T('1969-12-31T00:00:00Z'))
+            assert.ok(Number.isNaN(resetStartMs(8.64e15, 1)), '當日之重置時刻超出 Date 範圍')
+            assert.equal(resetStartMs(8.64e15, 0), 8.64e15, '重置時刻恰為上限')
+        })
+
+        it('週期起點:與主機時區無關(UTC 日界);子行程以 TZ 指定時區並確認偏移已生效', () => {
+            const cases = [['2026-10-02T22:22:09.000Z', 0], ['2026-10-03T00:00:00.000Z', 0], ['2026-10-03T03:00:00.000Z', 5], ['2024-02-29T23:59:59.999Z', 8]]
+            const want = ['2026-10-02T00:00:00Z', '2026-10-03T00:00:00Z', '2026-10-02T05:00:00Z', '2024-02-29T08:00:00Z'].map(T)
+            for (const [zone, offset] of FIXED_ZONES) {
+                const r = runInZone(zone, 'reset-start', cases.map(([s, h]) => [T(s), h]))
+                assert.equal(r.offset, offset, `前提：子行程時區 ${zone} 之偏移須已生效`)
+                assert.deepEqual(r.results, want, zone)
+            }
+        })
+
+        it('判定:重置時為 5 時,字樣之有效週期以 05:00Z 為界(04:59:59.999Z 仍屬前一週期)', () => {
+            const f = `${TMP}/pool-h5.log`
+            fs.writeFileSync(f, lineQuota('2026-10-02T06:00:00.000Z') + '\n')
+            const q = createPoolQuota({ file: f, refreshMs: 0, resetUtcHour: 5 })
+            assert.equal(q.isExhausted(MUSE, Date.parse('2026-10-03T04:59:59.999Z')), true, '仍在 10-02 05:00Z 起之週期')
+            assert.equal(q.isExhausted(MUSE, Date.parse('2026-10-03T05:00:00.000Z')), false, '進入新週期即歸零')
         })
 
         it('判定:本週期有額度字樣即用盡;成交蓋過;成交後再現字樣又用盡;前一週期之字樣不算;跨重置時刻即歸零', () => {

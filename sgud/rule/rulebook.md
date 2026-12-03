@@ -10,7 +10,7 @@
 | `rulebook_general.md` | GEN-01～04、06、07、09、10、16、18、19（工作英文名、機制在套件領域在使用端、設定三層驗證、只放新格式、模組邊界、hook 錨點全集、測試之匯入根、抓取之行為與知識只在本套件、評分命令列與評分小件、匯入指定詞、跨套件共用件之歸屬與只一份）＋ §2 使用端與下游須知 |
 | `rulebook_core.md` | GEN-20～22（泛用套件與語言設定、共用件歸最低使用者、測試件之共用與守門）、CORE-01～05、07、08、10、11（時間預算、執行期生效值、執行鎖、掛載 fail-loud、例外分帳、身分雜湊、記錄不刪、直接寫檔之範圍、產出鏈共用件與輪次 stamp）、AI-01～14（AI 調度層只一份：席位檢核、能力預篩、健康〔只觀察〕、免費池額度、截止歸類〔依遞補層結果〕、截斷、事件、額度字樣、席位鍵、取最後一段合格之 JSON、開工門檻、扣保留之 AI 呼叫之唯一包裝、冷卻／連敗／環境歸因屬遞補層而本層轉傳、評比之失敗分類） |
 | `rulebook_capture.md` | CAP-01～17（單一入庫閘門、文件狀態機、標題預篩、失敗分流與 dead、feed 退路、來源計帳、線索、瀏覽器分流、內容健全閘、孤兒瀏覽器、領域清單、本機網路判斷、剔除清單與回收、種子與網格主題形狀、同一內容與錯頁判定、OpenAlex 金鑰與 429、耗時子階段扣保留給後段之時間） |
-| `rulebook_package.md` | CAPX-01～13（套件邊界、預設領域中立、設定與資料錯誤建構期拋錯、CLI 不隔離、提示詞可覆寫、筆記可缺、評分判準、時區、偵測器陣列注入、CS5 全掃、PDF 暫不做、Chromium 系瀏覽器只經 w-playwright） |
+| `rulebook_package.md` | CAPX-01～15（套件邊界、預設領域中立、設定與資料錯誤建構期拋錯、CLI 不隔離、提示詞可覆寫、筆記可缺、評分判準、時區、偵測器陣列注入、CS5 全掃、PDF 暫不做、Chromium 系瀏覽器只經 w-playwright、日期處理用 wsemi、預設測試不啟動安裝版瀏覽器） |
 | `rulebook_standards.md` | STD-00、01、03、04、07、09、10、14、22、24～26、29（檢定標準框架之抓取段與共用件：正體單一實作、原文另存、待判登錄、抓取納入閘、存量處置工具與回退＝撤銷、持久檔語意、已不再違反之結案）＋ 使用端須知 |
 
 ### 已移出（宿主專屬或屬下游套件；編號保留不重編）
@@ -44,7 +44,9 @@
 | 免費 AI 能力評分 | `node src/bench/cli.mjs --help`；長跑見 `../proc/process.md` | 用法印出 exit 0 |
 | 編譯 | `node toolg/gDistRollup.mjs`，再 `require('./dist/w-knowledge-capture.umd.js')` | 編譯 exit 0；載入不拋、匯出鍵含 `createKnowledgeCapture` 等（與主入口具名匯出同組） |
 | 文件 | `node node_modules/jsdoc/jsdoc.js -c .jsdoc`、`node toolg/gDocsExams.mjs` | exit 0、無警告 |
-| Chromium 系只經 w-playwright（CAPX-13） | `git grep -nE "(from\s+|import\(\s*|require\(\s*)['\"\`]playwright(-core)?['\"\`/]" -- src test toolg g.mjs`、`git grep -nE "\"playwright(-core)?\"\s*:" -- package.json`；測試 `unit-capture-launch-wiring`、`unit-package` ⑤ | 兩條 grep 皆 0 命中；接線測試與 ⑤ 綠；真 Chrome 只在 `unit-flow-capture` 之瀏覽器案，跑前後讀錯誤密碼次數 |
+| Chromium 系只經 w-playwright（CAPX-13） | `git grep -nE "(from\s+|import\(\s*|require\(\s*)['\"\`]playwright(-core)?['\"\`/]" -- src test toolg g.mjs`、`git grep -nE "\"playwright(-core)?\"\s*:" -- package.json`；測試 `unit-capture-launch-wiring`、`unit-package` ⑤ | 兩條 grep 皆 0 命中；接線測試與 ⑤ 綠；預設測試之安裝版瀏覽器啟動 0 次（CAPX-15） |
+| 日期處理（CAPX-14）／預設不啟動安裝版瀏覽器（CAPX-15） | `git grep -nE "Date\.UTC\|setUTCFullYear\|getUTC(FullYear\|Month\|Date\|Day)\(\|setUTC(Month\|Date)\(" -- src toolg g.mjs`、`git grep -nE "from 'dayjs\|require\('dayjs" -- src test toolg g.mjs package.json`；測試 `unit-provenance`、`unit-ai-adapter-ext`、`unit-flow-capture` | 第一條只命中 `poolQuota.mjs` 之說明註解；第二條 0 命中；`unit-flow-capture` 之守門案綠、RC1 未設 `WKC_REAL_CHROME=1` 即略過 |
+| 改動範圍 → 測試檔（受影響測試之挑選） | 日期或時區（`provenance`、`poolQuota`）→ `unit-provenance`、`unit-ai-adapter-ext`；瀏覽器階梯、子行程、`test/tools/captureTestKit`、`headlessShellPreload` → `unit-flow-capture`、`unit-capture-launch-wiring`、`unit-capture-browser`；依賴升版或共用件 → 全套 | 本套件無瀏覽器 e2e 標準圖 |
 | 按需引入 | `git grep -nE "from 'lodash-es'" -- src toolg g.mjs`、`git grep -nE "from 'wsemi'" -- src toolg g.mjs`、`git grep -nE "from 'node:" -- src toolg g.mjs`（各自分別跑） | 皆無命中（lodash-es 只許 `lodash-es/<函數>.js`、wsemi 只許 `wsemi/src/<函數>.mjs`、內建模組無前綴） |
 
 ## 測試清單（`test/`；檔名前綴＝層級：`unit-` 單元、`api-` 需外部資源）

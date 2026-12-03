@@ -32,7 +32,8 @@ import { fileURLToPath } from 'url'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
-import { genClockTZ } from '../runnerPackage.mjs'
+import istime from 'wsemi/src/istime.mjs'
+import now2str from 'wsemi/src/now2str.mjs'
 
 /**
  * produced 之結構版本(規格 §2.1 之 v)
@@ -52,7 +53,7 @@ const STAMP_RE = /^\d{14}$/
 const STAGE_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const FP_RE = /^[0-9a-f]{16}$/
 const PKG_RE = /^(?:@[^\s@/]+\/)?[^\s@/]+@[0-9][^\s@]*$/
-const AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})[+-](\d{2}):(\d{2})$/
+const AT_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})[+-](\d{2}):(\d{2})$/
 
 const KEYS_SINGLE = ['v', 'stamp', 'stage', 'seat', 'provider', 'promptFp', 'pkg', 'at']
 const KEYS_MULTI = ['v', 'stamp', 'stage', 'pkg', 'at', 'steps', 'failures']
@@ -120,46 +121,16 @@ function seatNoOf(v, name) {
 /**
  * 是否為本地時區 ISO 字串(YYYY-MM-DDTHH:mm:ss±hh:mm;日期須真實存在,時分秒與偏移不越界)
  *
+ * 日期與時分秒取 wsemi istime(格里曆、年 0000～9999、不經本機時間);偏移之符號與範圍另檢
+ * (wsemi istimeTZ 另收 'Z'、'|08:00'、'+99:99' 等,較本格式寬,故不用)。
+ *
  * @param {*} v 輸入任意值
  * @returns {Boolean} 回傳是否合格
  */
 function isLocalIso(v) {
     if (typeof v !== 'string') return false
     const m = AT_RE.exec(v)
-    if (!m) return false
-    const [y, mo, d, h, mi, s, oh, om] = m.slice(1).map(Number)
-    if (mo < 1 || mo > 12) return false
-    const last = new Date(0)
-    last.setUTCFullYear(y, mo, 0) // 該月最後一日
-    if (d < 1 || d > last.getUTCDate()) return false
-    return h <= 23 && mi <= 59 && s <= 59 && oh <= 23 && om <= 59
-}
-
-/** 本地時區之時鐘(惰性建立並快取;機器時區於行程內不變) */
-let LOCAL_CLOCK = null
-
-/**
- * 現在之本地時區 ISO 字串(機器本地時區;格式同 wsemi genClockTZ 之 iso8())
- *
- * @returns {String} 回傳 YYYY-MM-DDTHH:mm:ss±hh:mm
- */
-function nowLocalIso() {
-    if (!LOCAL_CLOCK) {
-        let zone = ''
-        try {
-            zone = Intl.DateTimeFormat().resolvedOptions().timeZone
-        }
-        catch {
-            zone = ''
-        }
-        try {
-            LOCAL_CLOCK = genClockTZ(typeof zone === 'string' && zone ? zone : 'UTC')
-        }
-        catch {
-            LOCAL_CLOCK = genClockTZ('UTC')
-        }
-    }
-    return LOCAL_CLOCK.iso8()
+    return m !== null && istime(m[1]) && Number(m[2]) <= 23 && Number(m[3]) <= 59
 }
 
 /**
@@ -212,7 +183,7 @@ function producedOf(o, name, strict) {
         ordered.at = o.at
     }
     else {
-        ordered.at = nowLocalIso()
+        ordered.at = now2str() // 機器本地時區之現在(格式同時鐘物件之 iso8())
     }
 
     if (multi) {

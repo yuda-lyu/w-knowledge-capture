@@ -240,10 +240,10 @@ npm i w-knowledge-capture
 
 ### 瀏覽器之啟動(經 w-playwright)
 
-瀏覽器階梯在子行程內由 w-fetch-web 啟動 Chromium 系瀏覽器(Playwright 階),**一律經自有套件 w-playwright**;本套件不直接依賴 `playwright`／`playwright-core`,使用端也不需、不應另裝(安裝本套件即經 w-playwright 帶入 playwright-core 精確 1.64.1)。Camofox(Firefox 系)不屬 Chromium,不經 w-playwright。
+瀏覽器階梯在子行程內由 w-fetch-web 啟動 Chromium 系瀏覽器(Playwright 階),**一律經自有套件 w-playwright**;本套件不直接依賴 `playwright`／`playwright-core`,使用端也不需、不應另裝(安裝本套件即經 w-playwright 帶入其精確釘定之 playwright-core,版本見 w-playwright)。Camofox(Firefox 系)不屬 Chromium,不經 w-playwright。
 
 1. **須安裝 Google Chrome**:Playwright 階以 `channel: 'chrome'` 啟動系統 Chrome,沒有時該方法本輪斷路、可救件延後(不計失敗次數)。要事先確認可用 `import wpw from 'w-playwright'; wpw.findSystemChrome()`(只以檔案存在判定位置,不啟動瀏覽器、不代表一定能啟動)。
-2. **受管瀏覽器**(headless shell、完整 Chromium)本套件不使用;同一部機器上其他工作需要時,以 w-playwright 之 `await wpw.ensureChromium()`(完整 Chromium 為 `ensureChromium({ kind: 'chromium' })`)取得,**不要用 `npx playwright install`**(依賴樹中他版被提升時會下載到不同版本之瀏覽器)。離線機器:於可連網之機器以同版 w-playwright 取得後,把 Playwright 之瀏覽器資料夾複製過去,並以環境變數 `PLAYWRIGHT_BROWSERS_PATH` 指向它(須在載入本套件前設定)。
+2. **受管瀏覽器**(headless shell、完整 Chromium)本套件執行期不使用(套件自身之測試以 headless shell 代系統 Chrome,見 §14);同一部機器上其他工作需要時,以 w-playwright 之 `await wpw.ensureChromium()`(完整 Chromium 為 `ensureChromium({ kind: 'chromium' })`)取得,**不要用 `npx playwright install`**(依賴樹中他版被提升時會下載到不同版本之瀏覽器)。離線機器:於可連網之機器以同版 w-playwright 取得後,把 Playwright 之瀏覽器資料夾複製過去,並以環境變數 `PLAYWRIGHT_BROWSERS_PATH` 指向它(須在載入本套件前設定)。
 3. **守門參數與原因**:Windows 上 Chromium 153 起,每啟動一個新的瀏覽器根行程,即以無效密碼替目前使用者呼叫一次 `LogonUser`(安全性紀錄 4625、錯誤密碼次數加 1);本機原則若為 10 分鐘內 10 次即鎖定帳號,而本套件的瀏覽器階梯每次啟動各是一個新根行程。w-playwright 因此於**每次啟動**之命令列恰給一串 `--disable-features=<Playwright 預設清單>,AutofillAiWalletPrivatePasses,<呼叫端自給者>`(停用該 Chromium 功能後不再發生),並以 `ignoreDefaultArgs` 去掉 Playwright 自帶的那一串(Chromium 對多串只取最後一串);不提供停用此守門之選項。守門之效果依 w-playwright 之說明所載,已於 Google Chrome 157、Microsoft Edge 157、Playwright 1.64.1 之完整 Chromium(皆無頭)驗證錯誤密碼次數增量為 0;其餘瀏覽器版本與有頭模式未驗證,Chrome 自動更新後請先依 w-playwright 之說明確認,再連續執行會啟動 Chrome 之工作。
 4. **不支援之環境變數**:`PWDEBUG`(inspector 模式之值)與 `SELENIUM_REMOTE_URL` 會使守門失效,w-playwright 一律拒絕啟動;子行程繼承行程環境,故執行本套件的行程不得設定它們。
 5. **執行期登入守門(選用)**:環境變數 `W_PLAYWRIGHT_LOGON_GUARD` 設為非空且非 `0`／`false` 時,w-playwright 於每次啟動真 Chrome／Edge／完整 Chromium 之前讀目前使用者之錯誤密碼次數,≥1 即拒絕啟動(只應在 Windows 開啟;細節見 w-playwright 之說明)。
@@ -592,13 +592,16 @@ node <mocha 路徑>/bin/mocha.js --timeout 180000 test/<檔名>      # 單檔
 | 子階段 | `unit-capture-stages`、`unit-capture-object`、`unit-capture-ops`、`unit-capture-areas`、`unit-capture-refetch`、`unit-capture-fix`、`unit-capture-reserve`、`unit-capture-reserve-gate`、`unit-capture-reserve-guard` | 扣保留給後段之時間(五個耗時段:開工前與每次取件前之門檻、少做而未處理者留佇列、保留未給行為不變、邊界與不誤報;共用守門閘與估計;守護子階段不直接問整輪預算)、七個子階段與動作鏈、領域發現(提示詞覆寫、筆記可缺、席位)、原文回溯、存量處置 |
 | 標準與剔除 | `unit-capture-standards`、`unit-cs10fix`、`unit-rejects` | 各標準之判定、存量掃描(唯讀)、CS10 預演／套用／斷言／回退、剔除清單 |
 | 評分 | `unit-bench`、`unit-bench-kit` | 評分器之判準、停測、報表、題組驗證、免費名單與目錄之漂移;角色化核心(分頁、多角色評比表、`--vocab`) |
-| 整合 | `unit-flow-capture`、`unit-flow-areas` | 本機假站台上跑完整一輪(含**系統 Chrome** 救回 JS 頁、403、亂碼頁)與領域流程 |
+| 整合 | `unit-flow-capture`、`unit-flow-areas` | 本機假站台上跑完整一輪(含瀏覽器救回 JS 頁、403、亂碼頁)與領域流程;瀏覽器預設為 headless shell |
 | 實網 | `api-capture-live` | `WK_LIVE_NET=1` 才跑:真網址題組(預設 `test/fixtures/capture-live-generic.json`,`WK_LIVE_FIXTURE` 可換);確定性之案逐案斷言,站方相依之案只斷言分流不變式 |
 | 真 AI | `api-area-ai` | `WK_LIVE_AI=1` 才跑:預設席位跑通用題組(`WK_AREA_MODELS` 換模型、`WK_ENV_FILE` 給金鑰) |
 
 - **固定埠**(≥8000、不隨機):8821、8824～8828、8831 為本機假伺服器,8830 為無人監聽之死埠,19437 為實網測試之 Camofox。
 - **暫存**:各測試自建 `test/_tmp/<名>-<pid>`,測完刪除(`test/_tmp/` 已列 .gitignore)。
-- **整合測試需要系統 Chrome**;沒有時相關案明確失敗並說明,不靜默略過。`unit-flow-capture` 之瀏覽器案(約 7～8 次,各在獨立子行程,無法共用瀏覽器)會**真的啟動 Chrome**,一律經 w-playwright;Windows 上跑之前與之後請各讀一次目前使用者之錯誤密碼次數(`w-playwright/test/tools/readBadPassword.mjs`),增加即停止;建議跑測試的行程設 `W_PLAYWRIGHT_LOGON_GUARD=1`(見上〈瀏覽器之啟動〉)。其餘測試皆不啟動瀏覽器。
+- **預設 `npm test` 不啟動系統安裝版之 Chrome／Edge,也不開有頭視窗**。`unit-flow-capture` 之瀏覽器案(約 7 次,各在獨立子行程)需 Playwright 受管之 **headless shell**:瀏覽器子行程掛 `test/tools/headlessShellPreload.mjs`,把 w-fetch-web 之系統 Chrome 啟動改走 headless shell,並拒絕起任何安裝版 Chrome／Edge／Chromium 行程;未掛上即中止該檔。沒有 headless shell 時相關案失敗並說明(不自動下載;以 `await wpw.ensureChromium({ kind: 'headless-shell' })` 取得)。
+- 環境若設有 `W_PLAYWRIGHT_LOGON_GUARD`,w-playwright 於改走 headless shell **之前**仍依原要求之系統 Chrome 檢查錯誤密碼次數,非 0(或讀不到)時瀏覽器案失敗。
+- **系統 Chrome 之真實路徑須明示開啟**:環境變數 `WKC_REAL_CHROME=1` 時才跑 `unit-flow-capture` 之 RC1(啟動一次系統 Chrome 無頭;沒有系統 Chrome 即失敗),未設時略過並印原因。開啟時建議同時設 `W_PLAYWRIGHT_LOGON_GUARD=1`(見上〈瀏覽器之啟動〉)。
+- `api-capture-live`(實網)另由 `WK_LIVE_NET=1` 明示開啟,其瀏覽器階梯照正式路徑啟動系統 Chrome／Camofox。
 - **已知缺陷**以 `it.skip('[已知缺陷] …')` 保留其應然斷言(修正後解除即成回歸測試)。
 
 ---
@@ -669,6 +672,9 @@ const newIds = report.stages[0].result.detail.listFetch.detail.newIds   //本輪
 - **工作流入口**:`isNetDown` 另轉交遞補層為 `envDown`,整鏈皆敗之名額由遞補層各問一次(本入口之標記照舊另問一次;`isNetDown` 之呼叫次數因此增加)。
 - **新設定鍵** `ai.cooldownGrowth`(≥ 1 之數,預設 1)、`ai.cooldownMaxMs`(正整數,預設 86400000);直接給 `createAiAdapter` 之 `ai` 亦檢核,不合即拋。
 - **`captureCallMsOf(settings, seatOrSeats)`** 收席位陣列(各席取值後取最大)。新匯出 `reservedAiCallOf`、`aiChainStepMsOf`、`AI_CHAIN_STEP_MS`(`src/core/ai/reservedCall.mjs`)。
+- **`resetStartMs`** 對年份 0000～0099 之時刻改回正確之日界(修前誤算為 19xx);其他時刻之結果不變。
+- **`makeProduced` 未給 `at`** 時取呼叫當下之本機時區(修前於首次呼叫後固定時區;只影響行程中途改時區者)。
+- **測試件 `captureTestKit.assertChromeInstalled`** 改收 mocha 之 `this`:未設 `WKC_REAL_CHROME=1` 即略過該案,開啟而無系統 Chrome 才拋錯。
 
 ---
 
