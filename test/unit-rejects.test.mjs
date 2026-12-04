@@ -362,7 +362,7 @@ describe('unit-rejects', function() {
             await assert.rejects(() => rejectListOf({}, { objects: ['clues'] }), /需要 stores\.frontier/)
             await assert.rejects(() => rejectListOf({}, { objects: ['areas'] }), /需要 stores\.areas/)
             await assert.rejects(() => rejectListOf({}, { objects: ['docs'] }), /需要 stores\.docs/)
-            await assert.rejects(() => list({ since: 'garbage' }), /since 須為可解析/)
+            await assert.rejects(() => list({ since: 'garbage' }), /^Error: invalid opt\.since: must be a time string with timezone/)
             await assert.rejects(() => list({ host: '*.' }), /host 須為主機名/)
             await assert.rejects(() => rejectListOf(null, {}), /需要 stores 物件/)
         })

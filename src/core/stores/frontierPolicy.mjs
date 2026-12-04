@@ -20,6 +20,7 @@ import { sha1, normalizeClue } from '../util/text.mjs'
 import { normalizeUrl } from '../util/web.mjs'
 import { scriptOf } from '../locale.mjs'
 import { backoffUntil, inBackoff } from './docPolicy.mjs'
+import { msOfTimeTZParam } from '../util/values.mjs'
 
 /**
  * 線索去重鍵（折疊後）：keyword/topic 走 normalizeClue（固定之線索折疊，與概念分群脫鉤），site 走 normalizeUrl
@@ -250,12 +251,12 @@ export async function pickClues(frontier, limit, opt = {}) {
  * @param {Object} frontier 輸入 frontier 集合，需具 patch 方法
  * @param {Object} clue 輸入線索記錄(取 id、chainFails、deferrals)
  * @param {Object} [cfg={}] 輸入設定物件，非物件則回退為 {}
- * @param {String} [cfg.nowIso] 輸入現在時刻 ISO 字串(退避期限之起點)
+ * @param {String} [cfg.nowIso] 輸入現在時刻(帶時差之時刻字串;退避期限之起點;未給或空字串不退避)
  * @param {String} [cfg.error] 輸入延後原因(記入 lastError，至多 150 字)
  * @param {String} [cfg.kind='endpoint'] 輸入延後種類，'chain'(逐線索鏈異常，累計 chainFails)／'endpoint'(探測端點故障)／'net'(本機網路不通)，後兩者累計 deferrals
  * @param {Number} [cfg.backoffHours=6] 輸入首次退避小時(第 n 次延後 backoffHours×4^(n-1) 小時)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { retryAt:String(退避期限 ISO), chainFails:Integer(延後後之鏈異常累計次數) }
- * @throws {Error} frontier 缺 patch 方法時拋出
+ * @throws {Error} frontier 缺 patch 方法時拋出;cfg.nowIso 給了而非帶時差之時刻字串時拋出(invalid cfg.nowIso: …;不寫入)
  * @example
  * let frontier = { patch: async () => {} }
  * let cfg = { nowIso: '2026-09-01T00:00:00Z', kind: 'net', error: '網路不通' }
@@ -267,7 +268,7 @@ export async function deferClue(frontier, clue, cfg = {}) {
     if (!isobj(cfg)) cfg = {}
     const kind = cfg.kind || 'endpoint'
     const n = kind === 'chain' ? (Number(clue.chainFails) || 0) + 1 : (Number(clue.deferrals) || 0) + 1
-    const retryAt = backoffUntil(Date.parse(cfg.nowIso || ''), n, cfg.backoffHours ?? 6)
+    const retryAt = backoffUntil(msOfTimeTZParam(cfg.nowIso, 'cfg.nowIso'), n, cfg.backoffHours ?? 6)
     const patch = { retryAt, lastError: String(cfg.error || '').slice(0, 150), ...(kind === 'chain' ? { chainFails: n } : { deferrals: n }) }
     await frontier.patch(clue.id, patch)
     return { retryAt, chainFails: kind === 'chain' ? n : Number(clue.chainFails) || 0 }
@@ -365,11 +366,11 @@ export async function enforceFrontierCap(frontier, cfg) {
  * @param {Object} clue 輸入線索記錄(取 id、tries、retryAt)
  * @param {Object} outcome 輸入本輪消化結果物件，需含 ok（Boolean），可含 resolved(String)、yieldDocs(Number)、error(String)
  * @param {Object} [cfg={}] 輸入設定物件，非物件則回退為 {}
- * @param {String} [cfg.nowIso] 輸入現在時刻 ISO 字串
+ * @param {String} [cfg.nowIso] 輸入現在時刻(帶時差之時刻字串)
  * @param {Integer} [cfg.maxTries=2] 輸入最多重試幾次，達上限轉 failed
  * @param {Number} [cfg.backoffHours=0] 輸入失敗後之退避小時(retryAt;第 n 次失敗 backoffHours×4^(n-1);0＝不退避)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { status:String('done'｜'failed'｜'pending') }
- * @throws {Error} frontier 缺 patch 方法，或 outcome 非物件時拋出
+ * @throws {Error} frontier 缺 patch 方法，或 outcome 非物件時拋出;cfg.nowIso 給了而非帶時差之時刻字串時拋出(invalid cfg.nowIso: …;不寫入)
  * @example
  * let rows = new Map([['c1', { id: 'c1', status: 'pending', tries: 0 }]])
  * let frontier = { patch: async (id, p) => { Object.assign(rows.get(id), p) } }
@@ -391,6 +392,8 @@ export async function settleClue(frontier, clue, outcome, cfg = {}) {
     if (!isobj(cfg)) {
         cfg = {}
     }
+    // 現在時刻先驗(各分支皆寫入它):給了而不合即拋,不寫入
+    const nowMs = msOfTimeTZParam(cfg.nowIso, 'cfg.nowIso')
 
     const tries = (clue.tries || 0) + 1
     if (outcome.ok) {
@@ -399,7 +402,7 @@ export async function settleClue(frontier, clue, outcome, cfg = {}) {
     }
     const status = tries >= (cfg.maxTries ?? 2) ? 'failed' : 'pending'
     // 未達上限者退避(不在下一輪立即再試);轉 failed 者記 failedAt(冷卻重探之起點,reprobeFailedClues)
-    const retryAt = status === 'pending' ? backoffUntil(Date.parse(String(cfg.nowIso || '')), tries, cfg.backoffHours || 0) : ''
+    const retryAt = status === 'pending' ? backoffUntil(nowMs, tries, cfg.backoffHours || 0) : ''
     await frontier.patch(clue.id, { status, tries, lastError: String(outcome.error || '').slice(0, 150), ...(status === 'failed' ? { failedAt: cfg.nowIso, retryAt: '' } : (retryAt ? { retryAt } : {})) })
     return { status }
 }

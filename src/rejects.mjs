@@ -20,7 +20,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { queueAge } from './core/util/queueAge.mjs'
-import { strOf as str, cmp } from './core/util/values.mjs'
+import { strOf as str, cmp, msOfTimeTZ, msOfTimeTZParam } from './core/util/values.mjs'
 import { readJsonlRows } from './core/util/jsonl.mjs'
 import { toCsv, mdCell } from './core/util/table.mjs'
 import { inBackoff, docQueueStatsOf } from './core/stores/docPolicy.mjs'
@@ -344,7 +344,8 @@ const countKeyOf = (row) => `${row.object}:${row.status}:${row.class}`
  * @param {Array} [opt.status] 輸入只列這些狀態(列之 status:文件之 status、來源 disabled／paused、線索與領域之 status、回溯之 outcome;空陣列視同未給)
  * @param {Array} [opt.class] 輸入只列這些類別(rejectClassOf 之值;空陣列視同未給)
  * @param {String} [opt.host] 輸入主機名,含子網域(example.com 亦配 a.example.com;無網址之列不符)
- * @param {String} [opt.since] 輸入 ISO 時刻,只列決定時刻(at)不早於此者(無 at 者排除;無效值拋錯,不靜默放寬)
+ * @param {String} [opt.since] 輸入帶時差之時刻字串(YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm),只列決定時刻(at)不早於此者(無 at 或 at 非帶時差者排除;
+ *   未給〔undefined、null、空字串、空白〕不篩;省略偏移、只給日期、非字串等拋錯,不靜默放寬)
  * @param {Integer} [opt.limit] 輸入 rows 上限(正整數;counts 與 pending 不受影響)
  * @param {Number} [opt.nowMs=Date.now()] 輸入現在時刻毫秒(待辦之退避判斷與最舊天數)
  * @param {Object} [opt.capture] 輸入抓取設定(settings.capture;待辦之佇列分法依其瀏覽器佇列開關——停用時指名瀏覽器之件併回補全文佇列,
@@ -352,7 +353,7 @@ const countKeyOf = (row) => `${row.object}:${row.status}:${row.class}`
  * @param {String} [opt.ledgerFile] 輸入回溯帳(JSONL)絕對路徑;不存在即略過(refetch 無資料)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { rows:Array(剔除列,新到舊), counts:{ '物件:狀態:類別': 筆數 }(全部符合篩選者),
  *   pending:{ docs?, clues?, sources?, areas?, refetch? }(待辦總表,不受篩選影響) }
- * @throws {Error} 未知物件、所需集合缺 select、since 無法解析、host 無效時拋出
+ * @throws {Error} 未知物件、所需集合缺 select、since 非帶時差之時刻字串(invalid opt.since: …)、host 無效時拋出
  * @example
  * need test in nodejs.
  *
@@ -380,11 +381,9 @@ export async function rejectListOf(stores, opt = {}) {
     const classList = listOf(opt.class)
     const statusSet = statusList ? new Set(statusList) : null
     const classSet = classList ? new Set(classList) : null
-    let sinceMs = null
-    if (str(opt.since).trim()) {
-        sinceMs = Date.parse(str(opt.since).trim())
-        if (!Number.isFinite(sinceMs)) throw new Error(`rejectListOf 之 since 須為可解析之日期時間字串，收到「${str(opt.since)}」`)
-    }
+    // 字串去頭尾空白後判定;空白視同未給。給了而非帶時差之時刻字串即拋(不靜默放寬,亦不依主機時區解讀)
+    const sinceGiven = msOfTimeTZParam(typeof opt.since === 'string' ? opt.since.trim() : opt.since, 'opt.since')
+    const sinceMs = Number.isFinite(sinceGiven) ? sinceGiven : null
     let hostMatch = null
     if (str(opt.host).trim()) {
         const host = hostOf(opt.host)
@@ -422,8 +421,8 @@ export async function rejectListOf(stores, opt = {}) {
         if (statusSet && !statusSet.has(row.status)) continue
         if (classSet && !classSet.has(row.class)) continue
         if (hostMatch && !hostMatch(row.url)) continue
-        const ms = Date.parse(row.at)
-        // 無 at 或 at 無法解析者:給 since 即排除(決定時刻不明,不能證明在期間內)
+        const ms = msOfTimeTZ(row.at)
+        // 無 at 或 at 非帶時差之時刻字串者:決定時刻不明——給 since 即排除(不能證明在期間內),排序殿後
         if (sinceMs !== null && !(ms >= sinceMs)) continue
         kept.push({ row, ms: Number.isFinite(ms) ? ms : -Infinity })
     }

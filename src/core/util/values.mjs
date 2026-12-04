@@ -1,5 +1,10 @@
 // values.mjs — 值之共用小工具:有無給值(given)、任意值之字串(strOf)、文字值(textValueOf)、只收字串之文字值(strictTextOf)、文字值之清單(textListOf)、
-//   去重(uniq)、JSON 深複本(jsonClone)、碼元序比較(cmp)、物件之鍵集檢核(unknownKeysProblem／checkKeys)、值之正規化比較(canonOf／sameValue)
+//   去重(uniq)、JSON 深複本(jsonClone)、碼元序比較(cmp)、物件之鍵集檢核(unknownKeysProblem／checkKeys)、值之正規化比較(canonOf／sameValue)、
+//   帶時差之時刻字串(msOfTimeTZ／msOfTimeTZParam)
+//
+// 【時刻字串須帶時差】省略偏移之日期時間依主機時區解讀、只給日期者依 UTC 解讀,同一輸入在不同主機得不同結果;公開入口之時刻參數給了而
+//   不合即拋(msOfTimeTZParam);待判期限、重試時刻、剔除清單之決定時刻、處置帳之列、來源記錄之形狀檢核遇不合之已存值得 NaN、走各處之
+//   「無法解析」處置(msOfTimeTZ)。其餘讀本套件自寫欄位者不經此二函數(見 sgud/rule/rulebook_package.md 之時刻字串條)
 //
 // 【為何一份】同一判準各模組各寫一行時,語意即悄悄分歧(如「未給」是否含空字串、null 是否轉成 'null';「不認得之鍵」之訊息各寫各的格式);
 //   core/ 之各模組(總組裝共用件、提示詞覆寫之驗證、詞彙表之解析、AI 調度層、表格輸出)與套件根之模組一律取本檔。本檔不依賴任何執行期件
@@ -7,6 +12,50 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
+import istimeTZ from 'wsemi/src/istimeTZ.mjs'
+import istimemsTZ from 'wsemi/src/istimemsTZ.mjs'
+
+/** 帶時差之時刻字串之種類描述(msOfTimeTZParam 之錯誤訊息) */
+const TIME_TZ_KIND = 'a time string with timezone: YYYY-MM-DDTHH:mm:ss[.sss] followed by Z or ±hh:mm'
+
+/**
+ * 帶時差之時刻字串 → 毫秒:只收原始字串之秒或毫秒時刻加 Z 或 ±hh:mm(wsemi istimeTZ／istimemsTZ),其餘回 NaN
+ *   (不依主機時區解讀;持久化資料之舊值由呼叫端依其「無法解析」處置)
+ *
+ * @param {*} v 輸入任意值
+ * @returns {Number} 回傳毫秒;非帶時差之時刻字串回 NaN
+ * @example
+ * console.log(msOfTimeTZ('2026-10-05T10:00:00+08:00'), msOfTimeTZ('2026-10-05T10:00:00'), msOfTimeTZ('2026-10-05'))
+ * // => 1791165600000 NaN NaN
+ */
+export function msOfTimeTZ(v) {
+    return istimeTZ(v) || istimemsTZ(v) ? Date.parse(v) : NaN
+}
+
+/**
+ * 時刻參數 → 毫秒:給了(非 undefined／null／空字串)而非帶時差之時刻字串即拋 `invalid <名稱>: must be …`(不回顯輸入值);
+ *   未給回 NaN,opt.required 為 true 時未給亦拋
+ *
+ * @param {*} v 輸入參數值
+ * @param {String} name 輸入參數名稱(用於錯誤訊息)
+ * @param {Object} [opt={}] 輸入設定物件
+ * @param {Boolean} [opt.required=false] 輸入是否必給
+ * @param {Function} [opt.E=Error] 輸入錯誤類別
+ * @returns {Number} 回傳毫秒;非必給而未給回 NaN
+ * @throws {Error} 不合時拋出(類別為 opt.E)
+ * @example
+ * console.log(msOfTimeTZParam('2026-10-05T02:00:00Z', 'nowIso'), msOfTimeTZParam('', 'nowIso'))
+ * // => 1791165600000 NaN
+ *
+ * try { msOfTimeTZParam('2026-10-05', 'opt.since') } catch (e) { console.log(e.message) }
+ * // => invalid opt.since: must be a time string with timezone: YYYY-MM-DDTHH:mm:ss[.sss] followed by Z or ±hh:mm
+ */
+export function msOfTimeTZParam(v, name, opt = {}) {
+    if (!opt.required && (v === undefined || v === null || v === '')) return NaN
+    const ms = msOfTimeTZ(v)
+    if (!Number.isFinite(ms)) throw new (opt.E ?? Error)(`invalid ${name}: must be ${TIME_TZ_KIND}`)
+    return ms
+}
 
 /**
  * 是否給了值(undefined／null 視為未給;0、false、空字串皆為給了)
@@ -192,4 +241,4 @@ export function sameValue(a, b) {
     return canonOf(a) === canonOf(b)
 }
 
-export default { given, strOf, textValueOf, strictTextOf, textListOf, uniq, jsonClone, cmp, unknownKeysProblem, checkKeys, canonOf, sameValue }
+export default { given, strOf, textValueOf, strictTextOf, textListOf, uniq, jsonClone, cmp, unknownKeysProblem, checkKeys, canonOf, sameValue, msOfTimeTZ, msOfTimeTZParam }

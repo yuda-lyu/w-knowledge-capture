@@ -119,7 +119,7 @@ describe('unit-holds', function() {
         assert.deepEqual(overdueHolds(h, '2026-11-06T00:00:01+08:00').map((x) => x.oid), ['a'])
         assert.deepEqual(overdueHolds(h, '2026-11-05T16:00:01Z').map((x) => x.oid), ['a'], '同為 UTC 亦同')
         assert.deepEqual(overdueHolds([{ status: 'open', deadline: '不是時刻' }], '2026-11-06T00:00:01+08:00'), [])
-        assert.deepEqual(overdueHolds(h, ''), [], '現在時刻無法解析即不列')
+        assert.throws(() => overdueHolds(h, ''), RangeError, '現在時刻必給;靜默回 [] 會使逾期者不被看見')
     })
 
     it('retryRequestedOf:要求晚於登錄之最後更新才算(以時刻比較——時區表示不同之同一時刻不算晚);未要求、非物件為 false;無法解析者依字面', () => {
@@ -144,7 +144,7 @@ describe('unit-holds', function() {
     it('holdDeadlineOf:登錄時刻起若干天(UTC);時刻無法解析、天數非正數即拋', () => {
         assert.equal(holdDeadlineOf('2026-10-01T08:00:00+08:00', 30), '2026-10-31T00:00:00.000Z')
         assert.equal(holdDeadlineOf('2026-10-01T00:00:00Z', 0.5), '2026-10-01T12:00:00.000Z')
-        assert.throws(() => holdDeadlineOf('不是時刻', 30), (e) => e instanceof RangeError && /時刻無法解析/.test(e.message))
+        assert.throws(() => holdDeadlineOf('不是時刻', 30), (e) => e instanceof RangeError && /^invalid nowIso: must be a time string with timezone/.test(e.message))
         for (const d of [0, -1, NaN, '30', undefined]) assert.throws(() => holdDeadlineOf(T1, d), (e) => e instanceof RangeError && /天數須為正數/.test(e.message), String(d))
     })
 

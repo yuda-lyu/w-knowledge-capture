@@ -230,9 +230,11 @@ describe('unit-cs12fix', function() {
         })
 
         it('排除回退列與已被回退者(同一物件被處置兩次者只排除對應那次);since 只取該時刻起之列', () => {
-            const f = write('rb', [row('T1', 'x'), row('T2', 'x'), row('T3', 'y'), JSON.stringify({ at: 'T9', rollbackOf: 'T2', object: 'area', id: 'x' })])
-            assert.deepEqual(readCs12Ledger(f).map((r) => `${r.at}:${r.id}`), ['T1:x', 'T3:y'])
-            assert.deepEqual(readCs12Ledger(f, { since: 'T3' }).map((r) => r.id), ['y'])
+            // since 須為帶時差之時刻字串,列之 at 一併取實際形式
+            const [t1, t2, t3, t9] = ['01', '02', '03', '09'].map((d) => `2026-10-${d}T00:00:00+08:00`)
+            const f = write('rb', [row(t1, 'x'), row(t2, 'x'), row(t3, 'y'), JSON.stringify({ at: t9, rollbackOf: t2, object: 'area', id: 'x' })])
+            assert.deepEqual(readCs12Ledger(f).map((r) => `${r.at}:${r.id}`), [`${t1}:x`, `${t3}:y`])
+            assert.deepEqual(readCs12Ledger(f, { since: t3 }).map((r) => r.id), ['y'])
             assert.deepEqual(readCs12Ledger(f, null).length, 2, 'opt 非物件視為 {}')
         })
     })

@@ -31,7 +31,7 @@ import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import WOrmDefault from 'w-orm-lmdb/src/WOrmLmdb.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import { acquireLock, genClockTZ, oneline, createLogger } from './runnerPackage.mjs'
-import { given, checkKeys } from './util/values.mjs'
+import { given, checkKeys, msOfTimeTZParam } from './util/values.mjs'
 import { promptSigText, promptSigsProblem } from './prompts.mjs'
 import { expandDirs } from './dirs.mjs'
 import { buildRunSummary, writeRunSummary, writeRunStart } from './ops/runSummary.mjs'
@@ -112,13 +112,14 @@ export function resolveDirsCfg(workDir, dirsCfg, extra) {
 }
 
 /**
- * cfg.clock／cfg.timeZone 之檢核與時鐘建立:給了時鐘即原樣採用;未給依時區(預設 Asia/Taipei)建立,
- *   並於建構期先取一次時刻(無效時區於第一次取時刻才拋,設定錯誤須在啟動期爆)
+ * cfg.clock／cfg.timeZone 之檢核與時鐘建立:給了時鐘即原樣採用(其 iso8() 須回帶時差之時刻字串,建構期取一次驗之——本套件解讀它,
+ *   執行中途才拋會留下做一半之輪次);未給依時區(預設 Asia/Taipei)建立,並於建構期先取一次時刻(無效時區於第一次取時刻才拋,設定錯誤須在啟動期爆)
  *
  * @param {*} clock 輸入 cfg.clock(wsemi 之 genClockTZ 產物)，未給依 timeZone 建立
  * @param {*} timeZone 輸入 cfg.timeZone(IANA 時區字串)，未給為 Asia/Taipei
  * @returns {Object} 回傳時鐘物件
- * @throws {Error} cfg.clock 非時鐘物件(缺 iso8／stamp8／date8)、cfg.timeZone 非非空字串或無效時拋出
+ * @throws {Error} cfg.clock 非時鐘物件(缺 iso8／stamp8／date8)或其 iso8() 非帶時差之時刻字串(invalid cfg.clock.iso8(): …)、
+ *   cfg.timeZone 非非空字串或無效時拋出
  * @example
  * console.log(resolveClockCfg(undefined, 'UTC').iso8().endsWith('+00:00'))
  * // => true
@@ -128,7 +129,10 @@ export function resolveClockCfg(clock, timeZone) {
         throw new Error('cfg.clock 須為時鐘物件（wsemi 之 genClockTZ 產物：iso8／stamp8／date8…）')
     }
     if (given(timeZone) && !isestr(timeZone)) throw new Error('cfg.timeZone 須為 IANA 時區字串（如 Asia/Taipei）')
-    if (given(clock)) return clock
+    if (given(clock)) {
+        msOfTimeTZParam(clock.iso8(), 'cfg.clock.iso8()', { required: true })
+        return clock
+    }
     // 無效時區之拋出點依時鐘實作而異(建立時驗 IANA 名稱、或第一次取時刻才拋):兩者皆收為同一設定錯誤訊息
     try {
         const out = genClockTZ(timeZone || TIME_ZONE_DEFAULT)

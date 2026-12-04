@@ -16,6 +16,7 @@ import isnum from 'wsemi/src/isnum.mjs'
 import isp0int from 'wsemi/src/isp0int.mjs'
 import cdbl from 'wsemi/src/cdbl.mjs'
 import cint from 'wsemi/src/cint.mjs'
+import { msOfTimeTZ, msOfTimeTZParam } from '../core/util/values.mjs'
 
 /**
  * 把種子來源補進集合（已存在者不動統計），並同步宣告欄位。
@@ -272,13 +273,14 @@ export function sourceStopReasonOf(src, cfg = {}) {
     return ''
 }
 
-/** 來源記錄之時刻欄(ISO 字串)與計數欄(非負整數):給了即須合形狀(符合度掃描 CS5 之記錄形狀判定) */
+/** 來源記錄之時刻欄(帶時差之時刻字串)與計數欄(非負整數):給了即須合形狀(符合度掃描 CS5 之記錄形狀判定) */
 const SOURCE_TIME_FIELDS = Object.freeze(['lastFetchAt', 'disabledAt', 'windowFrom', 'reprobedAt'])
 const SOURCE_COUNT_FIELDS = Object.freeze(['okCount', 'failCount', 'emptyCount', 'judged', 'yielded', 'reprobes', 'chainFails'])
 
 /**
  * 來源記錄之執行期欄位形狀問題(CS5 存量掃描:本套件寫入之欄位給了即須合形狀;未給者不判——手動停用可無原因,舊記錄可缺時刻):
- *   時刻欄須為可解析之 ISO 字串、計數欄須為非負整數、enabled／paused 為布林、disableReason／lastError 為字串
+ *   時刻欄須為帶時差之時刻字串(YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm;省略偏移、只給日期之舊值即違反)、計數欄須為非負整數、
+ *   enabled／paused 為布林、disableReason／lastError 為字串
  *
  * @param {Object} src 輸入來源記錄
  * @returns {Array} 回傳問題字串陣列(無問題回 [])
@@ -293,7 +295,7 @@ export function sourceRecordProblems(src) {
     if (!isobj(src)) return ['記錄非物件']
     const given = (v) => v !== undefined && v !== null && v !== ''
     const p = []
-    for (const k of SOURCE_TIME_FIELDS) if (given(src[k]) && (typeof src[k] !== 'string' || !Number.isFinite(Date.parse(src[k])))) p.push(`${k} 非時刻字串`)
+    for (const k of SOURCE_TIME_FIELDS) if (given(src[k]) && !Number.isFinite(msOfTimeTZ(src[k]))) p.push(`${k} 非時刻字串`)
     for (const k of SOURCE_COUNT_FIELDS) if (given(src[k]) && !(Number.isInteger(src[k]) && src[k] >= 0)) p.push(`${k} 非非負整數`)
     for (const k of ['enabled', 'paused']) if (src[k] !== undefined && src[k] !== null && typeof src[k] !== 'boolean') p.push(`${k} 非布林`)
     for (const k of ['disableReason', 'lastError']) if (src[k] !== undefined && src[k] !== null && typeof src[k] !== 'string') p.push(`${k} 非字串`)
@@ -439,12 +441,12 @@ export const freshWindowPatch = (nowIso) => ({ windowFrom: nowIso || '', failCou
  *
  * @param {Object} sources 輸入來源集合，需具 select／patch 方法
  * @param {Object} [cfg={}] 輸入設定物件
- * @param {String} cfg.nowIso 輸入現在時刻
+ * @param {String} [cfg.nowIso] 輸入現在時刻(帶時差之時刻字串;未給或空字串回空結果)
  * @param {Number} [cfg.reprobeDays=0] 輸入基本冷卻天數(0＝不重探)
  * @param {Integer} [cfg.reprobePerRun=0] 輸入每輪至多重探數(0＝不重探)
  * @param {Object} [cfg.log] 輸入 logger 物件(info 記錄重探)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { reprobed:Array(來源 id), stamped:Integer(補記停用時刻數), due:Integer(冷卻已滿數) }
- * @throws {Error} sources 缺 select／patch 方法時拋出
+ * @throws {Error} sources 缺 select／patch 方法;cfg.nowIso 給了而非帶時差之時刻字串(invalid cfg.nowIso: …)時拋出
  * @example
  * const rows = new Map([['s1', { id: 's1', name: '示範站', enabled: false, disabledAt: '2026-01-01T00:00:00Z', reprobes: 0 }]])
  * const sources = {
@@ -469,13 +471,15 @@ export async function reprobeSources(sources, cfg = {}) {
     const out = { reprobed: [], stamped: 0, due: 0 }
     const days = Number(cfg.reprobeDays) || 0
     const perRun = Number(cfg.reprobePerRun) || 0
-    const nowMs = Date.parse(cfg.nowIso || '')
+    // 現在時刻給了即驗(停用重探時亦同):不合即拋,先於讀集合。取一次:驗的值即寫入的值
+    const nowIso = cfg.nowIso
+    const nowMs = msOfTimeTZParam(nowIso, 'cfg.nowIso')
     if (!(days > 0) || !(perRun > 0) || !Number.isFinite(nowMs)) return out
     const due = []
     for (const s of await sources.select()) {
         if (s.enabled !== false) continue
         if (!Number.isFinite(Date.parse(s.disabledAt || ''))) {
-            await sources.patch(s.id, { disabledAt: cfg.nowIso })
+            await sources.patch(s.id, { disabledAt: nowIso })
             out.stamped++
             continue
         }
@@ -484,7 +488,7 @@ export async function reprobeSources(sources, cfg = {}) {
     out.due = due.length
     due.sort((a, b) => String(a.disabledAt).localeCompare(String(b.disabledAt)) || String(a.id).localeCompare(String(b.id)))
     for (const s of due.slice(0, perRun)) {
-        await sources.patch(s.id, { enabled: true, ...freshWindowPatch(cfg.nowIso), reprobes: (Number(s.reprobes) || 0) + 1, reprobedAt: cfg.nowIso })
+        await sources.patch(s.id, { enabled: true, ...freshWindowPatch(nowIso), reprobes: (Number(s.reprobes) || 0) + 1, reprobedAt: nowIso })
         out.reprobed.push(s.id)
         cfg.log?.info?.(`來源[${s.name || s.id}] 冷卻期滿重探（第 ${(Number(s.reprobes) || 0) + 1} 次；原停用：${String(s.disableReason || s.lastError || '').slice(0, 60)}），新觀察窗自本刻起算`)
     }

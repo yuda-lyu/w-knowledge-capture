@@ -1181,6 +1181,9 @@ describe('unit-package', function() {
                 assert.equal(installed[0], m[1], `${p} 安裝版 ${installed.join('.')} 之主版號須同所列 ${pkg.dependencies[p]}`)
                 assert.ok(cmp(installed, m.slice(1)) >= 0, `${p} 安裝版 ${installed.join('.')} 須 ≥ 所列最低版 ${m[1]}.${m[2]}.${m[3]}`)
             }
+            // 規則:produced.at 之判定取 wsemi istimeTZ,其偏移只收 Z／±HH:mm(時 ≤23、分 ≤59)自 1.9.98 起;所列最低版低於此,安裝端可能收下 '|08:00'、'+99:99'
+            const w = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(pkg.dependencies.wsemi)
+            assert.ok(w && cmp(w.slice(1), [1, 9, 98]) >= 0, `wsemi 所列最低版須 ≥ 1.9.98：${pkg.dependencies.wsemi}`)
         })
 
         it('入口可載入:main 指向 dist 之 UMD(dist 由發布流程產製,不要求存在),ESM 入口 src/WKnowledgeCapture.mjs 存在;預設匯出物件與具名匯出為同一組(含 createKnowledgeCapture)', async () => {

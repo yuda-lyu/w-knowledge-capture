@@ -3,7 +3,7 @@
 //   ①路徑:opt.ledgerFile 優先,其次 dirs.state 下之 STOCK_LEDGER_FILE;皆無即拋;時刻:opt.at 優先,其次 clock.iso8()
 //   ②寫列:每列 { at, ...列 } 立即附寫;首次寫入時建目錄(無列不建);未給帳檔者只收於記憶體;onRow 每列呼叫
 //   ③回退列 { at, rollbackOf, object, id };讀帳排除回退列與已被回退者(鍵 at|object|id)
-//   ④讀帳:keep 只留本工作之列;since 以時刻比較(時區表示可不同;無法解析者依字面);at 字面相等;檔不存在或非字串 → 無列
+//   ④讀帳:keep 只留本工作之列;since 須帶時差、以時刻比較(時區表示可不同;列之 at 非帶時差者依字面);at 字面相等;檔不存在或非字串 → 無列
 //   ⑤壞行即拒:無法解析或非物件之列(含檔尾截斷)回報行號;stockLedgerRowsOf 遇之即拋,allowBad 才略過
 //   ⑥逐件錯誤列(stockErrorOf):{ id, object, error } 皆字串、訊息上限 200 字(前綴不計)
 //   ⑦回退防護(回退＝撤銷該次處置之效果):rollbackPlanOf 逐單位比現值——＝before(含處置前不存在而現亦不存在)→ done、＝after → restore、皆不是 → conflict;

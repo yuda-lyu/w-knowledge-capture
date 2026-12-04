@@ -29,7 +29,7 @@ import { scriptOf } from '../core/locale.mjs'
 import { clueKey } from '../core/stores/frontierPolicy.mjs'
 import { holdKey, holdDeadlineOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems } from '../core/stores/holds.mjs'
 import { stockAtOf, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf } from '../core/stores/stockLedger.mjs'
-import { strOf as str } from '../core/util/values.mjs'
+import { strOf as str, msOfTimeTZParam } from '../core/util/values.mjs'
 import { auditCaptureStandards, CS12_HOLD_OBJECT } from './audit.mjs'
 
 /** 修不了者之待判之下一步 */
@@ -191,12 +191,12 @@ export async function planCs12Fix(stores, opt = {}) {
  * @param {Object} stores 輸入集合 { areas?(get／patch), frontier?(get／patch), holds?(待判;計畫有修不了者或待結案者而未開 → 列 errors) }
  * @param {Object} plan 輸入 planCs12Fix 之產物(取 items、unfixable 中 std 為 CS12 者、resolvable 中 std 為 CS12 者;他模組之項略過)
  * @param {Object} [opt={}] 輸入設定物件
- * @param {String} [opt.at] 輸入處置時刻 ISO(帳列之 at、待判之登錄與結案時刻;預設現在)
+ * @param {String} [opt.at] 輸入處置時刻(帶時差之時刻字串;帳列之 at、待判之登錄與結案時刻、待判期限之起點;未給或空字串取現在)
  * @param {String} [opt.ledgerFile] 輸入處置帳(JSONL)絕對路徑;給了即逐件附寫(未給者只收於回傳之 ledger)
  * @param {Object} [opt.locale] 輸入語言設定或字形政策(與預演同一份;未給＝臺灣正體)
  * @returns {Promise} 回傳 Promise,resolve 回傳 { at, applied:{ CS12:件數 }, fixed:Array(本次改寫之 id), stale:Array, held:[{ key, id, std }](新登錄之待判),
  *   alreadyHeld:Array(已有未結或已豁免之登錄鍵), resolved:Array(結案之登錄鍵), errors:[{ id, object, error }], ledger:Array(帳列), ledgerFile }
- * @throws {Error} stores 非物件時拋出
+ * @throws {Error} stores 非物件;opt.at 給了而非帶時差之時刻字串(invalid opt.at: …;任何讀寫之前)時拋出
  * @example
  * need test in nodejs.
  *
@@ -212,8 +212,11 @@ export async function applyCs12Fix(stores, plan, opt = {}) {
     if (!isobj(opt)) {
         opt = {}
     }
+    // 處置時刻為待判期限之起點(holdDeadlineOf):於任何讀寫之前驗,否則改寫與帳列已落地才於期限處失敗
+    const optAt = opt.at
+    msOfTimeTZParam(optAt, 'opt.at')
 
-    const at = stockAtOf(null, opt)
+    const at = stockAtOf(null, { at: optAt })
     const ledgerFile = isestr(opt.ledgerFile) ? opt.ledgerFile : ''
     const w = stockLedgerWriter(ledgerFile, at)
     const fns = kindFnsOf(opt.locale)
@@ -317,7 +320,7 @@ export async function verifyCs12Chain(stores, rows) {
  *
  * @param {String} file 輸入處置帳絕對路徑
  * @param {Object} [opt={}] 輸入設定物件
- * @param {String} [opt.since] 輸入只取此時刻起之列(以時刻比較)
+ * @param {String} [opt.since] 輸入只取此時刻起之列(帶時差之時刻字串;給了而不合即拋 invalid opt.since: …)
  * @param {String} [opt.at] 輸入只取此時刻之列(某次套用之列;連鎖斷言用)
  * @param {Boolean} [opt.allowBad=false] 輸入有無法解析之列時是否略過(預設即拋)
  * @returns {Array} 回傳列陣列(依檔內順序)

@@ -178,7 +178,7 @@ export const CAPTURE_STANDARDS = Object.freeze([
             'stages/listFetchStage.mjs:mwAccountSource',
         ],
         scan: true,
-        scanNote: '全部來源記錄:執行期欄位之形狀(sourceRecordProblems:時刻欄為 ISO 字串、計數欄為非負整數、enabled／paused 布林、原因欄字串;未給者不判);啟用中之來源:已記之連敗／連空(sourceStopReasonOf,與 recordSourceOutcome 同一判定、同一門檻)與產出統計(cullZeroYieldSources 唯讀呼叫)皆不得已達停用條件;停用者形狀合格即不適用(重探由冷卻與每輪名額決定,逾期未重探不是違反)',
+        scanNote: '全部來源記錄:執行期欄位之形狀(sourceRecordProblems:時刻欄為帶時差之時刻字串、計數欄為非負整數、enabled／paused 布林、原因欄字串;未給者不判);啟用中之來源:已記之連敗／連空(sourceStopReasonOf,與 recordSourceOutcome 同一判定、同一門檻)與產出統計(cullZeroYieldSources 唯讀呼叫)皆不得已達停用條件;停用者形狀合格即不適用(重探由冷卻與每輪名額決定,逾期未重探不是違反)',
     },
     {
         id: 'CS6',

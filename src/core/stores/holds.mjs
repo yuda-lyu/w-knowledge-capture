@@ -7,7 +7,8 @@
 // 【結案】resolveHold(條件成立後處置完成,記處置方式);waiveHold(豁免:須記裁示者、裁示內容與日期——只用於使用者明示之裁決)。
 // 【重試】requestRetry 只記「使用者要求重試」之時刻;實際重試由登錄之段於下輪執行——該段以 retryRequestedOf(要求晚於登錄之最後更新)
 //   或 pipelineDueOf(負責者為管線,或使用者要求了重試)判定,一律以時刻比較(各段不另寫比較式)。
-// 【期限】holdDeadlineOf(登錄時刻, 天數):機制一份,天數屬各工作之政策常數。
+// 【期限】holdDeadlineOf(登錄時刻, 天數):機制一份,天數屬各工作之政策常數。登錄之期限給了即須帶時差(putHold、holdStockUnfixable 拒收
+//   省略偏移與只給日期者)——期限不合者逾期清單不列,寫入端不擋即成永不逾期之靜默遺漏。
 // 【存量處置之待判】holdStockUnfixable(修不了者登錄使用者待判;已未結或已豁免者不重登;先記帳列再寫登錄——登錄失敗亦有帳可查:連鎖斷言報「未登錄」、
 //   回退對無登錄者為空操作)、closeStockHold(已不再違反之未結登錄結案;先記結案列再結案)、
 //   rollbackStockHold(回退登錄列:只動同一登錄——未結且登錄時刻＝帳列之時刻;有登錄前之記錄者寫回、無者結案;其後之裁示、他次登錄或已結案者不動)、
@@ -20,7 +21,7 @@
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { strOf as s } from '../util/values.mjs'
+import { strOf as s, msOfTimeTZ, msOfTimeTZParam } from '../util/values.mjs'
 
 /**
  * 登錄狀態之全集:open 未結案、resolved 已結案(條件成立後處置完成)、waived 已豁免(使用者裁示)
@@ -68,11 +69,11 @@ export function holdKey(object, oid, std) {
  * @param {String} h.reason 輸入原因
  * @param {String} h.next 輸入下一步
  * @param {String} [h.owner='pipeline'] 輸入負責者,'pipeline'(管線自動)或 'user'(使用者)
- * @param {String} [h.deadline] 輸入期限(ISO 字串)
+ * @param {String} [h.deadline] 輸入期限(帶時差之時刻字串;未給或空字串為無期限)
  * @param {Object} [h.ctx] 輸入登錄當時之版本等(值轉為字串)
  * @param {String} nowIso 輸入時刻(記入 since／at)
  * @returns {Promise} 回傳 Promise，resolve 回傳登錄後之記錄
- * @throws {Error} 欄位不全或負責者不在清單時拋出
+ * @throws {Error} 欄位不全或負責者不在清單時拋出;期限給了而非帶時差之時刻字串時拋 RangeError(invalid h.deadline: …),不讀寫集合
  * @example
  * let rows = new Map()
  * let store = { get: async (id) => rows.get(id) ?? null, replace: async (r) => { rows.set(r.id, r) }, select: async () => [...rows.values()] }
@@ -88,6 +89,8 @@ export async function putHold(store, h, nowIso) {
     if (!isestr(h.reason) || !isestr(h.next)) throw new Error(`putHold 需要原因與下一步：${holdKey(h.object, h.oid, h.std)}`)
     const owner = h.owner || 'pipeline'
     if (!HOLD_OWNERS.includes(owner)) throw new Error(`putHold 之負責者「${owner}」不在清單（${HOLD_OWNERS.join('、')}）`)
+    const deadline = h.deadline // 取一次:驗的值即寫入的值
+    msOfTimeTZParam(deadline, 'h.deadline', { E: RangeError })
     const id = holdKey(h.object, h.oid, h.std)
     const cur = await store.get(id)
     const reopen = !cur || cur.status !== 'open'
@@ -99,7 +102,7 @@ export async function putHold(store, h, nowIso) {
     const history = [...(Array.isArray(cur?.history) ? cur.history : []), ...(closed ? [closed] : [])]
     const rec = {
         id, object: h.object, oid: h.oid, std: h.std, status: 'open',
-        reason: h.reason, next: h.next, owner, deadline: s(h.deadline),
+        reason: h.reason, next: h.next, owner, deadline: s(deadline),
         since: reopen ? s(nowIso) : s(cur.since), at: s(nowIso),
         tries: reopen ? 0 : (Number(cur.tries) || 0) + 1, ctx,
         ...(history.length ? { history } : {}),
@@ -218,15 +221,15 @@ export async function listHolds(store, f = {}) {
 }
 
 /**
- * 兩個時刻之先後(以時刻比較;任一無法解析時依字面比較——非 ISO 之代號時刻)
+ * 兩個時刻之先後(兩者皆帶時差者以時刻比較;任一不是——代號時刻、省略偏移之舊值——依字面比較,不依主機時區解讀)
  *
  * @param {String} a 輸入時刻
  * @param {String} b 輸入時刻
  * @returns {Boolean} 回傳 a 是否晚於 b
  */
 function later(a, b) {
-    const ta = Date.parse(a)
-    const tb = Date.parse(b)
+    const ta = msOfTimeTZ(a)
+    const tb = msOfTimeTZ(b)
     if (Number.isFinite(ta) && Number.isFinite(tb)) return ta > tb
     return a > b
 }
@@ -235,27 +238,29 @@ function later(a, b) {
  * 逾期之未結案登錄(巡檢必看)
  *
  * 【以時刻比較,不以字串比較】期限與現在時刻之時區表示可不同(期限常以 UTC 之 ...Z 寫入,現在時刻常帶 +08:00):
- *   字串比較會把同一時刻判成不同先後(+08:00 之字面比 UTC 早 8 小時之字面大),逾期即提早 8 小時被列出。無法解析之期限不列。
+ *   字串比較會把同一時刻判成不同先後(+08:00 之字面比 UTC 早 8 小時之字面大),逾期即提早 8 小時被列出。
+ *   非帶時差之期限(含省略偏移、只給日期之舊值)不列:無從知道是哪一刻,不依主機時區猜。
  *
  * @param {Array} holds 輸入登錄陣列
- * @param {String} nowIso 輸入時刻(任一 ISO 8601 時區表示)
- * @returns {Array} 回傳逾期者(deadline 非空、可解析且早於 nowIso)
+ * @param {String} nowIso 輸入現在時刻(帶時差之時刻字串,任一時區表示;必給)
+ * @returns {Array} 回傳逾期者(deadline 為帶時差之時刻字串且早於 nowIso)
+ * @throws {RangeError} nowIso 未給或非帶時差之時刻字串時拋出(invalid nowIso: …;不靜默回 [])
  * @example
  * console.log(overdueHolds([{ status: 'open', deadline: '2026-11-05T16:00:00.000Z' }], '2026-11-06T00:30:00+08:00').length)
  * // => 1
  */
 export function overdueHolds(holds, nowIso) {
-    const now = Date.parse(s(nowIso))
-    if (!Number.isFinite(now)) return []
+    // 現在時刻必給:未給時靜默回 [] 會使逾期者不被看見
+    const now = msOfTimeTZParam(nowIso, 'nowIso', { E: RangeError, required: true })
     return (Array.isArray(holds) ? holds : []).filter((h) => {
-        if (h?.status !== 'open' || !isestr(h.deadline)) return false
-        const due = Date.parse(h.deadline)
+        if (h?.status !== 'open') return false
+        const due = msOfTimeTZ(h.deadline)
         return Number.isFinite(due) && due < now
     })
 }
 
 /**
- * 使用者是否要求了重試:requestRetry 之時刻晚於登錄之最後更新時刻(at)。以時刻比較(時區表示可不同;任一無法解析時依字面比較)
+ * 使用者是否要求了重試:requestRetry 之時刻晚於登錄之最後更新時刻(at)。兩者皆帶時差者以時刻比較(時區表示可不同),任一不是則依字面比較
  *
  * @param {Object} h 輸入登錄記錄
  * @returns {Boolean} 回傳是否要求了重試(未要求、非物件為 false;登錄無 at 而有要求者為 true)
@@ -285,23 +290,25 @@ export function pipelineDueOf(h) {
 /**
  * 待判之期限:登錄時刻起若干天(機制一份;天數屬各工作之政策常數)
  *
- * @param {String} nowIso 輸入登錄時刻(任一 ISO 8601 時區表示)
+ * @param {String} nowIso 輸入登錄時刻(帶時差之時刻字串,任一時區表示;必給)
  * @param {Number} days 輸入天數(正數)
  * @returns {String} 回傳期限之 ISO(UTC)
- * @throws {RangeError} 時刻無法解析或天數非正數時拋出
+ * @throws {RangeError} 時刻未給或非帶時差之時刻字串(invalid nowIso: …)、天數非正數、期限超出年份 0000～9999 時拋出
  * @example
  * console.log(holdDeadlineOf('2026-10-01T08:00:00+08:00', 30))
  * // => 2026-10-31T00:00:00.000Z
  */
 export function holdDeadlineOf(nowIso, days) {
-    const t = Date.parse(s(nowIso))
-    if (!Number.isFinite(t)) throw new RangeError(`holdDeadlineOf 之時刻無法解析：${s(nowIso)}`)
+    const t = msOfTimeTZParam(nowIso, 'nowIso', { E: RangeError, required: true })
     if (!(Number.isFinite(days) && days > 0)) throw new RangeError(`holdDeadlineOf 之天數須為正數，收到 ${JSON.stringify(days)}`)
-    return new Date(t + days * DAY_MS).toISOString()
+    const out = new Date(t + days * DAY_MS).toISOString()
+    // 超出四位年份者(+010000-…)登錄端不收、逾期清單不列,不交出
+    if (!Number.isFinite(msOfTimeTZ(out))) throw new RangeError('invalid days: must keep the deadline within years 0000-9999')
+    return out
 }
 
 /**
- * 存量處置:修不了者登錄使用者待判——已有未結或已豁免者不重登(使用者之裁示不被改寫);登錄成功即以 o.log 記帳列
+ * 存量處置:修不了者登錄使用者待判——已有未結或已豁免者不重登(使用者之裁示不被改寫);登錄前先以 o.log 記帳列(先記後寫)
  *   { object:'hold', id:鍵, stds:[標準], before:{ hold:登錄前之記錄(已結案者)｜null }, hold:鍵 }(回退時依之復原或結案——rollbackStockHold;
  *   連鎖斷言依之驗已登錄)。逐件呼叫,隔離由呼叫端之迴圈負責。原因未給者以 detail 組成「存量修不了（標準）：說明」(說明至多 300 字;各工作同一格式)
  *
@@ -314,13 +321,13 @@ export function holdDeadlineOf(nowIso, days) {
  * @param {String} [h.detail] 輸入說明(未給 reason 時組成原因,至多 300 字)
  * @param {String} h.next 輸入下一步
  * @param {String} [h.owner='user'] 輸入負責者,'pipeline'｜'user'
- * @param {String} [h.deadline] 輸入期限(ISO 字串)
+ * @param {String} [h.deadline] 輸入期限(帶時差之時刻字串)
  * @param {Object} [h.ctx] 輸入登錄當時之版本等(值轉為字串)
  * @param {Object} [o={}] 輸入設定物件
  * @param {String} [o.at] 輸入登錄時刻
  * @param {Function} [o.log] 輸入記帳函數 (帳列)=>void,登錄前呼叫一次(未給則不記帳)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { key, held:Boolean(本次新登錄;false＝已有未結或已豁免) }
- * @throws {Error} 未開 holds 集合、或登錄之欄位不全時拋出
+ * @throws {Error} 未開 holds 集合、或登錄之欄位不全時拋出;期限給了而非帶時差之時刻字串時拋 RangeError,且不記帳列、不讀寫集合
  * @example
  * let rows = new Map()
  * let store = { get: async (id) => rows.get(id) ?? null, replace: async (r) => { rows.set(r.id, r) }, select: async () => [...rows.values()] }
@@ -334,13 +341,17 @@ export function holdDeadlineOf(nowIso, days) {
  */
 export async function holdStockUnfixable(store, h, o = {}) {
     if (!isfun(store?.get)) throw new Error('未開 holds 集合，修不了之存量未登錄待判')
-    const key = holdKey(h?.object, h?.oid, h?.std)
+    // 於任何 await 之前取淺複本:驗的值即登錄的值
+    const hh = isobj(h) ? { ...h } : h
+    // 期限先驗:下面先記帳列才登錄,登錄時才拒收會留下未發生之登錄之帳列
+    msOfTimeTZParam(hh?.deadline, 'h.deadline', { E: RangeError })
+    const key = holdKey(hh?.object, hh?.oid, hh?.std)
     const cur = await store.get(key)
     if (cur?.status === 'open' || cur?.status === 'waived') return { key, held: false }
-    const { detail, ...rest } = h
-    const reason = isestr(h.reason) ? h.reason : `存量修不了（${s(h.std)}）：${s(detail).slice(0, 300)}`
+    const { detail, ...rest } = hh
+    const reason = isestr(hh.reason) ? hh.reason : `存量修不了（${s(hh.std)}）：${s(detail).slice(0, 300)}`
     // 先記後寫(檔頭【存量處置之待判】):帳列先於登錄
-    if (isfun(o.log)) o.log({ object: 'hold', id: key, stds: [s(h.std)], before: { hold: cur ? JSON.parse(JSON.stringify(cur)) : null }, hold: key })
+    if (isfun(o.log)) o.log({ object: 'hold', id: key, stds: [s(hh.std)], before: { hold: cur ? JSON.parse(JSON.stringify(cur)) : null }, hold: key })
     await putHold(store, { owner: 'user', ...rest, reason }, o.at)
     return { key, held: true }
 }

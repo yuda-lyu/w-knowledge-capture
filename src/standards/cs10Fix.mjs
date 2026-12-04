@@ -216,7 +216,7 @@ export async function verifyCs10Chain(stores, rows) {
  *
  * @param {String} file 輸入處置帳絕對路徑
  * @param {Object} [opt={}] 輸入設定物件
- * @param {String} [opt.since] 輸入只取此時刻起之列(以時刻比較)
+ * @param {String} [opt.since] 輸入只取此時刻起之列(帶時差之時刻字串;給了而不合即拋 invalid opt.since: …)
  * @param {String} [opt.at] 輸入只取此時刻之列(某次套用之列;連鎖斷言用)
  * @param {Boolean} [opt.allowBad=false] 輸入有無法解析之列時是否略過(預設即拋)
  * @returns {Array} 回傳列陣列(依檔內順序)

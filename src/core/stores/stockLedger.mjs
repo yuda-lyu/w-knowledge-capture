@@ -21,7 +21,7 @@ import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { strOf as s, sameValue } from '../util/values.mjs'
+import { strOf as s, sameValue, msOfTimeTZ, msOfTimeTZParam } from '../util/values.mjs'
 import { readJsonlRows, appendJsonlRow } from '../util/jsonl.mjs'
 
 /**
@@ -64,15 +64,15 @@ export function stockAtOf(deps, opt) {
 }
 
 /**
- * 兩個時刻之先後(以時刻比較;任一無法解析時依字面比較)
+ * 兩個時刻之先後(兩者皆帶時差者以時刻比較;任一不是——代號時刻、省略偏移之舊值——依字面比較,不依主機時區解讀)
  *
  * @param {String} a 輸入時刻
  * @param {String} b 輸入時刻
  * @returns {Boolean} 回傳 a 是否不早於 b
  */
 function notBefore(a, b) {
-    const ta = Date.parse(a)
-    const tb = Date.parse(b)
+    const ta = msOfTimeTZ(a)
+    const tb = msOfTimeTZ(b)
     if (Number.isFinite(ta) && Number.isFinite(tb)) return ta >= tb
     return a >= b
 }
@@ -83,9 +83,10 @@ function notBefore(a, b) {
  * @param {String} file 輸入處置帳絕對路徑(不存在或非字串 → 無列)
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Function} [opt.keep] 輸入 (列) => Boolean,只留本工作之列(未給＝全部)
- * @param {String} [opt.since] 輸入只取此時刻起之列(以時刻比較)
+ * @param {String} [opt.since] 輸入只取此時刻起之列(帶時差之時刻字串;以時刻比較,列之 at 非帶時差者依字面;未給〔undefined、null、空字串〕不篩)
  * @param {String} [opt.at] 輸入只取此時刻之列(某次套用;字面相等)
  * @returns {Object} 回傳 { rows:Array(依檔內順序), bad:[{ line:行號(1 起), error }] }
+ * @throws {Error} since 給了而非帶時差之時刻字串時拋出(invalid opt.since: …)
  * @example
  * import fs from 'fs'
  * let file = './state/demo-ledger.jsonl'
@@ -100,6 +101,9 @@ function notBefore(a, b) {
  */
 export function parseStockLedger(file, opt = {}) {
     if (!isobj(opt)) opt = {}
+    // since 先驗(先於讀帳):給了而不合即拋——當成未給會回全部列,回退即擴及不該回退者。取一次:驗的值即篩選的值
+    const since = opt.since
+    msOfTimeTZParam(since, 'opt.since')
     if (!isestr(file)) return { rows: [], bad: [] }
     // 讀法為 JSONL 共用件(缺檔空、壞行逐行回報;讀取失敗拋)——壞行之處置(拒或略過)在本層
     const bad = []
@@ -109,7 +113,7 @@ export function parseStockLedger(file, opt = {}) {
     const isUndone = (r) => undone.has(`${r.at}|${r.object}|${r.id}`) || (Number.isInteger(r.seq) && undone.has(`${r.at}|#${r.seq}`))
     const keep = isfun(opt.keep) ? opt.keep : () => true
     const rows = all.filter((r) => !r.rollbackOf && !isUndone(r) && keep(r) &&
-        (!isestr(opt.since) || notBefore(s(r.at), opt.since)) && (!isestr(opt.at) || s(r.at) === opt.at))
+        (!isestr(since) || notBefore(s(r.at), since)) && (!isestr(opt.at) || s(r.at) === opt.at))
     return { rows, bad }
 }
 
@@ -126,11 +130,11 @@ export const STOCK_LEDGER_BAD_LINES = 'STOCK_LEDGER_BAD_LINES'
  * @param {String} file 輸入處置帳絕對路徑
  * @param {Object} [opt={}] 輸入設定物件(同 parseStockLedger 再加 allowBad)
  * @param {Function} [opt.keep] 輸入 (列) => Boolean,只留本工作之列(未給＝全部)
- * @param {String} [opt.since] 輸入只取此時刻起之列(以時刻比較)
+ * @param {String} [opt.since] 輸入只取此時刻起之列(帶時差之時刻字串;同 parseStockLedger)
  * @param {String} [opt.at] 輸入只取此時刻之列(某次套用;字面相等)
  * @param {Boolean} [opt.allowBad=false] 輸入是否略過無法解析之列(true 才略過;否則遇壞行即拋)
  * @returns {Array} 回傳列陣列(依檔內順序)
- * @throws {Error} 有無法解析之列而未給 allowBad 時拋出(訊息列行號;code 為 STOCK_LEDGER_BAD_LINES、bad 為無法解析之列)
+ * @throws {Error} since 非帶時差之時刻字串(invalid opt.since: …);有無法解析之列而未給 allowBad 時拋出(訊息列行號;code 為 STOCK_LEDGER_BAD_LINES、bad 為無法解析之列)
  * @example
  * import fs from 'fs'
  * let file = './state/demo-ledger.jsonl'

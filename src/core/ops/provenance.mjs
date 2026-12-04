@@ -32,7 +32,7 @@ import { fileURLToPath } from 'url'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
-import istime from 'wsemi/src/istime.mjs'
+import istimeTZ from 'wsemi/src/istimeTZ.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
 
 /**
@@ -53,7 +53,6 @@ const STAMP_RE = /^\d{14}$/
 const STAGE_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const FP_RE = /^[0-9a-f]{16}$/
 const PKG_RE = /^(?:@[^\s@/]+\/)?[^\s@/]+@[0-9][^\s@]*$/
-const AT_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})[+-](\d{2}):(\d{2})$/
 
 const KEYS_SINGLE = ['v', 'stamp', 'stage', 'seat', 'provider', 'promptFp', 'pkg', 'at']
 const KEYS_MULTI = ['v', 'stamp', 'stage', 'pkg', 'at', 'steps', 'failures']
@@ -121,16 +120,14 @@ function seatNoOf(v, name) {
 /**
  * 是否為本地時區 ISO 字串(YYYY-MM-DDTHH:mm:ss±hh:mm;日期須真實存在,時分秒與偏移不越界)
  *
- * 日期與時分秒取 wsemi istime(格里曆、年 0000～9999、不經本機時間);偏移之符號與範圍另檢
- * (wsemi istimeTZ 另收 'Z'、'|08:00'、'+99:99' 等,較本格式寬,故不用)。
+ * 取 wsemi istimeTZ(帶時區之秒時間:只收原始字串、格里曆、年 0000～9999、不經本機時間;偏移為 'Z' 或 '±HH:mm',時 ≤23、分 ≤59;
+ * wsemi ≥1.9.98)。本格式與之只差一處:不收 'Z'(UTC 表示,非本地時區寫法),故另排除。
  *
  * @param {*} v 輸入任意值
  * @returns {Boolean} 回傳是否合格
  */
 function isLocalIso(v) {
-    if (typeof v !== 'string') return false
-    const m = AT_RE.exec(v)
-    return m !== null && istime(m[1]) && Number(m[2]) <= 23 && Number(m[3]) <= 59
+    return istimeTZ(v) && !v.endsWith('Z')
 }
 
 /**
