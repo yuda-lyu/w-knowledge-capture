@@ -1184,6 +1184,8 @@ describe('unit-package', function() {
             // 規則:produced.at 之判定取 wsemi istimeTZ,其偏移只收 Z／±HH:mm(時 ≤23、分 ≤59)自 1.9.98 起;所列最低版低於此,安裝端可能收下 '|08:00'、'+99:99'
             const w = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(pkg.dependencies.wsemi)
             assert.ok(w && cmp(w.slice(1), [1, 9, 98]) >= 0, `wsemi 所列最低版須 ≥ 1.9.98：${pkg.dependencies.wsemi}`)
+            // 規則:AI 調度層建條目驗證函數取 wsemi buildOutputValidator,該函數自 1.9.101 起才有;所列最低版低於此,安裝端找不到模組
+            assert.ok(w && cmp(w.slice(1), [1, 9, 101]) >= 0, `wsemi 所列最低版須 ≥ 1.9.101：${pkg.dependencies.wsemi}`)
         })
 
         it('入口可載入:main 指向 dist 之 UMD(dist 由發布流程產製,不要求存在),ESM 入口 src/WKnowledgeCapture.mjs 存在;預設匯出物件與具名匯出為同一組(含 createKnowledgeCapture)', async () => {

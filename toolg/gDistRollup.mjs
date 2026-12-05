@@ -22,7 +22,8 @@ let fdTar = './dist'
 //7. Chromium系瀏覽器一律經w-playwright啟動(不直接依賴playwright／playwright-core): 打包進來的w-fetch-web原始碼於執行期require w-playwright, 故須剔除且列於package.json之dependencies;
 //   此處不可誤留playwright(unit-package守此項)
 //盤點方式: 自src/WKnowledgeCapture.mjs靜態追蹤import圖(含自有套件src深層引用)取得全部裸import, 再與各套件剔除清單取聯集;
-//   圖中被打包而不剔除者為lodash-es/*、crypto-js/*、uuid、eventemitter3(wsemi所引用, 體積小且各自有單函數路徑, 與自有套件之打包一致)與opencc-js/dict/*(見第3點)
+//   圖中被打包而不剔除者為lodash-es/*、crypto-js/*、uuid、eventemitter3、he(wsemi所引用, 體積小, 與自有套件之打包一致;
+//   he由wsemi之htmlEncode引用, wsemi之gDistRollup亦不剔除)與opencc-js/dict/*(見第3點)
 
 
 rollupFiles({

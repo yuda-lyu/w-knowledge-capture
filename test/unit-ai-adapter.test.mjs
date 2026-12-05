@@ -427,6 +427,29 @@ describe('unit-ai-adapter', function() {
             assert.equal(up.ok, true, '前提不成立即表示上游已改行為,本層之交集可重新評估')
         })
 
+        it('條目自帶 validate 之規則語法(nonempty／json／min:N,同 execCli):合格之 JSON 回覆仍須通過條目規則;min: 參數無效即一律失敗;函數規則照用', async () => {
+            // 規則(檔頭【件的使用對照】):條目之規則由 wsemi buildOutputValidator 建成驗證函數,與本層 JSON 驗證取交集。
+            //   回覆本身通過本層驗證(取得 JSON 陣列),故以下之失敗只能出自條目規則
+            const cases = [
+                ['ok', undefined, true], // 對照:無條目規則
+                ['ok', 'min:1', true],
+                ['ok', 'min:100000', false],
+                ['ok', 'min:abc', false],
+                ['ok', 'min:-3', false],
+                ['ok', 'nonempty,min:1.5', false],
+                ['ok', 'json', false], // 回覆帶前言與圍欄,整段非 JSON
+                ['ok2', 'json', true],
+                ['ok', () => false, false],
+                ['ok', () => true, true],
+                ['plain', () => true, false], // 條目函數恆通過而回覆非 JSON:取交集仍不得放行
+            ]
+            for (const [model, validate, pass] of cases) {
+                const ad = mk({ catalogue: [rest('fake:v', model, { validate }), rest('fake:next', 'ok2')] })
+                const r = await ad.callJson('q', arrCheck, { spec: { use: 'fake:v', fallback: ['fake:next'] } })
+                assert.deepEqual([r.ok, r.providerId], [true, pass ? 'fake:v' : 'fake:next'], `${model} ${String(validate)}`)
+            }
+        })
+
         it('不拋錯:prompt 非字串或空、check 非函數、callOpt 非物件(視為 {})、席位無法解析 → 一律回失敗形狀;無預設席位,未給 callOpt.spec 即「席位無法解析」', async () => {
             const ad = mk()
             const shape = { ok: false, data: null, providerId: '', attempts: 0, skipped: false, errors: [] }

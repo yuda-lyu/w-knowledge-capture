@@ -116,6 +116,15 @@ describe('unit-capture-browser', function() {
             assert.equal(isEnvFailure({ reason: 'http-error', message: 'HTTP 403' }), false)
         })
 
+        it('isEnvFailure:Camofox server 之行程啟動失敗(w-fetch-web 固定字樣 camofox server spawn failed)→ 環境,不論錯誤碼;同為 camofox-error 之分頁、快照失敗仍非環境', () => {
+            // 規則(CAP-08):server 行程起不來是本機問題(方法本輪斷路、文件不計 tries);w-fetch-web 以 camofox-error 回報之(訊息＝固定字樣＋錯誤訊息)
+            for (const code of ['ENOENT', 'EMFILE', 'ENFILE', 'EAGAIN', 'EPERM', 'UNKNOWN']) {
+                assert.equal(isEnvFailure({ reason: 'camofox-error', message: `camofox server spawn failed: spawn node ${code}` }), true, code)
+            }
+            assert.equal(isEnvFailure({ reason: 'camofox-error', message: 'tab creation failed: no tabId' }), false)
+            assert.equal(isEnvFailure({ reason: 'camofox-error', message: 'snapshot request failed: fetch failed' }), false)
+        })
+
         it('isEnvFailure:w-playwright 之固定詞彙錯誤(啟動失敗、啟動逾時、受管瀏覽器缺檔、不支援之環境、版本不符、登入守門拒絕)皆為環境失敗(方法本輪斷路、文件不計 tries);頁面導航逾時、HTTP 仍非環境', async () => {
             // 規則(CAP-08、CAPX-13):Chromium 系啟動經 w-playwright 後,啟動失敗之訊息為其固定詞彙(不含 Playwright 原訊息);
             //   環境失敗之判定須認得這些詞彙,否則啟動被拒(含登入守門)會被記在文件頭上、三次即判死

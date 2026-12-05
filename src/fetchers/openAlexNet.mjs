@@ -9,7 +9,7 @@
 //   金鑰值只存在 createOpenAlexAuth 之閉包內:auth 物件經 JSON／util.inspect／展開皆不含金鑰值,設定、info()、deps 之輸出不會帶出。
 // 【為何用 query `api_key=` 而非標頭】內建抓取函數 w-fetch-web 之 fetchWebByCurl 不提供自訂標頭(其 curl 引數之標頭為固定清單),標頭需另寫一套傳輸;
 //   兩者官方等價,故用 query。金鑰因而進入網址,漏出路徑有三,逐一處置:
-//   ①fetchWebByCurl 重試時由 withRetry 把「失敗原因＋網址」寫到 process.stderr(w-fetch-web 內部,無關閉旗標)→ 帶金鑰之請求一律以 maxRetries:0 呼叫,
+//   ①fetchWebByCurl 重試時由 withRetry 把失敗訊息寫到 process.stderr(w-fetch-web 內部,useShowLog 預設開;訊息可能含網址,其遮罩範圍屬 w-fetch-web、本檔不依賴;注入之抓取函數未必認得該旗標)→ 帶金鑰之請求一律以 maxRetries:0 呼叫,
 //      重試由本檔自行做(openAlexGet;條件與等待同 w-fetch-web:5xx／429／curl 錯誤,等 3 秒)——不經 withRetry 即無該行輸出;
 //   ②curl 失敗之 message 含完整命令列(含網址)→ 請求結果之 message／reason／url／finalUrl 經 auth.mask 遮罩後才交呼叫端(wsemi 之 maskDiagText,
 //      跨套件遮罩規格〈診斷輸出與遮罩〉D1:不自寫等價實作);呼叫端自組之錯誤文字(回應片段)亦經 auth.mask;

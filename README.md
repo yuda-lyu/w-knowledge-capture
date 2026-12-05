@@ -675,6 +675,7 @@ const newIds = report.stages[0].result.detail.listFetch.detail.newIds   //本輪
 - **`captureCallMsOf(settings, seatOrSeats)`** 收席位陣列(各席取值後取最大)。新匯出 `reservedAiCallOf`、`aiChainStepMsOf`、`AI_CHAIN_STEP_MS`(`src/core/ai/reservedCall.mjs`)。
 - **`resetStartMs`** 對年份 0000～0099 之時刻改回正確之日界(修前誤算為 19xx);其他時刻之結果不變。
 - **`makeProduced` 未給 `at`** 時取呼叫當下之本機時區(修前於首次呼叫後固定時區;只影響行程中途改時區者)。
+- **依賴下限升至 wsemi ^1.9.103、w-dispatch-ai ^1.0.140**(其餘自有套件同步升版)。原名轉出之兩件隨上游改變:`resolveCatalogue` 之 `opt` 只收一般物件且只讀自有屬性(類別實例等即拋);`execCliJsonFile` 之 `env`、`validate`、`stopRetryIf`、`beforeRetry`、`debug`、`funLog` 由忽略改為轉交 `execCli` 而生效。
 - **依賴 wsemi ^1.9.98**:`makeProduced` 未給 `at` 時不再受呼叫端之 dayjs 全域語系影響(修前呼叫端以外掛 `preParsePostFormat` 配合非拉丁數字之語系時,`at` 為該語系之數字,交 `appendProduced` 即遭拒收);原名轉出之 `genClockTZ` 於年份 0000～0099 與含秒偏移之地方平時改正(現今時刻之輸出不變)。明給 `at` 之收與拒不變。
 - **時刻參數須帶時差**(`YYYY-MM-DDTHH:mm:ss[.sss]` 加 `Z` 或 `±hh:mm`),給了而不合即拋 `invalid <名稱>: must be …`(修前依主機時區解讀、寬鬆收下或靜默忽略):`rejectListOf` 之 `since`(去頭尾空白,純空白仍視為未給;修前訊息回顯輸入值);`parseStockLedger`／`stockLedgerRowsOf`／`readCs10Ledger`／`readCs12Ledger` 之 `since`(修前非字串視為未給而回全部列);`overdueHolds` 之 `nowIso`(必給;修前未給或無法解析回 `[]`);`holdDeadlineOf` 之 `nowIso`(仍為 `RangeError`,訊息改);`putHold`／`holdStockUnfixable` 之 `deadline`;`applyCs12Fix` 之 `opt.at`;`deferClue`／`settleClue`／`reprobeSources` 之 `nowIso`。未給者行為不變。
 - **自訂 `cfg.clock` 之 `iso8()` 須回帶時差之時刻字串**(`genClockTZ` 之產物即是):`resolveClockCfg` 於建構期取一次驗之,不合即拋(修前不驗)。

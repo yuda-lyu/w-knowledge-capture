@@ -74,3 +74,9 @@
 - **把時刻參數收嚴時要一起看寫入端與執行中途**:①讀取端遇不合之舊值選「略過」者,寫入端必須同時拒收,否則新資料靜默失效(待判期限);②入口參數被收嚴後,凡「先改寫資料、後段才用該時刻」之流程(套用修正再算期限、種子同步先停用再重探)要把檢核提到最前,否則由「寬鬆但完整」變成「做一半才失敗」——自訂時鐘亦在建構期驗;③驗過之值取一次即用該值(await 與回呼之間呼叫端可改物件)。
 - **呼叫端全域設定之模擬**:要重現「呼叫端改了上游函式庫之全域狀態」(如 dayjs 全域語系),於子行程以 `createRequire(import.meta.resolve('wsemi/package.json'))` 取 wsemi 所用之同一份,先斷言設定確已生效再斷言本套件之輸出(`tzRunner` 之 `produced-dayjs-locale`)。
 - **多時區**:子行程以 `env.TZ` 指定並斷言 `getTimezoneOffset()` 已生效(`test/tools/tzRunner.mjs`);不用 shell 之 `TZ=區/城` 前置寫法。
+
+## 39. 上游刪除被深層引用之內部檔、改回報方式(2026-12-05)
+
+- **深層引用他套件之 `src/` 內部檔,上游隨時可刪**:w-dispatch-ai 1.0.139 刪除 `src/buildValidator.mjs`(公開函數改在 wsemi `buildOutputValidator`),本套件之 dist 編譯即中止。升自有套件後先做兩件:逐一實際匯入使用端引用之全部指定詞(子行程),再 `node toolg/gDistRollup.mjs`;能改用公開函數者不再引內部檔。替換前以舊檔(`git show <刪除前提交>:src/…` 或 `npm pack` 舊版)與新函數對拍,並植一個變異證明對拍有鑑別力(本次規則 1247 種 × 輸出,45140 組 0 差)。
+- **上游「不再崩潰、改回結構化失敗」也是破壞性變更**:w-fetch-web 之 Camofox server 起不來,舊版是子行程之未捕捉例外(本套件 CLI 接住判 `browser-env`),新版回 `camofox-error`;依訊息字樣判環境失敗者只認得 ENOENT 等,其他錯誤碼會記到文件頭上。核對時要找「舊行為是靠崩潰達成」之處置,不只看回傳欄位。
+- **只升了 `node_modules` 而 `package.json` 被還原時**(連動中途失敗後),ncu 仍列得出待升、`npm i` 回報 up to date 但會改寫 lockfile;版本核對之「舊版」取 lockfile 之版控版,不取安裝版。
