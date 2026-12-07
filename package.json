@@ -1,19 +1,19 @@
 {
   "name": "w-knowledge-capture",
-  "version": "1.0.74",
+  "version": "1.0.75",
   "main": "dist/w-knowledge-capture.umd.js",
   "dependencies": {
     "opencc-js": "^1.4.2",
-    "w-data-pipeline": "^1.0.74",
-    "w-dispatch-ai": "^1.0.141",
-    "w-dwdata-hub": "^1.0.77",
-    "w-fetch-web": "^1.0.84",
-    "w-orm-lmdb": "^1.0.104",
-    "w-playwright": "^1.0.10",
-    "wsemi": "^1.9.104"
+    "w-data-pipeline": "^1.0.75",
+    "w-dispatch-ai": "^1.0.142",
+    "w-dwdata-hub": "^1.0.78",
+    "w-fetch-web": "^1.0.85",
+    "w-orm-lmdb": "^1.0.105",
+    "w-playwright": "^1.0.11",
+    "wsemi": "^1.9.106"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.35"
+    "w-package-tools": "^1.1.36"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
