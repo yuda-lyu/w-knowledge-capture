@@ -1,19 +1,20 @@
 {
   "name": "w-knowledge-capture",
-  "version": "1.0.76",
+  "version": "1.0.77",
+  "description": "通用知識抓取之管線:來源輪抓、全文補抓、線索擴充與領域發現",
   "main": "dist/w-knowledge-capture.umd.js",
   "dependencies": {
     "opencc-js": "^1.4.2",
-    "w-data-pipeline": "^1.0.75",
-    "w-dispatch-ai": "^1.0.143",
-    "w-dwdata-hub": "^1.0.78",
-    "w-fetch-web": "^1.0.85",
-    "w-orm-lmdb": "^1.0.105",
-    "w-playwright": "^1.0.11",
-    "wsemi": "^1.9.106"
+    "w-data-pipeline": "^1.0.76",
+    "w-dispatch-ai": "^1.0.144",
+    "w-dwdata-hub": "^1.0.79",
+    "w-fetch-web": "^1.0.86",
+    "w-orm-lmdb": "^1.0.106",
+    "w-playwright": "^1.0.12",
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -28,7 +29,13 @@
     "tool",
     "knowledge",
     "capture",
-    "nodejs"
+    "nodejs",
+    "知識抓取",
+    "知識庫",
+    "全文抓取",
+    "rss",
+    "openalex",
+    "arxiv"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"

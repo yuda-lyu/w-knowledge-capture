@@ -8,8 +8,466 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 [![npm download](https://img.shields.io/npm/dm/w-knowledge-capture.svg)](https://npmjs.org/package/w-knowledge-capture) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-knowledge-capture.svg)](https://www.jsdelivr.com/package/npm/w-knowledge-capture)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-knowledge-capture/global.html).
+## 定位
+通用知識抓取之管線:來源輪抓、全文補抓、線索擴充與領域發現
+
+## 何時用 / 不適用
+- 適用:要以排程持續從 RSS 與論文目錄(OpenAlex／arXiv)收文章並抓各篇網頁全文,把通過檢查之素材交給下游(全文抓不到時退用 feed 內文;論文目錄只取摘要)。
+- 適用:下游或使用端寫入線索後,要自動探索新來源,並由 AI 判斷是否有新領域。
+- 適用:作為知識庫流程之第一段,下游自 `docs` 讀 `status:'raw'` 之文件接手處理。
+- 不適用:只要抓單一網頁並解析標題與內文(請用 w-fetch-web);只要通用之抓取、去重與分階段處理框架(請用 w-data-pipeline)。
+- 不適用:把抓到之文章加工成知識內容(屬下游之工作,本套件只負責取得與把關)。
+- 不適用:抽取 PDF 之正文(本套件不抽)。
+
+## API 一覽
+<!-- wpt:api:start files=WKnowledgeCapture.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| createKnowledgeCapture | [cfg], cfg.workDir, [cfg.name], [cfg.dirs], [cfg.timeZone], [cfg.clock], [cfg.lang], [cfg.data], [cfg.prompts], [cfg.conceptFold], [cfg.ai], [cfg.capture], [cfg.scheduleLimitMin], [cfg.deadlineMs], [cfg.lockStaleMs], [cfg.lock], [cfg.envFile], [cfg.aiWorkspace], [cfg.aiAdapter], [cfg.aiOptions], [cfg.stages], [cfg.stageOpts], [cfg.fetchers], [cfg.siteAdapters], [cfg.dedup], [cfg.lmdb], [cfg.notes], [cfg.logFactory], [cfg.afterRun], [cfg.netGuard] | 總組裝:通用知識抓取(安裝即用,僅 workDir 必填;擴充入口見檔頭) |
+| stageFields | opt, defaults, defaults.name | 階段契約欄位之透傳(name／onError 給預設;when／enabled／timeoutMs／always 只在給了時原樣透傳):子階段與物件之工廠皆以此組回傳物件, |
+| subOpt | flat, [sub], label | 物件之平鋪 opts 與某子階段之 opts 合併(下游套件之物件共用;本套件之物件無平鋪 opts):子階段優先,但 tap 以 mergeTaps 合併—— |
+| runSubStages | stages, ctx | 子階段序列執行:逐段隔離(失敗記報告續跑;onError:'abort' 才外拋) |
+| aggStats | reports | 彙總各子階段之統一核心統計 |
+| genericSummary | reports | 通用摘要(自組 stages 時用;預設 stages 有固定格式摘要) |
+| failedNames | reports | 失敗的子階段名(摘要不得掩蓋失敗) |
+| summaryOf | reports, fixedFormat | 組摘要:全數成功才用固定格式摘要;有子階段失敗時一律改走通用摘要並列出失敗者。 |
+| objectReport | reports, summary | 物件 report(檔頭之形狀) |
+| captureSummaryOf | reports | 抓取之固定格式摘要(預設子階段全數成功時):格式為對外契約——外部巡檢之正則退路依此解析逐輪統計, |
+| createCaptureObject | [opt], [opt.stages], [opt.hygiene], [opt.seedSync], [opt.listFetch], [opt.detailFetch], [opt.docMaintain], [opt.expand], [opt.areas], [opt.name], [opt.onError] | 抓取物件:hygiene → seedSync → listFetch → detailFetch → docMaintain → expand → areas。 |
+| resolveCaptureData | d | 抓取所讀之資料(cfg.data 之 seedSources、gridTopics、vocab)之檢核與正規化;cfg.data 之鍵集由呼叫端檢核(各總組裝之 cfg.data 可另有其鍵) |
+| conceptFoldsOf | conceptFold, [locale] | 文字折疊之決定(cfg.conceptFold):false 停用、函數自訂(分群與線索鍵同用)、true 內建繁簡折疊;未給時依語言設定——中文(locale.han)用內建繁簡折疊, |
+| applyConceptFold | conceptFold, vocab, [locale] | 文字折疊之套用(各工作之執行期件同一份):依 cfg.conceptFold 與語言設定決定折疊(conceptFoldsOf),並以詞彙表之概念改名／別名設定模組級之折疊單例 |
+| captureIdentityOf | [dedup] | 文件之去重身分(cfg.dedup;未給用 DEFAULT_DEDUP):抓取入庫與管線外登記文件(下游之人工匯入等,externalDocOf)須用同一身分, |
+| captureNetGuardOf | netGuardCfg, capture | 本機網路判斷器之決定(cfg.netGuard 整組置換——測試替身走這裡;null＝不判斷;未給依 settings.capture.network 建立): |
+| createCaptureRuntime | cfg, settings, [opt], [opt.vocab], [opt.buildAreaPrompt], [opt.envFile] | 組裝抓取執行期件(檔頭):建構期即驗資料、編譯樣式與健全閘、設定抓取之文字折疊、建抓取器與網路判斷——設定錯誤要在啟動期爆 |
+| seatProblem | spec | 席位規格之形狀問題(合格回空字串):鍵限 SEAT_KEYS、use 為非空字串、fallback 為字串陣列、數值鍵為正數(毫秒) |
+| showSettingValue | v | 設定值之顯示字串(錯誤與警告訊息用;設定合併、執行期生效值與各套件之設定訊息同一份——下游之設定訊息經本函數產生) |
+| cloneSettingsDefault | v | 預設值之複本(陣列與一般物件遞迴複製;函數、RegExp 原樣):各實例拿到之設定互不共用預設常數之參照, |
+| mergeSettingsGroup | where, given, schema, dflt, [opt], [opt.types] | 驗一組設定並與預設合併(本套件各段與下游套件之設定段共用此一份規則):組給了但非物件 → 拋;不認得之鍵 → 拋; |
+| resolveCaptureSettings | [capture] | 抓取設定之驗證與合併(本套件總組裝與下游總組裝之 settings.capture 共用此一份) |
+| seatLabelsFrom | rows | 席位表之顯示名(設定路徑 → 名稱;各工作之席位表同一份寫法——席位檢核工具與報表用) |
+| seatsFrom | rows, section | 席位表之已設席位(設定路徑 → 席位;只列物件者——null＝沿用該工作之主席位或未啟用之空席,不列;各工作之 *SeatsOf 同一份寫法) |
+| captureSeatsOf | settings | 抓取之 AI 席位(設定路徑 → 席位;只列已設者):啟動期席位檢核、主力供應商計算與席位檢核工具取用,呼叫端不另寫席位路徑 |
+| captureAiNoteOf | capture | 抓取之 AI 用量說明(報表與外部巡檢之待辦表用;唯一一份):抓取只有領域發現呼叫 AI,頻率取 capture.discover.everyHours(0＝停用自動發現) |
+| resolveSettings | [cfg], [cfg.ai], [cfg.capture] | 各段逐組覆寫(ai／capture),每組依 schema 驗鍵集、型別與值域(檔頭) |
+| callJsonShapeOf | r, [rejects] | 工作流入口之單棒結果(getWkf().callAi 之回傳;或呼叫端之單棒包裝未送出／截止之形狀)→ callJson 結果之形狀——嘗試數與失敗摘要與 callJson |
+| createAiAdapter | opt, opt.ai, opt.workspace, [opt.envFile], [opt.env], [opt.providerPick], [opt.exes], [opt.persistStore], [opt.usageCounter], [opt.clock], [opt.isNetDown], [opt.acceptTruncated], [opt.preview], [opt.capability], [opt.workflow], [opt.onPool], [opt.onHealth], [opt.onOversize], [opt.catalogue] | 建立 AI 調度層(見檔頭):所有狀態收在閉包內(或注入之持久層),同進程可開多個互不相踩之實例 |
+| defaultOpencodeLog |  | opencode 日誌之預設位置(opencode 於 Windows／Linux／macOS 皆寫在家目錄之 .local/share/opencode/log) |
+| resetStartMs | nowMs, [resetUtcHour] | 本日額度週期之起點:最近一次(含當下)之 UTC resetUtcHour 時整(與主機時區無關) |
+| parseQuotaLines | text | 自日誌文字取出「當日額度用盡」之行:{ ts, key },key＝`providerID/modelID`(＝供應商條目之 model 欄) |
+| createPoolQuota | [opt], [opt.file], [opt.resetUtcHour], [opt.maxBytes], [opt.refreshMs] | 建立免費池額度偵測器(讀 opencode 日誌之增量;判定見檔頭) |
+| createProviderHealth | [opt], [opt.store], [opt.threshold], [opt.windowMs], [opt.onCool], [opt.now] | 建立供應商健康層(只觀察;見檔頭) |
+| maxPromptCharsOf | entry, [overrides], [opt], [opt.inherent] | 取得單一供應商條目之 prompt 長度上限 |
+| fitChain | providers, promptLen, [overrides], [opt] | 依 prompt 實際長度把鏈切成「放得下」與「放不下」,剔除後鏈序不變 |
+| jsonFragmentsOf | text | 回覆中之完整 JSON 片段(頂層;依出現之序;見檔頭【片段之找法】)與截斷之尾段之起點 |
+| pickJsonReply | text, check, [opt], [opt.acceptTruncated] | 取回覆中「最後一段合格」之 JSON(見檔頭):由後往前,第一段 check(d) === true 者;截斷放行時,截斷之尾段之搶救結果為最後一段 |
+| pickKeyedJson | text, keys, [accept], [opt], [opt.looseParse] | 取回覆中「含指定鍵」之物件之最後一個合格者(見檔頭【含鍵物件】【兩種片段來源為何不同】):由後往前取第一個 accept(物件) === true 者; |
+| aiChainStepMsOf | firstMs, [seat] | 鏈內續派門檻:一次呼叫之遞補鏈內(主席失敗後之嘗試之間)是否續派之判停值——min(進門門檻, 席位 minAttemptMs(正數)否則 60 秒); |
+| reservedAiCallOf | call, gate, opt, opt.firstMs | 扣保留之 AI 呼叫之包裝(檔頭):進門判定、鏈內續派判停、預算取小;不得為 async |
+| stageHygiene | [opt], [opt.enabled], [opt.listProcesses], [opt.killTree], [opt.targets] | 孤兒瀏覽器回收子階段 |
+| mwSyncSeeds | [opt], [opt.seeds] | mw 錨點 capture.seedSync.syncSeeds:種子同步:cfg.data 之靜態種子＋主題網格展開 → 補入/宣告欄位同步 |
+| mwCullSources | [opt], [opt.cullMinJudged] | mw 錨點 capture.seedSync.cullSources:零產出淘汰:統計直接從文件算(計數器有競態),樣本足量且產出掛零者停用; |
+| stageSeedSync | [opt] | 種子同步子階段工廠:單一 maintenance 訊息依序流過 syncSeeds → cullSources 兩環(可 tap／chain 掛載) |
+| mwFetchList |  | mw 錨點 capture.listFetch.fetchList:執行抓取(含 fetcher 自宣告之 timeout/重試);失敗記 _outcome 不短路——計帳環仍要走 |
+| mwNormalizeItems | [opt], [opt.itemsPerSource] | mw 錨點 capture.listFetch.normalizeItems:契約檢查(抓取未失敗——msg.data._outcome 未設——時執行;抓取器回 undefined 亦進此環而判為不合契約)。 |
+| mwFilterItems | [opt], [opt.filter] | mw 錨點 capture.listFetch.filterItems:業務過濾接縫(僅 msg.data._items 為陣列時執行,預設放行)。 |
+| mwAdmitPersist | [opt], [opt.toRecord], [opt.onAdmitted] | mw 錨點 capture.listFetch.admitPersist:去重占位＋入庫(seen.admit＝insertNew,僅 msg.data._items 為陣列時執行)。 |
+| mwAccountSource | [opt], [opt.sourcePolicy] | mw 錨點 capture.listFetch.accountSource:來源計帳:成敗/連敗停用/空回計數/逐來源 extraPatch(grid cursor 前進走這裡) |
+| stageListFetch | [opt], [opt.reserveMs] | 來源輪抓子階段工廠:逐來源一條 msg 依序流過 fetchList → normalizeItems → filterItems → admitPersist → accountSource 五環(可 tap／chain 掛載) |
+| feedUsableOf | doc, standards | feed 內文可否作退路:長度 ≥ minFallbackChars 且過同一健全閘(門檻＝minFallbackChars;長度條件以 feed 原長判)。 |
+| mwTitleSkip | [opt], [opt.patterns] | mw 錨點 capture.detailFetch.titleSkip:標題預篩:確定不含知識的例行貼文(彙整/公告)標記 _titleSkip,改走連結轉錄 |
+| mwRouteFetcher |  | mw 錨點 capture.detailFetch.routeFetcher(first 錨點):第一個回非空 id 者勝出;都不回則用 doc.fetcher 指名(如 'browser'), |
+| mwFetchDetail | [opt], [opt.timeoutMsOf] | mw 錨點 capture.detailFetch.fetchDetail:內文抓取:依路由解析 detail 抓取器,attemptFetch＋內容契約;失敗記 _fetched.ok=false |
+| mwContentGate |  | mw 錨點 capture.detailFetch.contentGate:正文健全閘(stores/contentGate;含軟 404):抓取「成功」但不可用者改判失敗(reason＝類別),交分流。 |
+| mwBrowserRetry | [opt], [opt.runCli] | mw 錨點 capture.detailFetch.browserRetry:分流(stores/fetchPolicy)與瀏覽器升級;可短路(延後) |
+| mwTranscodeLinks | [opt], [opt.toLinkedRecord], [opt.linksPerDoc] | mw 錨點 capture.detailFetch.transcodeLinks:彙整貼文轉錄:連結是這篇的全部價值;無連結可轉錄則直接略過(送 AI 只會白燒額度)。 |
+| mwFeedFallback |  | mw 錨點 capture.detailFetch.feedFallback:feed 退路:全文抓不到但來源自帶素材夠長(feed 內嵌內文/論文摘要)。 |
+| mwPersistOutcome |  | mw 錨點 capture.detailFetch.persistOutcome:落庫:成功→raw(素材就緒;轉址至既有文件者→skip 重複);失敗→依分流: |
+| stageDetailFetch | [opt], [opt.reserveMs] | 逐篇補全文子階段工廠:逐 doc 一條 msg 依序流過 titleSkip → routeFetcher → fetchDetail → contentGate → browserRetry → transcodeLinks → feedFallback → persistOutcome 八環(可 tap／chain 掛載) |
+| mwRecheckHealth | [opt], [opt.healthRecheckPerRun], [opt.reserveMs] | mw 錨點 capture.docMaintain.recheckHealth:健全閘存量重判(檢定標準 CS1a;見檔頭) |
+| mwFillParaKeys | [opt], [opt.paraKeysPerRun], [opt.reserveMs] | mw 錨點 capture.docMaintain.fillParaKeys:段落雜湊補算(檢定標準 CS10 存量;見檔頭) |
+| mwSlim | [opt], [opt.terminalStatuses] | mw 錨點 capture.docMaintain.slim:終態瘦身:清掉不再會被讀到的原文素材(select 成本隨位元組線性成長) |
+| stageDocMaintain | [opt], [opt.reserveMs] | 文件維護子階段工廠:單一 maintenance 訊息依序流過 recheckHealth → fillParaKeys → slim 三環(可 tap／chain 掛載) |
+| probeSiteFeed | clue, ctx | 內建候選①:site 線索 → 實際探測 RSS/Atom feed,抓得到才登錄 |
+| probeSearchEndpoints | clue, ctx, [opt], [opt.arxivCategories], [opt.ingest] | 內建候選②:keyword/topic → Bing News＋arXiv 一次性探測(文件入庫;≥3 筆才登錄來源)。 |
+| mwProbe | [opt] | 錨點:probe(first 錨點:第一個能處理該線索型別的探測器勝出;安裝方 tap add 追加探測器) |
+| mwSettleClue | [opt], [opt.maxTries] | 錨點:settleClue(消化結果落帳:tries/failed 狀態機;逐線索統計) |
+| stageExpand | [opt], [opt.chain], [opt.tap], [opt.perRun], [opt.maxPending], [opt.maxTries], [opt.ingest], [opt.reserveMs] | 擴充子階段:自我擴充(待探索線索 → 新來源/新文件)。hook 錨點:capture.expand.{probe(first), settleClue} |
+| writeAreasProjection | stores, dirs, [opt], [opt.nowIso] | 寫領域清單之投影 &lt;dirs.knowledge>/areas.md(唯一寫法:領域子階段每輪末與領域維運工具〔暫停／恢復後重繪〕共用;投影可由資料庫重建) |
+| validateAreaQuery | query, ctx, [opt], [opt.fetchWebByCurl], [opt.openAlexAuth] | 以 OpenAlex 驗證候選查詢:計數(同 field 白名單)、首頁有摘要者、首頁已在庫比例(冗餘) |
+| stageAreas | [opt], [opt.domain], [opt.callAI], [opt.fetchWebByCurl], [opt.validate], [opt.now], [opt.reserveMs] | 領域子階段:品質回饋 → (到期時)自動發現 → 來源同步 → 投影 |
+| judgeFromDocs | docs, [cfg], [cfg.yieldStatus], [cfg.skipStatus], [cfg.since] | 由文件集統計各來源的「已判定/有產出」數(供零產出淘汰)。 |
+| sanitizeAreaQuery | q | 淨化學術查詢字串:去引號／括號／布林運算子／特殊字元,壓空白;須為英文(ASCII 字母、數字、連字號)、詞數與字元數合 AREA_CONTRACT 才合格 |
+| createAreaDomain | [opt], [opt.vocab], [opt.locale], [opt.buildPrompt] | 建立領域發現之領域物件(內建預設；提示詞可覆寫) |
+| ensureSeedSources | sources, seeds, [declaredFields] | 把種子來源補進集合（已存在者不動統計），並同步宣告欄位。 |
+| isLowYield | src, [opt], [opt.lowYieldRate], [opt.minJudged] | 低產出判定：樣本足量（judged ≥ minJudged）且產出率低於 lowYieldRate；統計缺席者不判 |
+| pickDueSources | sources, [opt], [opt.limit], [opt.minIntervalMs], [opt.lowYieldRate], [opt.minJudged], [opt.filter] | 挑出本輪要抓的來源：先 tier，同層級內低產出者排末，再 lastFetchAt（最舊優先）；且需超過最短重抓間隔。 |
+| recordSourceOutcome | sources, src, outcome, [cfg], [cfg.nowIso], [cfg.maxConsecFails], [cfg.maxConsecEmpty], [cfg.isAutoSource], [cfg.extraPatch] | 記錄單一來源本輪成敗並套用停用規則。 |
+| sourceStopReasonOf | src, [cfg] | 來源依已記計數是否已達停用條件(CS5 之單一判定:recordSourceOutcome 之停用與符合度掃描同用): |
+| sourceRecordProblems | src | 來源記錄之執行期欄位形狀問題(CS5 存量掃描:本套件寫入之欄位給了即須合形狀;未給者不判——手動停用可無原因,舊記錄可缺時刻): |
+| recordSourceChainFail | sources, src, [cfg], [cfg.nowIso], [cfg.error] | 逐來源鏈異常之落帳(程式／環境問題,與抓取失敗分帳):記 chainFails 與 lastError、更新 lastFetchAt(排到最舊優先之隊尾, |
+| cullZeroYieldSources | sources, judgeOf, [cfg], [cfg.minJudged], [cfg.nowIso], [cfg.log] | 零產出來源淘汰＋產出統計落帳：已判定樣本夠多且產出掛零者停用；每來源之 judged／yielded 有變即寫回 |
+| reprobeDue | sinceIso, tries, nowMs, reprobeDays | 冷卻是否已滿(來源停用與自動領域暫停之重探共用同一判定):起點 + reprobeDays × min(2^重探次數, REPROBE_MAX_BACKOFF) 天 ≤ 現在 |
+| freshWindowPatch | [nowIso] | 新觀察窗之欄位(重探、手動恢復共用):連敗、連空、產出統計與新件率自本刻起算 |
+| reprobeSources | sources, [cfg], [cfg.nowIso], [cfg.reprobeDays], [cfg.reprobePerRun], [cfg.log] | 冷卻重探(CS5):被品質政策停用(enabled false)之來源,冷卻期滿即重新啟用並開新觀察窗—— |
+| areaIdOf | query | 領域 id(＝其 grid 來源 id) |
+| gridSourceOf | area, [opt], [opt.nowIso] | 領域 → grid 來源記錄(與 endpoints.expandSeeds 之 grid 段同形) |
+| syncSeedAreas | areas, gridTopics, [opt], [opt.nowIso] | 種子領域同步:data.gridTopics → 領域(冪等);種子檔不再列者退役(可逆);不覆寫 manual 狀態 |
+| syncAreaSources | sources, areas, [opt], [opt.nowIso], [opt.ensure] | 依領域狀態同步 grid 來源:active 者補入來源(既有者只同步宣告欄位,見 sourcePolicy.ensureSeedSources)、 |
+| coveringArea | label, areas | 候選是否已被既有領域涵蓋(第一道:正規化後之互含;語意判定另由 AI 與重疊率擔任) |
+| pickAreaCandidates | input, cfg | 挑領域候選:筆記主概念(窗內支持數與成長,扣除既有領域 grid 文件之貢獻)＋線索(相異文件數);排除已涵蓋與冷卻中之已拒者 |
+| areaQualityCfgOf | settings | 領域品質門檻(自設定取;領域子階段之暫停與巡檢之種子列示同一組,不各自手寫) |
+| areaQualityIssue | src, cfg | 領域之品質判定(單一規則;自動領域據以暫停、種子領域據以巡檢列示):低產出(沿用來源政策之 capture.sources.lowYieldRate／cullMinJudged)或 |
+| reviewAutoAreas | areas, sourcesById, cfg | 自動領域之品質回饋:areaQualityIssue 不合格 → 暫停 |
+| watchSeedAreas | areas, sourcesById, cfg | 種子領域之產出監測(巡檢列示、不暫停——種子由使用者維護,只受來源層之零產出停用): |
+| reprobeAutoAreas | areas, cfg | 被品質回饋暫停之自動領域(origin auto、status paused、statusBy auto)之冷卻重探(CS5 之對稱:來源停用有重探,領域暫停亦然)—— |
+| reopenArea | stores, area, nowIso | 重探之落帳(領域轉 active、開新觀察窗;其來源開新窗並重新啟用——試抓,新窗內仍低產出／冗餘即再暫停,冷卻倍增) |
+| activeAreaCount | areas, sourcesById | 啟用中領域數(來源已被品質政策停用者不計:那條查詢實際上已不抓) |
+| areaCountsOf | areas, sourcesById, [opt] | 領域清單之狀態統計(外部巡檢與維運同用;規則之單一來源——巡檢不另寫一份):啟用中依來歷(種子／自動)、暫停／退役／已拒、 |
+| renderAreasMd | areas, sourcesById, [opt], [opt.title], [opt.nowIso] | 領域清單之 md 投影(可由資料庫重建;人讀用) |
+| setAreaStatus | stores, idOrLabel, status, [opt], [opt.reason], [opt.nowIso] | 維運:手動設定領域狀態(暫停／恢復);statusBy 記 manual(種子同步不再覆寫,直到手動解除) |
+| isSoft404 | url, finalUrl | 轉址後之軟 404:內容來自同站之首頁(原網址有路徑,轉址後路徑為 / 或空且無查詢字串)。 |
+| toPatterns | list, name | 樣式設定正規化:接受 RegExp 或 { p, f }(JSON 可寫);其餘形狀拋錯(錯誤樣式會靜默放行或誤殺) |
+| mojibakeOf | text | 亂碼度量:U+FFFD(取代字元)與 UTF-8 被當 Latin-1 解碼之典型序列,回傳每千字數與總數 |
+| isMojibakeText | text, [opt] | 是否為亂碼正文(U+FFFD／Latin-1 誤解碼序列:個數與每千字皆達門檻) |
+| formatNoiseOf | text, [opt] | 格式雜訊判準(格式未處理乾淨之素材:如把 xml 回傳導致超長文之類): |
+| dedupeText | text, [opt] | 無損去重:移除完全相同之段落／行／句(≥ minLen 字,留首次出現),其餘一字不動。 |
+| createContentGate | [opt], [opt.detectors], [opt.minTextChars], [opt.mojibakePerK], [opt.mojibakeMin], [opt.placeholderMaxChars], [opt.paywallMaxChars], [opt.consentLeadChars], [opt.consentMinHits], [opt.placeholderPatterns], [opt.paywallPatterns], [opt.maxSaneChars], [opt.formatNoise] | 建立健全閘(設定於建構期正規化,每篇呼叫 assess) |
+| gateVersionOf | [standards] | 健全閘之版本(檔頭【閘之版本】):程式版號＋閘之有效參數簽章(正文閘與 feed 退路閘〔門檻 minFallbackChars〕兩者)。 |
+| gridAbstractCheck | text, [opt] | grid 摘要之判準(CS1d;defaultFetchers.readGrid 入庫前與存量重判同一函數):過短(&lt; 250 字)→ too-short;亂碼(與閘同門檻)→ mojibake |
+| createHealthGates | [standards] | 建立重判用之閘(每輪一次):正文閘、feed 退路閘(門檻 minFallbackChars)與現版版本 |
+| planHealthRecheck | doc, gates, [opt] | 一篇 raw 存量之重判與處置(純函數;寫入由呼叫端執行) |
+| planDeadRecheck | doc, evidence, gates, [opt] | 內容類 dead 之依版重判(檢定標準 CS1a 之對稱:判準改版後之存量重判):閘判之終態(付費牆、頁面自述找不到、 |
+| isContentAnchor | d | 文件可否充當同一內容之錨:已取得過內容者(raw／noted／skip〔非重複〕／aggregated／summarize-failed 等);new、dead、重複 skip 不可 |
+| paraKeysOf | text | 段落雜湊:以空行或換行切段 → NFKC、去空白、小寫 → ≥ PARA_MIN_CHARS 字者取 sha1 前 12 碼(去重、保序、至多 PARA_KEYS_MAX 個) |
+| sharedParas | keys, other | 段落重疊之判定:新文件之段落雜湊與某一份既有文件共享 ≥ PARA_SHARED_MIN 且 ≥ 段數 × PARA_SHARED_RATIO |
+| contentIndexOf | docs | 取得(或建立)某 docs 集合之同一內容索引 |
+| contentIndexIfBuilt | docs | 某 docs 集合之索引若本行程已建則回傳(不觸發建立——維護環節更新段落鍵或狀態時同步之;未建者下次建立時即讀到最新記錄) |
+| buildIndex | rows | 自文件陣列建索引(純函數;contentIndexOf 之本體,符合度掃描亦用) |
+| matchSameContent | idx, d | CS10 同一內容之判定(各入口共用之單一實作):先比網址正準代稱(urls 依序),未命中且給了正文 → 算段落雜湊並比段落重疊 |
+| sameContentPatch | hit, nowIso | CS10 同一內容 → skip 之欄位(各入口同一處置:記錄留作去重憑證、skipKind duplicate〔來源產出統計不計〕、不進 AI) |
+| httpCodeOf | r | 由 w-fetch-web 之結果取 HTTP 狀態碼:其對外失敗結果與 attempts 紀錄皆不帶數字欄,只有訊息「HTTP 404」(finalizeResult summarizeFail) |
+| isPdfUrl | url | 是否為 PDF 網址:路徑以 .pdf 結尾,或 arXiv 之 /pdf/&lt;id>(無副檔名)。只依網址判——curl 不回 Content-Type(w-fetch-web fetchWebByCurl) |
+| ladderFor | cls, [opt], [opt.camofoxEnabled], [opt.crossRound] | 某類別之瀏覽器階梯(階名陣列) |
+| browserQueueOn | capture | 瀏覽器佇列是否被消化(capture.browser.perRun > 0)。停用時不得把文件放進瀏覽器佇列(永遠不會被消化);補全文段亦把指名瀏覽器之件 |
+| captureCapacityOf | capture | 抓取之每輪產能與 raw 進料上界(由抓取設定推導之唯一來源;下游之容量自洽檢核與巡檢待辦表取用,不另推導): |
+| browserQueueFields | doc, cls, nowIso | 進(或留在)瀏覽器佇列之路由欄位(唯一寫法;檔頭):fetcher 'browser'(佇列成員之判準)、lastClass(下輪階梯之類別)、 |
+| refetchSkipOf | doc | 重抓時應排除之方法(依取得方式;null＝此來源不換法重抓):網頁正文(curl)→ 不用 curl、不前置 curl;瀏覽器 playwright／camofox／curl 所得 → |
+| refetchRequestOf | doc, [o] | 下游(如摘要)回報「素材壞了」之退回重抓——抓取端之欄位(唯一寫法):回待抓(status new)、進瀏覽器佇列(類別 render)、 |
+| classifyFetch | f | 分流:一次全文抓取(或瀏覽器階梯)之結果 → 處置 |
+| isEnvFailure | s | 某階之失敗是否為本機環境問題(該方法本輪斷路,文件不計 tries) |
+| mayBeNetFailure | f | 失敗是否「可能出自本機網路」:沒有收到 HTTP 回應(無狀態碼或 407)、也不是內容判定或決定性分流——落帳計次前須先確認本機網路 |
+| normalizeFeedItems | rawItems, o, o.ctx, [o.source], [o.fetcherId], [o.itemsPerSource] | 步驟①契約檢查:原始項目 → 正規化項目(欄位對應、批內去重、每來源上限截斷);非法項目進 invalid 留痕。 |
+| filterFeedItems | items, o, o.ctx, [o.source], [o.filter] | 步驟②業務過濾(預設放行):黑名單/日期窗這類「否決」政策——必須在占位入庫之前。 |
+| admitFeedItems | items, o, o.ctx, [o.source], [o.fetcher], [o.toRecord] | 步驟③去重占位＋入庫(seen.admit＝insertNew):沒抓過才放行,越下游每步越貴。 |
+| markSameContent | ctx, recs | 新入庫之記錄若與既有文件為同一內容 → 改 skip(duplicate);其餘加入索引(同輪後到者亦可比對)。 |
+| ingestFeedItems | rawItems, o, o.ctx, [o.source], [o.fetcherId], [o.fetcher], [o.itemsPerSource], [o.filter], [o.toRecord] | 三步一次走完(探測入庫用;輪抓走三環 mw 以保留掛載點)。 |
+| deinvertAbstract | inv | OpenAlex 摘要 inverted index 還原為文字(grid 入庫與原文回溯 ops/refetchSources 共用) |
+| createDefaultFetchers | [opt], [opt.articleTimeoutMs], [opt.openAlexMailto], [opt.openAlexAuth], [opt.openAlexFields], [opt.arxivCategories], [opt.siteAdapters], [opt.fetchWebByCurl], [opt.openAlexBase], [opt.arxivApiBase] | 建立內建五支抓取器(w-data-pipeline defineFetcher 規格) |
+| mergeFetchers | defaults, [injected] | 合併內建抓取器與安裝方注入者:同 id 置換內建,新 id 追加(置換語意讓安裝方可整支換掉 rss 抓法) |
+| openAlexQuotaStopText | unprocessed | 429 連續停止之說明文字(原文回溯之日誌與結果共用) |
+| openAlexApiKeyOf | cap, envFile | 讀取 OpenAlex API 金鑰:變數名取自 capture.services.openAlex.apiKeyEnv,值取自金鑰檔(不污染 process.env;不讀 process.env——與 AI 金鑰同一來源) |
+| createOpenAlexAuth | keys, [opt], [opt.retryWaitMs], [opt.envName] | 建立 OpenAlex 金鑰載體:金鑰值只存於閉包,物件本身經 JSON.stringify／util.inspect／展開／字串化皆不含任一把金鑰值 |
+| openAlexAuthOf | auth | 取用金鑰載體:形狀合格(createOpenAlexAuth 之產物，含換把方法)者原樣回傳,否則回不帶金鑰之載體 |
+| OpenAlexQuotaError |  | 429 之錯誤(原文回溯之網路層拋出;帶 quota:true 供呼叫端辨識,自訂網路層亦可拋帶 quota:true 之錯誤參與連續計數) |
+| isOpenAlexQuota | x | 是否為 429(請求結果或錯誤上的 quota 標記) |
+| openAlexGet | fetchByCurl, url, [o], [o.auth], [o.timeoutMs], [o.maxRetries], [o.retryWaitMs], [o.log] | OpenAlex GET 請求(本套件連 OpenAlex 之唯一出口) |
+| mergeSiteAdapters | [defaults], [injected] | 合併本套件自帶與安裝方注入之站台 adapter。 |
+| extractLinks | html, baseUrl | 從 HTML 取出對外連結(彙整轉錄用)。 |
+| fetchArticle | url, [options], [options.timeoutMs], [options.adapters] | 抓取單篇文章正文(fetchWeb 內部:[站台 adapter 取得] → curl 抓取 → 空殼頁判識 → Readability 解析) |
+| fetchArticleLinks | url, [options], [options.timeoutMs] | 抓取彙整貼文並抽取其外部連結(不解析正文——彙整貼文本身不是知識,連結才是)。 |
+| discoverFeed | siteUrl | 從一個網站首頁探測可用的 RSS/Atom feed。 |
+| gridSourceUrl | query | 主題網格的穩定識別 URL(僅作為來源 id 的錨,實際請求 URL 由 query+cursor 組出) |
+| bingNewsSearchUrl | keyword, [base] | Bing News RSS 關鍵字查詢(新聞面) |
+| arxivSearchUrl | keyword, [opt], [opt.categories], [opt.base] | 組 arXiv API 關鍵字查詢網址(依提交日新到舊,最多 15 筆) |
+| checkGridTopics | gridTopics | 網格主題之逐項形狀檢核(建構期、種子展開、種子領域同步共用之單一判準):每項須為 [非空標籤字串, 非空查詢字串]。 |
+| checkSeedSources | seedSources | 靜態種子來源之逐項形狀檢核(建構期與種子展開共用之單一判準):每項須為含非空 kind、且 url 或 name 至少一為非空字串之物件。 |
+| expandSeeds | [data], [data.seedSources], [data.gridTopics], [opt], [opt.nowIso] | 種子展開:靜態種子清單＋主題網格 → 帶執行期欄位的來源記錄(id 由 kind\|url 決定,是來源去重鍵)。 |
+| runBrowserLadder | url, steps, opt, opt.fetchWeb, opt.gate, [opt.skip], [opt.stepOpts] | 依序跑瀏覽器階梯(任一階取得過健全閘之正文即停;HTTP 決定性失敗或付費牆即停;環境失敗只斷該方法並續走下一階) |
+| stepOptsOf | cap | 由 settings.capture 組各階選項 |
+| ladderTimeoutMs | steps, cap | 階梯之最壞耗時(子行程硬逾時之依據) |
+| runBrowserCli | url, steps, opt, opt.capture, opt.tmpDir, [opt.tag], [opt.skip], [opt.adapterSpecs], [opt.runCli] | 以子行程執行瀏覽器階梯(結果檔讀回即刪) |
+| createBrowserRound | cap, [opt], [opt.remainingMs], [opt.now] | 一輪之瀏覽器狀態(配額、軟性時間上限、方法斷路、統計) |
+| createBrowserFetcher | [opt], [opt.runCli] | detail 抓取器 'browser'(只供指名:doc.fetcher='browser';跨輪件,階梯前置 curl) |
+| titleTokens | title | 標題之比對詞:拉丁詞(≥4 字母、去虛詞)與中日韓二字組 |
+| checkTitleBody | title, text | CS2:記錄標題與正文是否確定不符(錯頁) |
+| contentKeysOfUrl | url | 網址之同一內容代稱(CS10):站點正準編號與轉載 slug |
+| duplicateGroups | docs | CS10:找出同一內容之文件群(只看傳入之文件;每群 ≥2 份) |
+| createStandardsTally | standards, [o], [o.module], [o.only], [o.holds], [o.maxIds], [o.waivedKeyOf], [o.detailOf] | 符合度掃描之累計器(四工作同一份;檔頭):registry 之列中 scan 為真者(only 之範圍內)各一桶 { id, title, kind, v, module, object, total, |
+| auditCaptureStandards | deps, [opt], [opt.material], [opt.only], [opt.maxIds], [opt.clueTypes] | 抓取檢定標準之符合度掃描(唯讀) |
+| standardsScanOf | rep, [o], [o.object] | 掃描結果 → 總覽之形狀(四工作同一份;與他工作之掃描合併、入計數摘要之前):標準列原樣(給了 o.object 者對象改為之);AI 列之計數欄 |
+| standardsCountsOf | scan, [o] | 符合度掃描之計數摘要(四工作同一份;管線每輪掃描後入執行摘要 run.json 之 standards,巡檢讀之;不含逐件 id——明細以掃描本身取得): |
+| planCs10Fix | stores, [opt], [opt.ids], [opt.limit], [opt.material] | 預演:列出各群之處置(不寫任何東西) |
+| applyCs10Fix | stores, plan, [opt], [opt.at], [opt.ledgerFile] | 套用預演之計畫:各群他份之文件改 skip(逐件以現值判斷:不在或已為 skip 者略過);逐件記處置帳;不碰筆記 |
+| verifyCs10Chain | stores, rows | 套用後之連鎖斷言:文件列之文件仍在,且帳列 after 之各欄＝現值(未被他處改寫)。他模組之列略過 |
+| readCs10Ledger | file, [opt], [opt.since], [opt.at], [opt.allowBad] | 讀處置帳(JSONL;帳協定):本模組之列(文件列且 stds 含 CS10),排除回退列與已被回退者;檔案不存在回空陣列 |
+| rollbackCs10Fix | stores, rows, [opt], [opt.at], [opt.ledgerFile], [opt.acceptCurrent] | 回退(檔頭【回退＝撤銷該次處置之效果】):依帳逆序逐列以回退防護還原(本模組之列;他模組之列略過——restored 0、不報錯);逐件回驗; |
+| planCs12Fix | stores, [opt], [opt.ids], [opt.limit], [opt.locale] | 預演:列出各件之處置(不寫任何東西) |
+| applyCs12Fix | stores, plan, [opt], [opt.at], [opt.ledgerFile], [opt.locale] | 套用預演之計畫:值逐件以現值重算(fixOf;已合格或已不在者列 stale,現值修不了者列 errors),寫入、即記帳、再回驗;已不再違反之未結登錄結案; |
+| verifyCs12Chain | stores, rows | 套用後之連鎖斷言:值列——記錄仍在且欄位現值＝帳列之 after(未被他處改寫);待判列——已登錄;結案列——已結案。他模組之列略過 |
+| readCs12Ledger | file, [opt], [opt.since], [opt.at], [opt.allowBad] | 讀處置帳(JSONL;帳協定):本模組之列(值列、待判列與結案列),排除回退列與已被回退者;檔案不存在回空陣列 |
+| rollbackCs12Fix | stores, rows, [opt], [opt.at], [opt.ledgerFile], [opt.acceptCurrent] | 回退(檔頭【回退＝撤銷該次處置之效果】):依帳逆序還原(本模組之列;他模組之列略過——restored 0、不報錯):值列以回退防護還原並回驗; |
+| result | std, status, [detail], [field] | 組一筆判定結果 |
+| fromProblems | std, problems, [n] | 由子檢查之問題清單組一筆結果:有問題 → 不合格(列前 n 項),無 → 合格 |
+| scriptProblems | text | 字形問題逐處列出(①簡體專用字 ②同形字誤用 ③誤用詞) |
+| withoutForeignSpans | text | 去除非本篇文字之片段(以空白代之,保留前後文之分隔) |
+| isTw | text | 是否合於正體標準(三類問題皆 0) |
+| toTw | text | 修正為臺灣正體:只改違規處——簡體專用字與其緊鄰字依 opencc 片語級轉換(字義依上下文:头发→頭髮), |
+| cnToTw | text | 逐字片語級之簡→繁轉換(opencc cn→tw;整段轉換,不是只改違規處):比對用之字形折疊(如下游之文字相似度),不用於寫回內容 |
+| toTwKeepLinks | text | 轉正體(只改違規處;`[[連結]]` 與網址原樣——FOREIGN_SPAN_RE) |
+| localeProblem | x | 語言設定之形狀問題(已解析之語言設定物件;注入 domain 所帶之 locale 亦以此驗) |
+| resolveLocale | lang, [name] | 解析語言設定(cfg.lang):語言代碼 → { code(正規化之 BCP 47 代碼), label(提示詞之輸出語言稱呼), han(主語言是否為中文:概念鍵之繁簡折疊、 |
+| scriptOf | x, [name] | 純函數之字形政策取法:未給 → 預設正體(行為與語言設定出現前相同);語言代碼或 resolveLocale 之產物 → 其 script;字形政策物件 → 原樣 |
+| scriptApplies | std, script | 標準是否適用於字形政策(標準列之 appliesTo:未宣告＝一律適用;宣告者須含該字形政策之 id) |
+| benchModelsCsv | result, [role] | 逐模型分數之 CSV(一模型一列;含 BOM) |
+| benchCasesCsv | result, role | 逐案明細之 CSV(一模型一案一列;各回之欄位並排;含 BOM)。案欄與每回欄由角色之 report.caseColumns／runColumns 給 |
+| benchMarkdown | result, role | Markdown 報表(逐模型分數表＋逐案明細＋未通過原因);標題、判準說明與逐案表之案欄取自角色 |
+| writeBenchReport | result, outDir, opt, opt.role, [opt.name] | 報表落檔:逐模型 CSV、逐案 CSV、Markdown 與原始結果 JSON;寫後回驗檔案存在 |
+| mergeBenchBoard | file, result, opt, opt.role, [opt.workspace] | 評比表:本次結果併入累積之評比表(一角色一模型一列;同角色同模型以本次覆蓋,其餘——含他角色之列——保留;停測或未完整者不寫)。 |
+| boardWorkspaceOf | workspace | 評比表「AI 工作目錄」欄之值:絕對路徑不入表(評比表隨套件發布,不得帶機器之磁碟機與使用者路徑)——在當下 cwd 之內者記相對路徑(正斜線), |
+| freeModelsOf | [catalogue] | 依判準(見 DEFAULT_FREE_MODELS)自供應商目錄推得免費文字生成條目之 id |
+| defineBenchRole | def, def.id, def.name, [def.title], [def.runnerName], [def.std], [def.v], [def.casesFile], [def.models], [def.suiteProblems], [def.caseProblems], def.expectOf, [def.caseFieldsOf], [def.vocabOf], def.domainOf, [def.domainProblem], [def.pageSize], [def.paginate], def.promptOf, [def.check], [def.callOpt], [def.call], def.verdictOf, [def.blankFields], [def.detailOf], [def.mismatchNote], [def.report], [def.cli] | 定義一個評分角色:驗定義之形狀並補預設,回傳凍結之角色物件(交 runBench、planBench、報表與命令列)。冪等:已定義之角色原樣回傳 |
+| validateBenchCases | role, x | 驗題組並正規化:接受 { std, v, note, cases } 或案陣列;共通欄位(id、holdout、type、why)由本函數驗,input 與 expect 交角色之 caseProblems; |
+| loadBenchCases | role, [file] | 讀題組檔並驗之(相對路徑以當下 cwd 解析) |
+| benchFailOf | r, [events] | 呼叫失敗之歸類:限流(調度層冷卻事件之 reason 為 rate-limit／detect,或錯誤訊息命中 LIMIT_TEXT_RE)→ 截止(嘗試被期限封頂之 budget-cut,歸略過) |
+| judgeBenchCase | expect, recs, runs, [missNote] | 逐案判定:各回之類別皆＝應然才通過(不以比率放行);未通過者組原因(逐回列出) |
+| benchPromptFpOf | pages | 提示詞指紋:各頁(頁內案 id＋實際送出之提示詞)之 sha1 前 16 碼;題組、詞彙、提示詞或分頁一改即不同(一案一頁時即「案 id＋提示詞」) |
+| planBench | role, [opt] | 評分之準備(不呼叫 AI):驗題組、建 domain、分頁、組各頁提示詞並算指紋——與 runBench 同一段準備(供指紋綁題組、預覽提示詞與測試) |
+| runBench | role, opt, opt.models, [opt.cases], [opt.runs], [opt.adapterOf], [opt.aiAdapter], [opt.vocab], [opt.domain], [opt.domainOf], [opt.roleOpt], [opt.timeoutMs], [opt.concurrency], [opt.stopAfterFails], [opt.onProgress], [opt.clock], [opt.timeZone] | AI 能力評分之執行器(判準、分頁、併發、失敗與停測見檔頭) |
+| typeName | d | 回覆之型別名(角色之 check 與錯誤說明用) |
+| chunk | xs, n | 依序切塊(角色之自訂分頁用) |
+| groupBy | xs, keyOf | 依鍵分組(組序依首見、組內保持原序;角色之自訂分頁依詞彙分組用) |
+| vocabKeyOf | c | 案自帶詞彙之分組鍵(同頁之案須同一份詞彙;鍵序不同者分頁,只多一頁而不會混頁) |
+| paginateByVocab | cases, size, [keyOf] | 同詞彙分組後每頁 size 案之分頁(角色之 paginate 用;組序依首見、組內保持題組原序——同頁之案須同一份詞彙,見檔頭【分頁】) |
+| inputVocabProblemsOf | c, validate | 案自帶詞彙之檢核(以該工作之詞彙表之規格驗;未帶不驗)——角色之 caseProblems 用 |
+| domainNeedsOf | fns, [extra] | domain 之形狀檢核之工廠(角色之 domainProblem):須為物件、須具所列之函數;函數齊備後另交 extra 判該工作所讀之資料成員 |
+| noVerdict | problem, blank | 無裁決(呼叫成功而回覆無可用之裁決;角色之 verdictOf 之形狀) |
+| benchVoteMissingOf | raws, k, single, [o] | 缺票之原因(票類角色之 verdictOf 用:該編號之項皆不合格、互相矛盾或無此編號——各套件同一字樣) |
+| benchPintOf | v, dflt, key | 角色參數之正整數(opt.roleOpt 之值;未給回預設、給了不合即拋——分頁於任何呼叫之前組,錯了不燒額度) |
+| batchOption | dflt, what | 角色擴充之命令列選項:每頁案數(--batch;值之解析取 benchArgPint) |
+| benchArgPint | v, flag | 命令列之正整數參數(角色擴充之選項亦可用之) |
+| benchUsageOf | role | 命令列用法說明(共用選項＋角色擴充之選項) |
+| parseBenchArgs | argv, role | 解析命令列參數(不認得之選項、缺值、重複、值不合一律拋錯——打錯之選項若靜默略過,跑出來的是另一份設定之評分) |
+| readBenchVocabFile | file | 讀 --vocab 之詞彙檔(單角色之命令列與多角色之命令列〔benchRoles〕共用;內容之規格交角色之 domainOf 驗) |
+| runBenchCli | role, argv, [inject], [inject.aiAdapter], [inject.log] | 命令列主流程:解析參數 → 讀題組(與 --vocab 詞彙檔) → 建調度層(內建,金鑰見 --env;角色給了 call 者另開工作流入口 workflow:true) → |
+| defineBenchRoles | def, def.roles, def.pickVocab, def.pickName, def.vocabPrefix | 定義一組評分角色之命令列(見檔頭):回傳角色之取用、單角色之執行與準備、--role 之解析、用法說明與命令列主流程 |
+| areaClassOf | v | 一回裁決之類別(與 CS8 題組執行之分類同義):應然 { covered:false } 無 valid 欄 → new;模型之未涵蓋須合契約(valid)才算 new |
+| areaVerdictOf | data, domain | 由 AI 回覆取本案之裁決:單一候選,取 index 1 之項(covered 須為布林);未涵蓋者以 domain.isValidItem 驗輸出契約 |
+| validateAreaCases | x | 驗題組並正規化:接受 { std, v, note, cases } 或案陣列;任一案不合即拋錯並列出全部問題 |
+| loadAreaCases | [file] | 讀題組檔並驗之(相對路徑以當下 cwd 解析) |
+| runAreaBench | opt, opt.models, [opt.cases], [opt.runs], [opt.adapterOf], [opt.aiAdapter], [opt.vocab], [opt.domain], [opt.domainOf], [opt.timeoutMs], [opt.concurrency], [opt.stopAfterFails], [opt.onProgress], [opt.clock], [opt.timeZone] | 領域發現 AI 之能力評分(判準見檔頭;併發、失敗與停測見 benchKit 檔頭) |
+| areaBenchModelsCsv | result | 逐模型分數之 CSV(一模型一列;含 BOM) |
+| areaBenchCasesCsv | result | 逐案明細之 CSV(一模型一案一列;各回之類別、標籤、查詢、理由、合契約、耗時、錯誤並排;含 BOM) |
+| areaBenchMarkdown | result | Markdown 報表(逐模型分數表＋逐案明細＋未通過原因) |
+| writeAreaBenchReport | result, outDir, [opt], [opt.name] | 報表落檔:逐模型 CSV、逐案 CSV、Markdown 與原始結果 JSON;寫後回驗檔案存在 |
+| mergeAreaBenchBoard | file, result, [opt], [opt.workspace] | 評比表:本次結果併入累積之評比表(一角色一模型一列;同角色同模型以本次覆蓋,其餘保留;停測或未完整者不寫) |
+| parseAreaBenchArgs | argv | 解析命令列參數(不認得之選項、缺值、重複、值不合一律拋錯——打錯之選項若靜默略過,跑出來的是另一份設定之評分) |
+| runAreaBenchCli | argv, [inject], [inject.aiAdapter], [inject.log] | 命令列主流程:解析參數 → 讀題組(與 --vocab 詞彙檔) → 建調度層(內建,金鑰見 --env) → runAreaBench(每回結果一完成即附寫逐回進度檔) → 寫報表 → |
+| createPromptFpCache | [opt], [opt.onFail] | 建一個提示詞指紋之快取(一個實例＝一輪),回傳其 promptFpOf |
+| reviveDeadDocs | stores, cfg, cfg.match, cfg.nowIso, [cfg.dryRun], [cfg.fetchTries], [cfg.limit], [cfg.capture], [cfg.patchOf] | 把狀態為 dead 的文件依 match 篩選後放回待抓佇列 |
+| deadMatcher | [opt], [opt.host], [opt.error], [opt.cls], [opt.untriedBrowser] | 常用篩選產生器:依主機名(含子網域)、失敗原因之片段、判死類別、是否從未經瀏覽器嘗試,產出可直接交給 reviveDeadDocs 之 cfg.match |
+| titleKeyOf | s | 題名之比對鍵(NFKC、去 HTML 實體、去標點空白、小寫) |
+| refetchMethodOf | doc | 文件之重取方法(依原取得方式;網址判 arXiv／DOI) |
+| judgeArticleRefetch | doc, got, o | 網頁重取之判定(純函數):健全閘＋CS2 身分比對 → 可另存之正文或不符之原因 |
+| judgeAbstractRefetch | doc, rec, [o] | API 記錄之判定(純函數):身分(依編號查得者——arXiv 編號、DOI——編號即身分;依題名搜尋者須題名相同)＋摘要合 grid 判準 → 可另存之摘要 |
+| parseArxivFeed | xml | arXiv API(Atom)回應之解析(純函數):非 Atom feed 即拋(端點錯誤,不得當成「查無」);每筆以「帶版本之編號」與「去版本之編號」兩鍵 |
+| refetchSources | deps, [opt] | 已消化文件之原文回溯(檔頭) |
+| mergeDupGroups | groups | 重疊之群合併為連通群(聯集) |
+| dupPlanOf | ids, o | 一群之處置:留哪一份、他份之筆記;只處置與留存者直接相連者(檔頭) |
+| rejectClassOf | row, object | 記錄之剔除類別(只讀結構化欄位,不解析 lastError／skipReason 等訊息文字;不屬剔除者回空字串) |
+| rejectListOf | stores, [opt], [opt.objects], [opt.status], [opt.class], [opt.host], [opt.since], [opt.limit], [opt.nowMs], [opt.capture], [opt.ledgerFile] | 剔除清單與待辦總表(唯讀;檔頭) |
+| rowsToCsv | rows | 剔除列 → CSV 字串(UTF-8 BOM 開頭,Excel 直接開啟不亂碼;RFC 4180 跳脫,列間以 CRLF——core/util/table 之 toCsv;extra 以 JSON 字串占一欄,無資料為 {}) |
+| rowsToMd | rows, [opt], [opt.counts], [opt.pending], [opt.title], [opt.note], [opt.list] | 剔除列 → Markdown 報告:先待辦總表、再計數表、再逐列表(表格內之「\|」與換行已跳脫) |
+| profileDirOf | cmd | 由 Chrome 命令列取 Playwright 暫存 profile 目錄(--user-data-dir;可帶引號);非 Playwright 暫存 profile 回 '' |
+| listProcessesWin |  | Windows 行程清單(PowerShell Get-CimInstance;輸出 UTF-8 JSON)。**全部行程皆列**(父行程存活與否要對全機判: |
+| findOrphans | procs, [targets], [opt], [opt.alivePids] | 找孤兒根:符合目標、且父行程不存在或父之建立時間晚於子(PID 重用);其父亦為目標孤兒者不列(由根之樹狀殺一併收掉) |
+| sweepOrphanBrowsers | [opt], [opt.listProcesses], [opt.killTree], [opt.targets], [opt.dryRun], [opt.filter], [opt.tmpDir], [opt.removeDir] | 回收孤兒瀏覽器行程:列行程 → 找孤兒根 → 樹狀殺 → 重列回驗 |
+| sanitize | v, [depth], [maxDepth] | 深度清洗任意值為可序列化形狀:只保留純量／陣列／物件,限深度與字串長度;函數與循環參照一律剔除 |
+| buildRunSummary | p, [p.report], [p.startedAt], [p.endedAt], [p.deadlineMs], [p.ai], [p.stamp], [p.standards] | 由 runPipeline 之 report 組出摘要物件(純資料),供 writeRunSummary 落地為 JSON |
+| writeRunSummary | p, p.dir, p.stamp, p.summary | 寫入 log/&lt;day>/&lt;stamp>-run.json;回傳檔案路徑,失敗回 null(摘要是附加產物,不承擔本輪成敗) |
+| readRunSummary | file | 讀取摘要 JSON 檔;不存在、壞檔、版本不符或 file 非有效字串皆回 null(呼叫端退回正則解析) |
+| writeRunStart | p, p.dir, p.stamp, [p.start] | 寫入開工標記 log/&lt;day>/&lt;stamp>-run.start.json(本輪上限之宣告,開工即寫;檔頭);回傳檔案路徑,失敗回 null(不承擔本輪成敗) |
+| readRunStart | file | 讀取開工標記;不存在、壞檔、版本不符或 file 非有效字串皆回 null(呼叫端退回其他判界來源) |
+| subReportOf | summary, stageName, subName | 取某階段之子階段 report;無則 null。 |
+| makeProduced | o, o.stamp, o.stage, [o.seat], [o.provider], [o.promptFp], o.pkg, [o.at], [o.v], [o.steps], [o.failures] | 依規格 §2 檢核並組出 produced(下游套件一律以此組,不自行拼物件) |
+| appendProduced | rec, produced, [opt], [opt.max] | 把一筆 produced 追加到記錄之歷史(規格 §2.3):回傳記錄應寫入之三欄,不改輸入 |
+| pkgIdOf | importMetaUrl | 自模組位置往上找最近之 package.json,回傳 `name@version`(規格 §5.3) |
+| MwContractError |  | 定義期錯誤(設定寫錯要在啟動期爆,不是跑到一半) |
+| defineMw | spec, spec.name, spec.handle, [spec.topics], [spec.when], [spec.enforce] | 定義一顆 middleware(洋蔥鏈之基本單元;mw 工廠,opt 省略 @example) |
+| defineFirstMw | spec, spec.name, spec.candidates, [spec.apply], [spec.topics], [spec.when], [spec.enforce] | 定義 first 錨點:候選依序試,第一個回非空值者勝出(同 Rollup resolveId 語意;mw 工廠,省略 @example) |
+| applyTaps | chain, taps, [opt], [opt.chainName] | 認名掛載:對預設鏈套用 taps,回傳新鏈(原鏈不動)。 |
+| rejectChainOpts | stageName, opt | 無動作鏈(hook 錨點)之子階段拒收 tap／chain:其工廠不建動作鏈,給了不會生效——靜默接受即「掛得上卻永不生效」 |
+| mergeTaps | [a], [b], [label] | 合併兩份 taps(如物件層平鋪之 tap 與子階段之 tap、執行端之 tap 與插件展開之 tap) |
+| makeMsg | topic, data, [meta] | 建立訊息信封 |
+| count | msg, key, [n] | 鏈上累計計數(mw 內慣用寫法:count(msg, 'docs')) |
+| composeChain | chain, [opt], [opt.chainName] | 組合一條鏈為執行器(Koa compose 洋蔥) |
+| runChainOverMsgs | opt, opt.chain, opt.ctx, [opt.msgs], [opt.chainName], [opt.maxEmits], [opt.shouldStop], [opt.onFail], [opt.concurrency] | 以鏈逐項處理(含 emit 佇列):初始項目跑完後,ctx.emit 衍生的訊息從鏈頭續跑。 |
+| stdReport | [part], [part.ok], [part.stats], [part.detail], [part.summary], [part.stop], [part.reason] | 統一階段 report:核心統計鍵補零,外部監控只認這組 |
+| checkKeys | obj, keys, name | 物件之鍵須在可用鍵內,否則拋錯並列出可用鍵(打錯之鍵若靜默接受,正名鍵會維持預設而無人察覺)——「不認得之鍵」之訊息只此一種格式 |
+| resolveDirsCfg | workDir, dirsCfg, [extra] | cfg.dirs 之檢核與目錄展開:可用鍵即 expandDirs 之鍵(基本目錄＋extra 宣告之下游目錄),各值須為非空路徑字串—— |
+| resolveClockCfg | clock, timeZone | cfg.clock／cfg.timeZone 之檢核與時鐘建立:給了時鐘即原樣採用(其 iso8() 須回帶時差之時刻字串,建構期取一次驗之——本套件解讀它, |
+| resolvePromptsCfg | p, sigs | cfg.prompts 之檢核:各鍵為提示詞函數(輸出契約固定,由各工作之領域物件驗;SIGS 與訊息同 core/prompts 之 promptOverridesOf) |
+| promptDomainConflicts | prompts, injected, ownerOf | 提示詞覆寫與整組注入之 domain 之衝突(執行期件之單一判定):同一 domain 同給提示詞覆寫與整組 domain 時,注入者整組置換內建者、 |
+| mergeDomains | builtin, injected, [o] | domain 之注入與內建者合併(各工作之執行期件同一機制;注入只經執行期件之 opt.domains——各總組裝明傳自己之子集,不退回整份 cfg.domains): |
+| checkDataKeys | d, keys | cfg.data 之鍵集檢核(只檢鍵集;形狀與逐項之檢核在各工作之資料解析——非物件者由其拋形狀之錯誤) |
+| resolveDataCfg | d, [o] | 只讀詞彙覆寫之 cfg.data 之檢核與正規化(各工作之資料解析同一份;抓取另讀種子與網格主題,自有其解析) |
+| checkStageConfig | stages, stageOpts, stageKeys | 子階段設定之檢核:cfg.stages(整組自訂)與 cfg.stageOpts(內建子階段之 opt)擇一 |
+| checkOptionalCollections | [optional] | 選開之集合之檢核(檔頭【選開之集合】):各 cfg 值須為 false／未給(不開)、true(開)或集合名字串(開) |
+| resolveLmdbCfg | l, dirs, opt, opt.keys, [opt.defaults], [opt.optional] | cfg.lmdb 之檢核與展開:WOrm 內建可注入;集合名可覆寫(預設即對外名,與各工作共用同一庫時不必遷移); |
+| resolveLogFactory | logFactory, [opt], opt.dir, opt.clock | cfg.logFactory 之檢核:給了函數即用之;未給為預設日誌工廠(每輪一檔 &lt;dir>/&lt;日>/&lt;時間戳>-run.log,同時輸出 stdout) |
+| resolveAfterRun | afterRun | cfg.afterRun 之檢核:函數即收尾鉤子;false 或未給即無 |
+| checkAiAdapter | aiAdapter, [opt], [opt.need] | cfg.aiAdapter 之檢核:給了即須為物件且具所需之函數(整組置換之 AI 調度層;預設只需 callJson,另需者如工作流入口之 getWkf／seatSpec 以 opt.need 宣告) |
+| createRoundLog |  | 建立當輪日誌之轉接(檔頭【當輪日誌】):每輪開始時 enter、結束時 leave;寫入一律送往最近進入且尚未離開之日誌,無則不記 |
+| aiEventLoggersOf | roundLog, [clock], [opt], [opt.lang] | AI 調度層之事件回呼(onHealth／onOversize／onPool)→ 當輪日誌之 WARN 一行(字樣為外部巡檢之判讀對象); |
+| buildAiAdapter | p, [p.aiAdapter], p.ai, [p.envFile], p.workspace, [p.clock], [p.lang], [p.isNetDown], [p.roundLog], [p.adapterOpt], [p.options], [p.need], [p.createAdapter] | AI 調度層:cfg.aiAdapter 給了即原樣採用(不建、不接事件);否則建內建調度層(core/ai/adapter)並把其事件接到當輪日誌 |
+| startupWarningsOf | ai, seats, [more] | 啟動期警告之彙整:先交調度層之 validateSeats 檢核席位(不可解析即拋;注入之調度層無此函數者不檢),其 warnings 在前, |
+| featuresOnOf | features, settings, [o] | 功能表中已開啟之功能(依表之序;o.enabled 給了即以之為準,不讀各功能之 on——子階段之選項覆寫設定時用) |
+| featureProblemsOf | features, settings, domain, [o] | 功能表之問題(各工作之功能、席位與 domain 成員之單一判定;建構期之執行期件、執行期之子階段、判定小組之必填與席位檢核工具同讀,字樣同一份): |
+| createStoreOpener | lmdb, names | 集合之開關(每次執行開一組,結束一律關閉——LMDB 檔案鎖不可跨執行持有) |
+| pipelineNameOf | name, builtin | 管線名之解析:cfg.name 給了(非空字串)即取代內建名,未給(undefined 或 null)用內建名;日誌之管道名與執行摘要 run.json 之 name 取之 |
+| createRoundRunner | p, p.name, p.dirs, p.clock, p.mkLog, [p.startupWarnings], p.runtime, p.openStores, p.closeStores, p.buildDeps, p.stages, [p.ai], [p.roundLog], [p.scan], [p.afterRun], [p.afterRunNote] | 建立每輪之執行函數(序列見檔頭【每輪序列】) |
+| assemblyInfoOf | p, p.dirs, p.settings, p.clock, p.ai, p.domains, [p.extra], p.lmdb, p.data, p.vocab, p.runtime, p.startupWarnings, p.collections | info() 之共同欄位組裝(每次呼叫重算:路徑以當下 cwd 解析為絕對路徑,與實際讀寫相同) |
+| promptSigText | sig | 提示詞覆寫之一鍵之函數形式之說明(錯誤訊息用;各層同一字樣) |
+| promptSigsProblem | sigs | SIGS 之形狀之問題(合格回 ''):非空物件,每鍵為 { params:非空字串, returns?:非空字串 } |
+| promptOverridesOf | prompts, sigs, owner | 提示詞覆寫之驗證(domain 工廠與執行期件之 opt.prompts):未給(undefined／null)＝全用內建;給了須為物件、只含 sigs 所列之鍵, |
+| promptTextOf | text, key | 覆寫之提示詞函數之回傳檢查(呼叫期):須為非空字串 |
+| promptCtxOf | vocab, kbLabel, defaultPrompt | 覆寫函數之末參數 ctx(檔頭【覆寫之套用一份】):知識庫稱呼、主題範圍、詞彙表與該成員之內建函數 |
+| overridablePrompt | custom, key, builtin, [o] | 可覆寫之 domain 成員(檔頭【覆寫之套用一份】):未覆寫即內建函數本身;覆寫者收原參數(經與內建同一之正規化 norm)＋末參數 ctx(o.ctxOf(builtin)), |
+| promptDomainOf | sigsByDomain | 提示詞之鍵 → 所屬 domain(檔頭【提示詞之鍵 → domain】;由各 domain 之 SIGS 推導,執行期件交 promptDomainConflicts 與 promptsForDomain) |
+| promptsForDomain | prompts, ownerOf, owner | 某 domain 之提示詞覆寫子集(只含給了者;交該 domain 之工廠之 opt.prompts) |
+| positiveNumber | v | 數值設定之有效性(執行期數值鍵之單一判準):有限且大於 0 者取值,數字字串轉數 |
+| limitMinOfDeadline | deadlineMs | 由整輪時間預算推回該輪之最長可能耗時(分):預算＋安全邊際(已開始之呼叫最多再跑到其自身 timeout) |
+| runtimeCfgOf | cfg | 交 resolveRuntime 之值(各總組裝同一份;只取 RUNTIME_CFG_KEYS) |
+| resolveRuntime | cfg, ctx | 解析執行期生效值(純函數;各總組裝之管線、開工標記與 info() 一律取用其結果;總組裝以 runtimeCfgOf 交 cfg 之值) |
+| normalizeWorkDir | workDir | 路徑錨點正規化:反斜線轉正斜線、去尾斜線 |
+| expandDirs | workDir, [overrides], [extra] | 由 workDir 展開全部輸出目錄;overrides 逐鍵覆寫(cfg.dirs)。 |
+| resolveVocab | [override] | 合併內建預設詞彙表與執行端覆寫(整鍵替換) |
+| kbLabelOf | vocab | 由詞彙表取得知識庫稱呼(提示詞首句共用):kbLabel 優先,否則由 domain 推導 |
+| pickCaptureVocab | [vocab] | 自任意詞彙表取本套件所讀之鍵(VOCAB_DEFAULT 之鍵:domain、kbLabel、conceptRenames、conceptAliases):他套件與本套件共用一份詞彙表時, |
+| captureVocabDefaultOf |  | 抓取共用之鍵之預設值(解析後之複本;下游套件之內建預設詞彙表以此為底,再加自有之鍵——同一份預設、各次取得之物件互不共用參照, |
+| vocabHeadOf | override, keys, [o] | 詞彙表之頭:非物件視為 {};不認得之鍵拋錯(值為 undefined 之鍵亦檢);認得之鍵之值為 undefined 者剔除(視為未給);null 依 o.nullAs 之逐鍵宣告 |
+| pickVocabKeys | vocab, keys, [o] | 自任意詞彙表取指定之鍵(值為 undefined 者不列);給了 o.guideSections 時 guide(為物件者)只留其段中已給者 |
+| mergeGuideFields | fields, defaults, user, [o] | guide 之驗證與合併(逐欄回退預設):安裝方給的欄位依型別驗後覆寫預設,未給(undefined 或 null)者沿用預設;段給 null 視為未給 |
+| renameChainProblems | map, list, name | 改名之宣告 { 舊名: 新名 } 之問題(一次列全):非物件、鍵或值非非空字串、舊名仍在現行清單、新名循對照不可達現行清單(或成環) |
+| slimTerminalDocs | docs, [cfg], cfg.terminalStatuses, [cfg.textFields], [cfg.archive], [cfg.archiveStatuses], [cfg.nowIso] | 終態文件瘦身：清掉 docs 中不再會被讀到的原文素材。 |
+| byRetryTierFifo | [triesField], [opt], [opt.plus] | 待處理佇列的選取順序(補全文與下游處理共用):tries 升冪 → tier 升冪 → collectedAt 升冪。 |
+| backoffUntil | nowMs, n, hours | 暫時性失敗之退避期限:第 n 次失敗後 hours×4^(n-1) 小時(6 時、24 時、96 時…);hours ≤ 0 不退避 |
+| inBackoff | row, nowMs | 是否仍在退避期內(retryAt 晚於現在) |
+| docQueuesOf | docs, [opt], [opt.nowMs], [opt.browserOn] | 待抓佇列之分法(唯一規則;補全文段之取件、剔除清單之待辦、外部巡檢同用——三處各寫一份即分歧): |
+| docQueueStatsOf | docs, [opt] | 待抓佇列之計數與最舊天數(docQueuesOf 之同一分法;剔除清單之待辦、外部巡檢、補全文段之日誌同用):各佇列之等待依其進佇列時刻—— |
+| packText | text | 壓縮文字(gzip → base64) |
+| unpackText | gz | 解壓文字 |
+| unpackTextStrict | gz | 解壓文字(嚴格):壞資料回 null,與「本來就空」區分 |
+| archiveIntact | a | 另存記錄之內容是否完整可讀:各壓縮欄皆能解壓(gzip 自帶 CRC32,資料損毀即解壓失敗;雜湊欄不另驗——是否為「同一份」由 archiveDocText 比對內容) |
+| archiveDocText | archive, doc, nowIso, [o], [o.raw], [o.rawFrom] | 另存一篇文件之原文(庫內形態雜湊相同、內容回驗完整、且取得物未變則不重寫);寫後回讀比對 |
+| docTextOf | stores, docId | 取一篇文件之原文(庫內形態):docs 尚未瘦身者直取,已瘦身者取另存;皆無回 null(另存壞檔亦視同無)。 |
+| docTextRestoreOf | src | 回填文件之素材欄位(docs 已瘦身而原文在另存者;下游重開、重處理前用):docTextOf 之結果 → docs.patch 之欄位。 |
+| docArchiveOf | stores, docId | 取一篇文件之另存全貌(含取得物 raw;剔除清單、回溯稽核用) |
+| noteDocIdOf | note | 筆記之出處文件 id |
+| noteCreatedMsOf | note | 筆記之建立時刻(毫秒) |
+| noteTitleOf | note | 筆記之標題 |
+| noteConsumedOf | note | 筆記是否已被下游消化(extractedAt 非空:已被下游之產物引用) |
+| noteConceptsOf | note | 筆記之概念標籤(檔頭【主標籤】):依序、以概念鍵去重、略過鍵為空者;第一個為主標籤 |
+| notePrimaryConceptOf | note | 筆記之主標籤(noteConceptsOf 之第一個) |
+| clueKey | type, value | 線索去重鍵（折疊後）：keyword/topic 走 normalizeClue（固定之線索折疊，與概念分群脫鉤），site 走 normalizeUrl |
+| cluePriority | a, b | 線索優先序（高 → 低）：hits 降冪 → 來自知識文件者先 → 先來後到；挑選與淘汰共用同一份 |
+| clueRulesOf | [cfg] | 線索格式之判定規則(寫入 saveClues 與符合度掃描 CS9 同一份;取 cfg 之 types／maxValueLen／groundText) |
+| clueDropOf | e, rules | 一筆線索之格式判定(檢定標準 CS9／CS11;純函數——寫入與符合度掃描同一判定,掃描不必逐筆走寫入之整條路徑) |
+| saveClues | frontier, clues, [cfg], [cfg.types], [cfg.fromRef], [cfg.nowIso], [cfg.maxValueLen], [cfg.groundText], [cfg.locale] | 寫入一批線索（去重後入庫；重複者 hits+1，已淘汰者復活）。 |
+| pickClues | frontier, [limit], [opt], [opt.nowMs] | 挑本輪要消化的線索（優先序見 cluePriority）;退避中者(retryAt 晚於現在)不取——線索依 hits 排序而不看 tries, |
+| deferClue | frontier, clue, [cfg], [cfg.nowIso], [cfg.error], [cfg.kind], [cfg.backoffHours] | 線索之「不計次延後」:本機網路不通、探測端點本身故障、逐線索鏈異常(程式／環境)——都不是線索的問題,不加 tries、不轉 failed, |
+| reprobeFailedClues | frontier, [cfg], [cfg.nowMs], [cfg.nowIso], [cfg.reprobeDays], [cfg.perRun] | failed 線索之冷卻重探(與來源停用之冷卻重探同一組參數 capture.sources.reprobeDays／reprobePerRun;冷卻 reprobeDays×2^已重探次數,上限 ×8): |
+| enforceFrontierCap | frontier, cfg, cfg.maxPending, [cfg.nowIso] | 上限淘汰：pending 超過 maxPending 時把優先序最低者標 evicted（記錄保留；再被提及即復活）。 |
+| settleClue | frontier, clue, outcome, [cfg], [cfg.nowIso], [cfg.maxTries], [cfg.backoffHours] | 記錄單一線索的消化結果（成功 done；失敗記 tries，達上限轉 failed 否則留 pending） |
+| holdKey | object, oid, std | 登錄之鍵 |
+| putHold | store, h, h.object, h.oid, h.std, h.reason, h.next, [h.owner], [h.deadline], [h.ctx], nowIso | 登錄(或更新)一筆待判:同鍵(物件:id:標準)未結案 → tries＋1、更新原因與下一步;無此登錄或已結案者 → 新登(重開),前一段之處置存入 history |
+| resolveHold | store, id, [o], [o.how], [o.at] | 結案(條件成立後已處置) |
+| waiveHold | store, id, o, o.by, o.ruling, [o.at] | 豁免(使用者裁示):須記裁示者與裁示內容 |
+| requestRetry | store, id, [o], [o.at] | 記「使用者要求重試」(實際重試由負責之段於下輪執行) |
+| listHolds | store, [f], [f.status], [f.object], [f.std], [f.owner] | 列出登錄(依 since 升冪、id) |
+| overdueHolds | holds, nowIso | 逾期之未結案登錄(巡檢必看) |
+| retryRequestedOf | h | 使用者是否要求了重試:requestRetry 之時刻晚於登錄之最後更新時刻(at)。兩者皆帶時差者以時刻比較(時區表示可不同),任一不是則依字面比較 |
+| pipelineDueOf | h | 管線本輪應處理之待判:負責者為管線,或使用者要求了重試(retryRequestedOf);未結與否由呼叫端篩 |
+| holdDeadlineOf | nowIso, days | 待判之期限:登錄時刻起若干天(機制一份;天數屬各工作之政策常數) |
+| holdStockUnfixable | store, h, h.object, h.oid, h.std, [h.reason], [h.detail], h.next, [h.owner], [h.deadline], [h.ctx], [o], [o.at], [o.log] | 存量處置:修不了者登錄使用者待判——已有未結或已豁免者不重登(使用者之裁示不被改寫);登錄前先以 o.log 記帳列(先記後寫) |
+| closeStockHold | store, key, std, [o], [o.at], [o.log] | 存量處置:已不再違反之未結登錄結案(重掃已無此違反;非未結者不動)——結案即以 o.log 記結案列 |
+| rollbackStockHold | store, r, r.at, r.id, [r.hold], [r.before], at | 存量處置之回退(登錄列;回退＝撤銷該次登錄):只動同一登錄——未結且登錄時刻(since)＝帳列之時刻;有登錄前之記錄(帳列 before.hold; |
+| reopenStockHold | store, r, r.at, r.id, [r.hold], r.before | 存量處置之回退(結案列):登錄仍為該次所結者(已結案且結案時刻＝帳列之 at)復原為結案前之登錄;其後已被重開或豁免者不動 |
+| stockHoldProblems | store, r | 存量處置之連鎖斷言:登錄列(object 'hold')已登錄;結案列(object 'hold-resolved')之登錄在且已結案 |
+| stockLedgerFileOf | deps, opt, where | 處置帳之路徑:opt.ledgerFile 優先,其次 deps.dirs.state 下之 STOCK_LEDGER_FILE |
+| stockAtOf | deps, opt | 處置之時刻:opt.at 優先,其次 deps.clock.iso8(),再無則現在 |
+| parseStockLedger | file, [opt], [opt.keep], [opt.since], [opt.at] | 解析處置帳:未回退之處置列(回退列與已被回退者不列;keep 判定本工作之列;since／at 之篩選)與無法解析之列 |
+| stockLedgerRowsOf | file, [opt], [opt.keep], [opt.since], [opt.at], [opt.allowBad] | 讀處置帳之列(parseStockLedger 之列);有無法解析之列即拋(fail-closed),opt.allowBad 為 true 才略過 |
+| stockLedgerWriter | file, at, [opt], [opt.onRow], [opt.seq] | 寫列器:每列 { at, ...列 } 立即附寫(首次寫入時建目錄);未給帳檔者只收於記憶體;opt.seq 開啟時每列另帶 seq(本次之序號,0 起——先記後寫之作廢列據以精確對應) |
+| appendRollbackRow | file, r, at, [extra] | 附寫回退列 { at, rollbackOf:被回退列之 at, rollbackOfSeq?(被回退列帶 seq 時), object, id, ...extra }(未給帳檔者不寫);extra 如接受現值之取代列 |
+| rollbackPlanOf | cur, row | 回退防護之逐單位計畫(檔頭【回退＝撤銷該次處置之效果】):帳列之 before／after 之聯集為該次處置所動之單位,逐單位比現值—— |
+| rollbackWriteOf | row, units | 回退之寫回(扁平記錄):給定之單位寫回 before;處置前不存在者列 unset(刪除——而非寫 null) |
+| stockErrorOf | id, object, e, [prefix] | 存量處置之逐件錯誤列(預演、套用、回退之 errors 同形;見檔頭【逐件錯誤列】) |
+| writeRollback | store, cur, w, w.patch, w.unset | 回退之寫入(扁平記錄;集合之 patch／replace):無須刪鍵者 patch(單次原子寫入);須刪鍵者以 replace 寫整筆(集合之 patch 為深合併、刪不了鍵; |
+| readJsonlRows | file, [opt] | 讀 append-only JSONL 帳:缺檔 []、壞行略過並回報、讀取失敗拋 |
+| appendJsonlRows | file, rows | 附寫多列(建目錄;檔尾非換行先補一個換行——見檔頭【append 先補尾換行】);空陣列不寫、不建目錄 |
+| appendJsonlRow | file, row | 附寫一列(appendJsonlRows 之單列形) |
+| readJson | file, [fallback] | 讀 JSON 檔;讀不到或非法 JSON 回 fallback |
+| writeFileAtomic | file, text, [opt], [opt.retries], [opt.fallbackOverwrite] | 原子寫檔:先寫同目錄暫存檔再 rename(寫到一半中止不會留下半份檔案);rename 被暫時占用(EPERM／EBUSY／EACCES)時短重試, |
+| queueAge | rows, [field], [now] | 佇列積壓摘要:筆數與最舊者天數 |
+| probeFailText | r | 探測失敗之說明(一行):有 HTTP 碼寫碼,否則寫 reason——fetchWebByCurl 以靜默 curl 執行,連線失敗時 message 只是整串指令 |
+| createNetGuard | [opt], [opt.urls], [opt.timeoutMs], [opt.ttlMs], [opt.confirmMinMs], [opt.probe], [opt.now] | 建立本機網路判斷器 |
+| netProbeUrlsOf | [cap] | 預設探測端點:抓取器本就使用之端點基底(搜尋、學術 API 兩家)之原點——不另引第三方。capture.network.probeUrls 給了即用之 |
+| netDownAtStart | ctx, label | 子階段開工前之判斷(共用):不通 → WARN「本機網路不通」並回 true,呼叫端略過本段之網路工作 |
+| netDownNow | ctx | 落帳計次前之確認(共用):不通 → 回 true(呼叫端不計該對象之失敗,並停本段) |
+| stageReserveFnOf | opt, stageName | 子階段之保留時間取值器:opt.reserveMs 明給者優先(含 0;建構即檢核,不合法拋出)、未給(undefined／null)則每輪取 ctx.deps.reserveMs |
+| stageReserveGateOf | ctx, keepMs | 本段本輪之守門閘:扣掉保留(keepMs)後之剩餘為本段可用;保留 > 0 時須「可用 ≥ 一次作業之估計」才開工,保留為 0 時只看整輪是否逾期 |
+| stageStepMsOf | candidates | 一次作業之估計(開工門檻):各候選之最大正有限數;皆無(0、負、非數)則為下限 STAGE_STEP_FLOOR_MS(不為 0——見檔頭) |
+| fetchStepMsOf | fetcher, [fallbackTimeoutMs] | 一次抓取之最壞耗時(開工門檻之估計):抓取器之單次逾時(自宣告者優先,否則取 fallbackTimeoutMs;皆無即 0＝無逾時、無從估計)× 嘗試次數(retries＋1) |
+| captureCallMsOf | settings, [seatOrSeats] | 一次 AI 呼叫之時間估計(開工門檻):該席位鏈首家之單次逾時——席位 timeoutMs → ai.providerTimeouts[席位 use] → ai.extraProviders 中該條目自帶之 |
+| reserveNoteOf | gate, stepMs | 因保留而延後之日誌字樣(各段共用):保留、扣保留後之剩餘與一次作業之估計 |
+| sha1 | s | SHA-1 十六進位（空輸入回 ''，fail-safe：合法雜湊會讓無鍵項目共用同一 key） |
+| contentSha1 | s | 內容雜湊:SHA-1 十六進位(node crypto,UTF-8);任何輸入皆雜湊,含空字串(檔頭【內容雜湊另一函數】) |
+| checkNameMap | map, name | 檢查別名對照物件:須為 { 原寫法: 新寫法 } 且兩端皆為非空字串 |
+| setConceptFold | fn, [opt], [opt.clueFold], [opt.renames], [opt.aliases] | 注入字形折疊函數與別名（如 opencc-js 之 Converter({from:'tw',to:'cn'})）；傳非函數即清除折疊(還原為不折疊) |
+| normalizeConcept | s | 正規化概念標籤作為分群鍵。 |
+| normalizeClue | s | 正規化待探索線索值作為去重鍵(持久化鍵;見檔頭【線索鍵與分群脫鉤】):NFKC、去空白與括號、英文小寫，再套用線索折疊，不套改名與別名 |
+| slugSuffixOf | slug | slug 之雜湊尾碼(格式之單一解析:「-」＋8 碼小寫十六進位結尾;下游之 slug 抄寫容錯以之比對) |
+| slugify | title, [seed], [opt], [opt.chars] | 由標題產生檔名 slug：保留中英數，其餘轉連字號，尾綴 8 碼雜湊確保唯一。 |
+| cutAtBoundary | text, max, [opt] | 文字之長度處置(不靜默截斷之單一實作):去多餘空白;逾上限者截至上限內最後一個界(boundaryRe); |
+| msOfTimeTZ | v | 帶時差之時刻字串 → 毫秒:只收原始字串之秒或毫秒時刻加 Z 或 ±hh:mm(wsemi istimeTZ／istimemsTZ),其餘回 NaN |
+| msOfTimeTZParam | v, name, [opt], [opt.required], [opt.E] | 時刻參數 → 毫秒:給了(非 undefined／null／空字串)而非帶時差之時刻字串即拋 `invalid <名稱>: must be …`(不回顯輸入值); |
+| given | v | 是否給了值(undefined／null 視為未給;0、false、空字串皆為給了) |
+| strOf | v | 任意值之字串(null／undefined 為空字串;其餘以 String 轉) |
+| textValueOf | v | 文字值(字串去頭尾空白、數字轉字串,其餘——含 null、物件、陣列——為空字串):AI 回覆與資料欄位之「取其文字」(物件不得被轉成「[object Object]」) |
+| strictTextOf | v | 只收字串之文字值(字串去頭尾空白;其餘——含數字、null、物件、陣列——為空字串):資料欄位之「取其字串」(數字不視為文字,與 textValueOf 之差) |
+| textListOf | v | 文字值之清單(陣列逐項取 textValueOf、去空;非陣列者取其單值之 textValueOf,空即空陣列):AI 回覆與資料欄位之「取其文字清單」 |
+| uniq | arr | 去重(保留首次出現之序;以 Set 之同值判定) |
+| jsonClone | v | JSON 深複本(JSON.parse(JSON.stringify(v));JSON 可表示之值——狀態、操作、設定之複本;函數與 undefined 之鍵略過、Date 成字串) |
+| cmp | a, b | 碼元序比較(排序用;不用 localeCompare:其結果隨地區與 ICU 版本而異,輸出須在各機器一致) |
+| unknownKeysProblem | obj, keys, [name] | 物件之不認得之鍵之問題(不拋錯之版本;checkKeys 之判準與字樣——「不認得之鍵」之訊息只此一種格式):物件之鍵(含值為 undefined 者)須在可用鍵內 |
+| canonOf | v | 值之正規化字串(物件之鍵排序、陣列保序、值為 undefined 之鍵略過;比對用——JSON.stringify 受鍵序影響,同一內容之兩份記錄可因寫入序不同而字串不同) |
+| sameValue | a, b | 兩值是否相同(正規化比較;canonOf) |
+| isDirectRun | metaUrl | 是否為直接執行(node &lt;該檔> …;被 import 時為 false):比對 process.argv[1] 與呼叫端之模組路徑之實際檔案(解符號連結;Windows 不分大小寫) |
+| csvCell | v | CSV 欄位跳脫(RFC 4180):含逗號、雙引號、換行者以雙引號包起,內含之雙引號加倍 |
+| toCsv | header, rows | 組 CSV 字串(檔頭【CSV】) |
+| mdCell | v | Markdown 表格儲存格跳脫:換行(\r\n、\r、\n)壓成空白(表格列不得斷行);每個「\|」前之反斜線連續段加倍後再加一個反斜線—— |
+| normalizeUrl | url | 正規化 URL 作為去重鍵:去 hash、去常見追蹤參數、去尾斜線(＝w-data-pipeline 同名函數) |
+| unwrapNewsUrl | url | 解開新聞聚合站的點擊轉址連結,取出真實文章網址(＝w-data-pipeline unwrapRedirectUrl 之預設規則表)。 |
+| sourceId | kind, url | 來源去重鍵:依 kind 與正規化後 url 算出 SHA-1(來源清單與轉錄來源之 id 皆由此決定;見檔頭【id 由去重層決定】) |
+| autoSourceOrigin | type, value | 自動擴充所得來源之 origin(寫入之唯一格式;stages/expandStage 由線索探測登錄來源時用之) |
+| sourceOriginOf | src | 來源之來歷(讀 origin 之唯一解讀;自動來源之預設判定 capture.sources.isAutoSource、維運之統計與列示同用): |
+| docRecord | fields, src, [opt], [opt.nowIso], [opt.maxTextChars] | doc 記錄之正準形狀:所有入庫路徑由此出發,再各自覆寫差異欄位(見檔頭【單一組裝點】)。 |
+| externalDocOf | identity, fields, [src], [opt] | 管線外登記之文件記錄(如下游人工／代理匯入之筆記之來源):與管線同一身分、同一記錄形狀(docRecord)——日後抓取到同一網址即判已收。 |
+| textFromLabelOf | textFrom | 文件內文取得方式之顯示名(下游於其產物——如筆記之來源章——標示內文出處時用;textFrom 之值域由本套件之抓取器決定,下游不自解讀) |
+| defaultToRecord | deps | 內建 toRecord 工廠(輪抓與探測入庫共用):契約層項目 → doc;grid 摘要即素材直入 raw(DOI 多付費牆) |
+| defaultToLinkedRecord | deps | 內建轉錄記錄組裝工廠:sourceId 不可沿用母來源,否則真文章下輪又被拆成連結 |
+| gateDetectorProblems | list, [opt], [opt.requireModule] | 偵測器陣列之契約問題(無問題回 []) |
+| gateDetectorSpecsOf | list | 偵測器陣列之跨行程規格(內建者記 id、自訂者記 module／export;順序即陣列順序) |
+| adapterSpecsOf | list | 站台 adapter 之跨行程規格:只取帶 module 者(無 module 者只作用於主行程之 curl 層) |
+| specToUrl | spec | 模組規格 → import 可用之 URL／指定詞:file:／http: 等 URL 原樣;絕對路徑轉 file URL;其餘視為套件指定詞 |
+| importGateDetectors | specs, builtins | 依規格重建偵測器陣列(子行程用):內建者自 builtins 以 id 取,自訂者 import |
+| importAdapters | specs | 依規格載入站台 adapter 陣列(子行程用) |
+| composeNamespaces | name, namespaces | 合成主入口之預設匯出物件(檔頭【規則】) |
+| WKnowledgeCapture |  | 通用知識抓取套件 |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -135,6 +593,45 @@ await test()
 //   { round2: [ '抓取: 來源 1 個、新文件 0、素材 0、轉錄 0、放棄 0｜線索消化 0、新來源 0' ] },
 //   { calls: { rss: 2, article: 2 } }
 // ]
+```
+
+---
+
+## 用法
+
+最小範例:以替身置換內建之 `rss` 與 `article` 抓取器,不連網、不呼叫 AI 即可跑完一輪。實際使用請照第 3 節〈快速開始〉;勿直接改本範例執行——它寫入示範資料,末行會刪除整個 `workDir`。較完整之離線示範見上方 Installation 之 Example。
+
+```js
+import fs from 'fs'
+import WKnowledgeCapture from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'
+
+let workDir = './_demo_knowledge_capture' //知識庫根目錄(唯一必填)
+
+//以替身置換內建抓取器(同 id 置換)
+let text = '黑洞吸積盤中的氣體因摩擦而加熱，並以 X 射線輻射出重力位能。觀測者可由光譜線的輪廓推估盤的內緣位置與黑洞自旋。'.repeat(8)
+let fetchers = [
+    { id: 'rss', kinds: ['rss'], fetch: async () => [{ url: 'https://example.com/post/black-hole', title: '黑洞吸積盤之輻射機制', time: '2026-09-01', summary: '吸積盤之輻射' }] },
+    { id: 'article', role: 'detail', match: () => true, fetch: async (doc) => ({ ok: true, text, title: doc.title, extra: { method: 'stub', adapterId: '', finalUrl: '' } }) },
+]
+
+let flow = WKnowledgeCapture.createKnowledgeCapture({
+    workDir,
+    data: { seedSources: [{ kind: 'rss', tier: 1, name: '範例天文部落格', url: 'https://example.com/feed', lang: 'zh' }] },
+    //不展開網格、不探測線索、不開瀏覽器、不做領域發現(領域發現會呼叫 AI)
+    capture: { areas: { perRun: 0 }, expand: { perRun: 0 }, browser: { perRun: 0, hygiene: false, camofox: { enabled: false } }, discover: { everyHours: 0 } },
+    fetchers,
+    scheduleLimitMin: 60, //排程執行上限(分鐘)
+    netGuard: null, //不探測本機網路
+})
+
+let report = await flow.run() //抓取一輪
+let stores = flow.openStores()
+let docs = await stores.docs.select()
+await flow.closeStores(stores)
+console.log(report.ok, docs.map((d) => `${d.title}｜${d.status}`))
+
+fs.rmSync(workDir, { recursive: true, force: true }) //清掉示範用之目錄
+// => (日誌行之後) true [ '黑洞吸積盤之輻射機制｜raw' ]
 ```
 
 ---
@@ -694,3 +1191,8 @@ const newIds = report.stages[0].result.detail.listFetch.detail.newIds   //本輪
 - CLI 型模型會讀入工作目錄上層與家目錄之指示檔(由 CLI 決定,§8);評分結果因而與執行之目錄有關。
 - **內建提示詞、日誌、錯誤訊息與文件為繁體中文**;`lang` 只換輸出語言句、字形政策、折疊與 slug 政策,不翻譯提示詞本體(整份提示詞可經 `cfg.prompts` 覆寫)。字形標準只有臺灣正體一種(`zh-TW`／`zh-Hant`／`zh-Hant-TW`);其他語言之正體標準列不適用,無對應之字形檢查。
 - CS2(錯頁)只以拉丁詞與漢字二字組比對:其他文字系統之標題列不適用(非 0、非合格)。
+
+---
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-knowledge-capture/global.html).
