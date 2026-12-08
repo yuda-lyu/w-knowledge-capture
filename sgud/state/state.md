@@ -1,4 +1,4 @@
-# 現況（w-knowledge-capture）— 2026-12-05
+# 現況（w-knowledge-capture）— 2026-12-08
 
 > 只記現況，不寫過程（過程在 `../exp/`）。接續工作先讀本檔；完成一項功能或結束一輪工作即更新。規則見 `../rule/rulebook.md`，兩者比對即知尚未做到者。
 > 路徑一律為 repo 相對路徑：原始碼 `src/`、測試 `test/`、工具 `toolg/`、範例 `g.mjs`。
@@ -10,6 +10,7 @@
 - 打包清單（2026-11-02 `npm pack --dry-run`）279 檔：`src/` 81、`test/` 53（含 `test/tools/` 10、測試檔 42、`fixtures/` 1）、`docs/` 110、`sgud/` 16、`toolg/` 5、`dist/` 2、套件根 12；`CLAUDE*.md` 0。`docs/` 約 8.3MB、`test/` 約 1.7MB，皆低於 10MB 門檻（守門 `unit-package` ⑤ 以實際打包清單斷言）。
 - 依賴：`dependencies` 為 opencc-js ^1.4.2、w-data-pipeline ^1.0.73、w-dispatch-ai ^1.0.140、w-dwdata-hub ^1.0.76、w-fetch-web ^1.0.83、w-orm-lmdb ^1.0.103、w-playwright ^1.0.9、wsemi ^1.9.103（AI 調度層之條目驗證函數取 wsemi `buildOutputValidator`，需 ≥ 1.9.101，AI-10；`produced.at` 判定與本地「現在」取 wsemi `istimeTZ`／`now2str`，CAPX-14；`dayjs` 由 wsemi 提供、不宣告、`src/` 不直接 import）（AI 調度層之冷卻／連敗／預算對接〔AI-03～05、12～14〕需 w-dispatch-ai 含 `castBudgetMs`、`cooling.mjs`〔`coolEntry`／`coolingOf`／`streakOf`〕之版本——2026-11-13 核對安裝版 1.0.91 實含兩者；**`w-playwright` 不被 `src/` 直接 import**，屬 dist 於執行期 require 之外部件〔w-fetch-web 原始碼打包進 dist〕，`unit-package` ⑤ 以 `DIST_EXTERNAL_ONLY` 明列為對帳例外，CAPX-13）；其餘皆與 `src/` 之實際 import 對帳，守門 `test/unit-package.test.mjs` ⑤；`devDependencies` 為 w-package-tools ^1.1.34（mocha 隨之安裝）。**不直接依賴 `playwright`／`playwright-core`**（Chromium 系啟動一律經 w-playwright；頂層 `playwright-core@1.65.0` 為 Camofox 之依賴，Firefox 系，w-playwright 自帶精確 1.64.1 於其巢狀 `node_modules`）。執行秩序件取自 w-data-pipeline、w-dispatch-ai、wsemi，由 `src/core/runnerPackage.mjs` 以深層路徑取用（名稱 createClock→`genClockTZ`、runJsonCli→`execCliJsonFile`、cliFailDetail→`execCliFailDetail`，其餘同名）；`queueAge` 與 `readJson`／`writeFileAtomic` 在本套件 `src/core/util/{queueAge,fileIo}.mjs`。
 - 被誰用：下游套件（摘要、關聯、提煉）各經其埠檔以深層路徑取本套件之 `src/…` 與 `test/tools/…`；使用端（宿主專案）以套件取用，抓取即本套件之實作。
+- 建置入口（2026-12-08，未發布；鐵則 11）：主入口只有具名匯出，已無 `export default`（對應 w-package-tools R29）；`composeNamespaces` 於載入時作重名檢查（守門 `unit-entry`）；以原始碼路徑取整組者改 `import * as`，以套件名取用不變；`dist/` 由發布流程重建。本次 `npm test` 1451 passing、6 pending、0 failing。
 - 發布與版號由使用者處理，不列為待辦。
 
 ## 結構

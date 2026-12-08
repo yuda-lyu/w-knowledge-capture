@@ -33,6 +33,7 @@
 8. **先記後寫、回退＝撤銷**（STD-22／25／26）：CS10／CS12 之存量處置先記帳列再寫；回退只還原該次處置改過之單位，現值已非該次結果者報衝突；JSON 帳逐帳驗結構、隔離失敗不假稱成功、預演純讀。
 9. **發布面與結構**（依自有套件範本 w-knowledge-extract）：原始碼全在 `src/`（主入口 `src/WKnowledgeCapture.mjs`）；`package.json` 之 `main` 指 `dist/w-knowledge-capture.umd.js`（Node 專用 UMD，發布流程產製），**不設 `exports` 與 `files`**——下游以「套件名/src/…」與「套件名/test/tools/…」深層路徑取用，設了即擋掉；發布範圍依 `.gitignore`（**不提供 `.npmignore`**：npm 包＝git 版控之內容；`sgud/`、`test/`〔含下游取用之 `test/tools`〕、`docs/` 皆隨包，`CLAUDE*.md` 與暫存由 `.gitignore` 排除；只有外部執行檔與單一資料夾 ≥10MB 之非程式碼資料才需 `.npmignore`，本套件兩者皆無），`CLAUDE*.md` 不入 git；scripts 為 `test` 與 `deploy`；`devDependencies` 為 `w-package-tools`（mocha 隨之安裝）；套件根有 `.editorconfig`／`.eslintignore`／`.eslintrc.js`／`.jsdoc`／`babel.config.js`／`SECURITY.md`／`g.mjs`／`toolg/`。守門：`unit-package` ⑤（無 `.npmignore`；`.gitignore` 須列 `CLAUDE*.md` 與暫存、不得排除 `sgud`／`test/tools`；`npm pack --dry-run` 清單含 `sgud/` 與 `test/tools/` 全部檔、不含 `CLAUDE*.md`／`AGENTS*.md`／暫存）。`sgud/` 隨包公開，須維持無金鑰、無內網位址、無宿主專名。
 10. **編譯清單與 JSDoc**：`toolg/gDistRollup.mjs` 之 `external`／`globals` 自 `src/WKnowledgeCapture.mjs` 靜態追蹤 import 圖（含自有套件 `src` 深層引用）盤點，原則見其檔頭（新增依賴或新引用自有套件之其他深層路徑後須重盤）；`opencc-js/dict/*` 打包不剔除；w-fetch-web 原始碼之 Chromium 啟動外部件為 `w-playwright`（不得留 `playwright`，CAPX-13）。`src/` 每個匯出之函數須有 JSDoc（說明、`@param`、`@returns`、`@example`），匯出之常數須有說明。
+11. **建置入口只用具名匯出**（對應 w-package-tools R29：`umd`／`iife`／`cjs`／`amd` 之入口同時有 default 與具名匯出即建置失敗）：主入口 `src/WKnowledgeCapture.mjs` 不得有 `export default`（整組以 `import * as` 取用，以套件名經 UMD 者取得同一組）；`composeNamespaces('WKnowledgeCapture', NAMESPACES)` 仍須於模組頂層呼叫作載入期重名檢查（回傳值不用；`export *` 遇同名而不同實體只會靜默剔除），`NAMESPACES` 與 `export *` 為同一組模組。守門：`unit-entry`（無 default；涵蓋逐一相同且於頂層呼叫）。
 
 ## 盤點指令與判準
 
@@ -42,6 +43,7 @@
 | 結構與守門 | `unit-package`（邊界①、中立②、package.json 與發布面⑤、舊名與沿革⑥、資料契約⑦）、`unit-core-layers`（core 分層）、`unit-entry`（入口名單）、`unit-domain-terms`（詞表自檢）、`unit-log-contract` | 皆綠 |
 | 下游回歸 | 下游套件（摘要、關聯、提煉）之全套 | 皆 0 失敗 |
 | 免費 AI 能力評分 | `node src/bench/cli.mjs --help`；長跑見 `../proc/process.md` | 用法印出 exit 0 |
+| 入口匯出形式（鐵則 11） | `git grep -n "export default" -- src/WKnowledgeCapture.mjs` | 0 筆 |
 | 編譯 | `node toolg/gDistRollup.mjs`，再 `require('./dist/w-knowledge-capture.umd.js')` | 編譯 exit 0；載入不拋、匯出鍵含 `createKnowledgeCapture` 等（與主入口具名匯出同組） |
 | 文件 | `node node_modules/jsdoc/jsdoc.js -c .jsdoc`、`node toolg/gDocsExams.mjs` | exit 0、無警告 |
 | Chromium 系只經 w-playwright（CAPX-13） | `git grep -nE "(from\s+|import\(\s*|require\(\s*)['\"\`]playwright(-core)?['\"\`/]" -- src test toolg g.mjs`、`git grep -nE "\"playwright(-core)?\"\s*:" -- package.json`；測試 `unit-capture-launch-wiring`、`unit-package` ⑤ | 兩條 grep 皆 0 命中；接線測試與 ⑤ 綠；預設測試之安裝版瀏覽器啟動 0 次（CAPX-15） |

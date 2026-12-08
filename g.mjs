@@ -1,5 +1,5 @@
 import fs from 'fs'
-import WKnowledgeCapture from './src/WKnowledgeCapture.mjs'
+import * as WKnowledgeCapture from './src/WKnowledgeCapture.mjs'
 
 
 let { createKnowledgeCapture } = WKnowledgeCapture

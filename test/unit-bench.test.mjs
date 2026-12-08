@@ -14,7 +14,7 @@ import {
     mergeAreaBenchBoard, AREA_BENCH_ROLE, AREA_BENCH_BOARD_HEADER, areaBenchRole,
 } from '../src/bench/areaBench.mjs'
 import * as cliNs from '../src/bench/cli.mjs'
-import WKnowledgeCapture from '../src/WKnowledgeCapture.mjs'
+import * as WKnowledgeCapture from '../src/WKnowledgeCapture.mjs'
 import { createAreaDomain, AREA_CONTRACT } from '../src/domain/areaDomain.mjs'
 import { createAiAdapter } from '../src/core/ai/adapter.mjs'
 import { pickJsonReply } from '../src/core/ai/jsonReply.mjs'

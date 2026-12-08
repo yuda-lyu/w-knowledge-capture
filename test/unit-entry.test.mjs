@@ -1,6 +1,6 @@
-// unit-entry.test.mjs — 入口契約:具名匯出與預設匯出為同一組成員、全部公開模組之匯出皆掛入入口(同名即同一實作)、無名稱衝突、關鍵積木存在
+// unit-entry.test.mjs — 入口契約:只有具名匯出(無 default)、全部公開模組之匯出皆掛入入口(同名即同一實作)、無名稱衝突、關鍵積木存在
 // 規則(出自 WKnowledgeCapture 檔頭):
-//   ①公開模組各列一次,具名匯出與預設物件由同一組命名空間合成,必然同一組名稱
+//   ①公開模組各列一次,export * 與載入期重名檢查(NAMESPACES)取同一組模組;入口只有具名匯出
 //   ②兩個公開模組匯出同名而不同實體時載入即拋(export * 會靜默剔除該名,以具名匯入取用時才爆)
 //   ③不列入者只有 fetchers/fetch_web_cli.mjs(瀏覽器階梯之子行程執行檔,載入即執行,不是函式庫模組)
 // 執行:自套件根 npx mocha test/unit-entry.test.mjs
@@ -10,7 +10,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import WKnowledgeCapture, * as NS from '../src/WKnowledgeCapture.mjs'
+import * as WKnowledgeCapture from '../src/WKnowledgeCapture.mjs'
+import { lexSource } from './tools/sourceScan.mjs'
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'src')
 
@@ -36,13 +37,20 @@ describe('unit-entry', function() {
 
     this.timeout(60_000)
 
-    it('具名匯出與預設匯出為同一組名稱、同一實體;預設物件不含 default 鍵', () => {
-        const named = Object.keys(NS).filter((k) => k !== 'default').sort()
-        const dflt = Object.keys(WKnowledgeCapture).sort()
-        assert.deepEqual(named, dflt, '兩種取用方式之成員須完全相同')
-        for (const k of named) assert.equal(NS[k], WKnowledgeCapture[k], `${k}:具名與預設須為同一實體`)
+    it('入口只有具名匯出(無 default;建置入口 default 與具名混用即建置失敗)', () => {
         assert.equal('default' in WKnowledgeCapture, false)
-        assert.ok(named.length > 0)
+        assert.ok(Object.keys(WKnowledgeCapture).length > 0)
+    })
+
+    it('載入期重名檢查之涵蓋:入口於頂層呼叫 composeNamespaces,所收命名空間之模組與 export * 之模組逐一相同', () => {
+        // 規則①②:漏列於 NAMESPACES 之模組,其同名衝突於載入時不會被抓到(export * 只會靜默剔除該名)
+        const { skeleton, strings } = lexSource(fs.readFileSync(path.join(PKG, 'WKnowledgeCapture.mjs'), 'utf8'))
+        const stars = [...skeleton.matchAll(/^export\s*\*\s*from\s*"#(\d+)#"/gm)].map((m) => strings[Number(m[1])])
+        const nsImports = new Map([...skeleton.matchAll(/^import\s*\*\s*as\s+(\w+)\s+from\s*"#(\d+)#"/gm)].map((m) => [m[1], strings[Number(m[2])]]))
+        const listed = (skeleton.match(/^const NAMESPACES\s*=\s*\[([^\]]*)\]/m)?.[1] || '').split(',').map((s) => s.trim()).filter(Boolean)
+        assert.ok(stars.length >= 40, `export * 過少(掃描失效):${stars.length}`)
+        assert.deepEqual(listed.map((id) => nsImports.get(id)).sort(), [...stars].sort())
+        assert.match(skeleton, /^composeNamespaces\("#\d+#",\s*NAMESPACES\)/m, '須於模組頂層呼叫(載入時執行)')
     })
 
     it('入口成員皆有定義(無 undefined 成員)', () => {

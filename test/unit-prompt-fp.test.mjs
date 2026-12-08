@@ -211,6 +211,5 @@ describe('unit-prompt-fp', function() {
 
     it('入口匯出:createPromptFpCache 自主入口取得(規格 §5.6)', () => {
         assert.equal(typeof Entry.createPromptFpCache, 'function')
-        assert.equal(typeof Entry.default.createPromptFpCache, 'function')
     })
 })

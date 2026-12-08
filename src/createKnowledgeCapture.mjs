@@ -2,7 +2,7 @@
 //
 // ════════════════ 套件用法 ════════════════
 //
-//   import W from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'
+//   import * as W from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'
 //   const flow = W.createKnowledgeCapture({ workDir: 'c:/my-kb', data: { seedSources: [ … ] } })
 //   await flow.run()
 //

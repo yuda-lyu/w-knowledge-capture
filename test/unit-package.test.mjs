@@ -1188,17 +1188,15 @@ describe('unit-package', function() {
             assert.ok(w && cmp(w.slice(1), [1, 9, 101]) >= 0, `wsemi 所列最低版須 ≥ 1.9.101：${pkg.dependencies.wsemi}`)
         })
 
-        it('入口可載入:main 指向 dist 之 UMD(dist 由發布流程產製,不要求存在),ESM 入口 src/WKnowledgeCapture.mjs 存在;預設匯出物件與具名匯出為同一組(含 createKnowledgeCapture)', async () => {
+        it('入口可載入:main 指向 dist 之 UMD(dist 由發布流程產製,不要求存在),ESM 入口 src/WKnowledgeCapture.mjs 存在;只有具名匯出(無 default,含 createKnowledgeCapture)', async () => {
             // 規則(移植指定詞):自有套件發布後 main 指 UMD、原始碼在 src/,下游一律以「套件名/src/入口檔」取 ESM 入口——
             //   套件不設 exports(設了即擋掉該子路徑與 test/tools 之深層路徑),入口檔須實際存在於 src/
             assert.equal(pkg.main, `dist/${pkg.name}.umd.js`)
             assert.ok(fs.existsSync(`${ROOT}/src/WKnowledgeCapture.mjs`), 'ESM 入口 src/WKnowledgeCapture.mjs 須存在')
             const mod = await import('../src/WKnowledgeCapture.mjs')
-            // 規則:WKnowledgeCapture 之預設匯出由同一組命名空間合成,具名匯出與預設物件必然同一組名稱
+            // 規則:建置入口只用具名匯出(default 與具名混用即建置失敗);整組以 import * as 取用
             assert.equal(typeof mod.createKnowledgeCapture, 'function')
-            assert.equal(mod.default.createKnowledgeCapture, mod.createKnowledgeCapture)
-            const named = Object.keys(mod).filter((k) => k !== 'default').sort()
-            assert.deepEqual(Object.keys(mod.default).sort(), named)
+            assert.equal('default' in mod, false)
         })
 
         it('發布面:不設 exports 與 files(下游以深層路徑取用 src/ 與 test/tools/);無 .npmignore,發布範圍依 .gitignore(CLAUDE*.md 與暫存不入包);npm pack --dry-run 之清單含 sgud/、test/tools/、src/ 而不含 CLAUDE*.md 與暫存;套件根範本檔齊備;LICENSE 為 MIT 且署名同作者', () => {

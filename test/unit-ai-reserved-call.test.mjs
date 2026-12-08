@@ -38,7 +38,6 @@ describe('unit-ai-reserved-call', function() {
 
     it('主入口轉出 reservedAiCallOf、aiChainStepMsOf、AI_CHAIN_STEP_MS、captureCallMsOf(下游套件經主入口取用;與模組為同一實體)', () => {
         assert.deepEqual([entry.reservedAiCallOf, entry.aiChainStepMsOf, entry.AI_CHAIN_STEP_MS, entry.captureCallMsOf], [reservedAiCallOf, aiChainStepMsOf, AI_CHAIN_STEP_MS, captureCallMsOf])
-        assert.equal(entry.default.reservedAiCallOf, reservedAiCallOf, '預設匯出物件亦含之')
     })
 
     describe('aiChainStepMsOf(續派門檻)', function() {

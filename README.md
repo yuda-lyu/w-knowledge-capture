@@ -464,8 +464,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | specToUrl | spec | 模組規格 → import 可用之 URL／指定詞:file:／http: 等 URL 原樣;絕對路徑轉 file URL;其餘視為套件指定詞 |
 | importGateDetectors | specs, builtins | 依規格重建偵測器陣列(子行程用):內建者自 builtins 以 id 取,自訂者 import |
 | importAdapters | specs | 依規格載入站台 adapter 陣列(子行程用) |
-| composeNamespaces | name, namespaces | 合成主入口之預設匯出物件(檔頭【規則】) |
-| WKnowledgeCapture |  | 通用知識抓取套件 |
+| composeNamespaces | name, namespaces | 合成各公開模組之命名空間為一物件,同名而不同實體即拋(檔頭【規則】;主入口之載入期重名檢查) |
 
 <!-- wpt:api:end -->
 
@@ -480,7 +479,7 @@ npm i w-knowledge-capture
 > **Link:** [[dev source code](https://github.com/yuda-lyu/w-knowledge-capture/blob/master/g.mjs)]
 ```alias
 import fs from 'fs'
-import WKnowledgeCapture from './src/WKnowledgeCapture.mjs'
+import * as WKnowledgeCapture from './src/WKnowledgeCapture.mjs'
 
 
 let { createKnowledgeCapture } = WKnowledgeCapture
@@ -603,7 +602,7 @@ await test()
 
 ```js
 import fs from 'fs'
-import WKnowledgeCapture from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'
+import * as WKnowledgeCapture from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'
 
 let workDir = './_demo_knowledge_capture' //知識庫根目錄(唯一必填)
 
@@ -767,7 +766,7 @@ OpenAlex 自 2026 年起,**不帶金鑰之請求共用同一網路 IP 每日 US$
 ## 3. 快速開始
 
 ```js
-import W from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'
+import * as W from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'
 
 const flow = W.createKnowledgeCapture({
     workDir: 'd:/my-kb', //唯一必填
@@ -976,7 +975,7 @@ createKnowledgeCapture({
 | 收尾通知／巡檢 | `cfg.afterRun({ report, summaryFile, log, deps, stamp })`(管線之外、摘要之後;失敗只記 WARN;`stamp` 為本輪 stamp,與 `run.json` 之 `stamp` 同值) |
 
 **下游套件共用之件**(與抓取內容無關之機制與多工作同讀之規則;下游知識處理套件經主入口取用,不另寫一份——同名即同義):
-- 總組裝共用件 `core/assemblyKit.mjs`:鍵檢核、目錄(`resolveDirsCfg` 之 extra 供下游目錄)、時鐘、提示詞鍵、子階段設定、選開集合、lmdb、管線名(`pipelineNameOf`:`cfg.name` 取代內建名)、日誌、調度層與其事件日誌(所需之函數以 `need` 宣告)、啟動期警告、集合開關、每輪 run、info 共同欄、功能表之必填檢核(`featuresOnOf`／`featureProblemsOf`:同一判定小組之功能共用一句、一次列全)、domain 之注入與合併(`mergeDomains`,只收 opt.domains)、`cfg.data` 之鍵集與解析(`checkDataKeys`／`resolveDataCfg`)、提示詞覆寫與注入 domain 之衝突(`promptDomainConflicts`)——下游以參數帶入自己之鍵集與回呼,本套件之總組裝即以之組成。提示詞覆寫之驗證與套用在 `core/prompts.mjs`(`promptSigText`／`promptSigsProblem`／`promptOverridesOf`／`promptTextOf`;覆寫之末參數 `promptCtxOf(vocab, kbLabel, defaultPrompt)`、可覆寫之 domain 成員 `overridablePrompt(custom, key, builtin, { check, norm, ctxOf })`〔未覆寫即內建本身;覆寫者收正規化之原參數＋ctx,回傳經 check〕、提示詞之鍵 → domain `promptDomainOf({ domain: SIGS })`、某 domain 之覆寫子集 `promptsForDomain`;cfg 層、執行期件、domain 工廠同一份);交執行期生效值之鍵 `RUNTIME_CFG_KEYS`／`runtimeCfgOf`(`core/runtime.mjs`);主入口之合成 `composeNamespaces(name, namespaces)`(`core/util/entry.mjs`:各公開模組之命名空間併為預設匯出物件,同名不同實體即拋——四套件之主入口同一件)。
+- 總組裝共用件 `core/assemblyKit.mjs`:鍵檢核、目錄(`resolveDirsCfg` 之 extra 供下游目錄)、時鐘、提示詞鍵、子階段設定、選開集合、lmdb、管線名(`pipelineNameOf`:`cfg.name` 取代內建名)、日誌、調度層與其事件日誌(所需之函數以 `need` 宣告)、啟動期警告、集合開關、每輪 run、info 共同欄、功能表之必填檢核(`featuresOnOf`／`featureProblemsOf`:同一判定小組之功能共用一句、一次列全)、domain 之注入與合併(`mergeDomains`,只收 opt.domains)、`cfg.data` 之鍵集與解析(`checkDataKeys`／`resolveDataCfg`)、提示詞覆寫與注入 domain 之衝突(`promptDomainConflicts`)——下游以參數帶入自己之鍵集與回呼,本套件之總組裝即以之組成。提示詞覆寫之驗證與套用在 `core/prompts.mjs`(`promptSigText`／`promptSigsProblem`／`promptOverridesOf`／`promptTextOf`;覆寫之末參數 `promptCtxOf(vocab, kbLabel, defaultPrompt)`、可覆寫之 domain 成員 `overridablePrompt(custom, key, builtin, { check, norm, ctxOf })`〔未覆寫即內建本身;覆寫者收正規化之原參數＋ctx,回傳經 check〕、提示詞之鍵 → domain `promptDomainOf({ domain: SIGS })`、某 domain 之覆寫子集 `promptsForDomain`;cfg 層、執行期件、domain 工廠同一份);交執行期生效值之鍵 `RUNTIME_CFG_KEYS`／`runtimeCfgOf`(`core/runtime.mjs`);主入口之載入期重名檢查 `composeNamespaces(name, namespaces)`(`core/util/entry.mjs`:各公開模組之命名空間併為一物件,同名不同實體即拋;主入口只有具名匯出、該物件不匯出——四套件之主入口同一件)。
 - 待判登錄 `core/stores/holds.mjs`(四工作同一機制):`holdKey`、`putHold`、`resolveHold`、`waiveHold`、`listHolds`、`overdueHolds`、`requestRetry`、期限 `holdDeadlineOf(nowIso, days)`、重試判定 `retryRequestedOf`／`pipelineDueOf`(以時刻比較);期限與現在時刻須帶時差(見下),存量之待判件 `holdStockUnfixable`、`closeStockHold`、`rollbackStockHold`、`reopenStockHold`、`stockHoldProblems`。
 - **時刻字串須帶時差**:下列公開參數只收 `YYYY-MM-DDTHH:mm:ss[.sss]` 加 `Z` 或 `±hh:mm` 之字串;給了而不合(省略偏移、只給日期、非字串等)即拋 `invalid <名稱>: must be …`(不回顯輸入值),且先於讀寫——同一輸入之結果與主機時區無關。參數:`rejectListOf` 之 `since`;`parseStockLedger`／`stockLedgerRowsOf`／`readCs10Ledger`／`readCs12Ledger` 之 `since`;`overdueHolds`／`holdDeadlineOf`／`deferClue`／`settleClue`／`reprobeSources` 之現在時刻;`putHold`／`holdStockUnfixable` 之期限;`applyCs12Fix` 之 `opt.at`;自訂 `cfg.clock` 之 `iso8()` 回傳值。
 - 存量處置帳 `core/stores/stockLedger.mjs`(四工作與宿主同一本帳 `STOCK_LEDGER_FILE`):`stockLedgerFileOf`、`stockAtOf`、`parseStockLedger`、`stockLedgerRowsOf`(壞行即拒,`allowBad` 才略過)、`stockLedgerWriter`、`appendRollbackRow`、逐件錯誤列 `stockErrorOf`。
@@ -1161,6 +1160,12 @@ const newIds = report.stages[0].result.detail.listFetch.detail.newIds   //本輪
 ---
 
 ## Breaking changes
+
+### 入口不再有 default 匯出
+
+- `w-knowledge-capture/src/WKnowledgeCapture.mjs` 只有具名匯出。以原始碼路徑取用整組者改 `import * as W from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'`;具名匯入之寫法不變。以套件名 `import W from 'w-knowledge-capture'`(UMD)取得整組之寫法不變,惟該物件不再含 `default` 鍵。
+
+### 其他
 
 - **須搭配 w-dispatch-ai 含冷卻紀錄新格式之版本(1.0.85 之後之發布)同一次升版**(共用同一 `persistStore` 之全部套件亦同):冷卻紀錄由時間戳數字改為 `{ at, n, reason }`、另有持久連敗 `failStreak`;舊版遞補層讀到新格式即當過期刪除,舊版健康層讀到新格式恆判未冷卻而寫回數字——混用即互相覆寫。升版前之數字紀錄讀入視為 n 1(資料遷移)。
 - **健康降序改由遞補層持久計數、本層只觀察**(`ai.healthStreak` → w-dispatch-ai `coolAfterFails`):①連敗跨行程累計(修前以行程為界);②`createProviderHealth` 不再寫 store,`onCool`／`onHealth` 由遞補層之 `cooled`(reason `streak`)驅動(欄位同前:`providerId`、`streak`、`errorType`、`error`〔120 字〕、`keys`〔多金鑰且每把皆試過〕);③`health.snapshot().streak[id].n` 為遞補層之持久連敗(只列本行程觀察過且 > 0 者);④`ai.cooldownMs` 為 0 時不計連敗、無回呼(修前照常計數與回呼);⑤零嘗試之組盡(全部額度略過)不再計為 `exec` 連敗;⑥已在冷卻視窗內之條目再觸發只更新時刻(所有寫者一律如此)。

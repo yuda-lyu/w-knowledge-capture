@@ -21,7 +21,6 @@ import { composeNamespaces } from '../src/core/util/entry.mjs'
 import { VOCAB_DEFAULT, CAPTURE_VOCAB_KEYS, captureVocabDefaultOf, resolveVocab } from '../src/core/vocab/vocabDefault.mjs'
 import { subOpt } from '../src/captureObject.mjs'
 import { expandDirs } from '../src/core/dirs.mjs'
-import WKnowledgeCapture from '../src/WKnowledgeCapture.mjs'
 import * as WNamed from '../src/WKnowledgeCapture.mjs'
 
 const TMP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), `_tmp/core-shared-${process.pid}`).replace(/\\/g, '/')
@@ -249,9 +248,8 @@ describe('unit-core-shared', function() {
             assert.throws(() => composeNamespaces('WX', [{ k: 1 }, { k: 2 }]), (e) => e.message === 'WX 之匯出名衝突：k(兩個公開模組匯出同名而不同實體;export * 會靜默剔除此名)')
             assert.throws(() => composeNamespaces('', []), /需要入口名/)
             assert.throws(() => composeNamespaces('W', null), /需要 W 之命名空間陣列/)
-            // 本套件之主入口即以之合成(具名匯出與預設物件同一組)
-            assert.equal(WKnowledgeCapture.composeNamespaces, composeNamespaces)
-            assert.equal(WKnowledgeCapture.createKnowledgeCapture, WNamed.createKnowledgeCapture)
+            // 本套件之主入口以之作載入期重名檢查(涵蓋之模組見 unit-entry),並具名轉出本函數
+            assert.equal(WNamed.composeNamespaces, composeNamespaces)
         })
     })
 
@@ -314,13 +312,12 @@ describe('unit-core-shared', function() {
 
     describe('主入口轉出(下游套件只經主入口取用)', function() {
 
-        it('上列共用件皆由主入口具名與預設物件轉出,且為同一實體', () => {
+        it('上列共用件皆由主入口具名轉出,且為同一實體', () => {
             const names = ['reserveOf', 'reserveMsOf', 'fromProblems', 'readJson', 'writeFileAtomic', 'queueAge', 'slugify', 'cutAtBoundary', 'mergeTaps', 'subOpt',
                 'mergeSettingsGroup', 'cloneSettingsDefault', 'conceptFoldsOf', 'captureIdentityOf', 'captureNetGuardOf', 'expandDirs', 'textFromLabelOf', 'composeNamespaces', 'captureVocabDefaultOf', 'CAPTURE_VOCAB_KEYS']
             const local = { reserveOf, reserveMsOf, fromProblems, readJson, writeFileAtomic, queueAge, slugify, cutAtBoundary, mergeTaps, subOpt, mergeSettingsGroup, cloneSettingsDefault, conceptFoldsOf, captureIdentityOf, captureNetGuardOf, expandDirs, textFromLabelOf, composeNamespaces, captureVocabDefaultOf, CAPTURE_VOCAB_KEYS }
             for (const n of names) {
                 assert.equal(WNamed[n], local[n], `具名轉出 ${n}`)
-                assert.equal(WKnowledgeCapture[n], local[n], `預設物件 ${n}`)
             }
         })
     })

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import {
     STAGE_STEP_FLOOR_MS, stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchStepMsOf, captureCallMsOf, reserveNoteOf
 } from '../src/core/util/stageReserve.mjs'
-import WKnowledgeCapture from '../src/WKnowledgeCapture.mjs'
+import * as WKnowledgeCapture from '../src/WKnowledgeCapture.mjs'
 
 const MIN = 60_000
 
@@ -153,7 +153,7 @@ describe('unit-capture-reserve-gate', function() {
         })
     })
 
-    it('共用件已掛入套件主入口(具名與預設同一實體)', () => {
+    it('共用件已掛入套件主入口(具名匯出與模組同一實體)', () => {
         for (const [k, v] of Object.entries({ STAGE_STEP_FLOOR_MS, stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchStepMsOf, captureCallMsOf, reserveNoteOf })) {
             assert.equal(WKnowledgeCapture[k], v, k)
         }

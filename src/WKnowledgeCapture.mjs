@@ -1,11 +1,12 @@
 // WKnowledgeCapture.mjs — 主入口:通用知識抓取套件
 //
 // 安裝即用(僅 workDir 必填);設定、資料、提示詞皆有通用預設,安裝方逐鍵覆寫即可收斂到自己的主題。
-// 全部積木具名匯出,並預設匯出同一物件——安裝方依自己的管線自由組裝,不需改套件。
+// 全部積木具名匯出(無 default:建置入口 default 與具名混用即建置失敗)——安裝方依自己的管線自由組裝,不需改套件;
+//   整組以 import * as 取用(以套件名經 dist 之 UMD 取用者得同一組)。
 //
-// 【匯出單一來源:模組清單】各公開模組於下方各列一次「命名空間匯入＋export *」;預設匯出物件由同一組命名空間合成,
-//   具名匯出與預設物件必然同一組名稱(不另手寫名稱清單——三處各寫一份必然漂移)。
-// 【名稱衝突即拋】兩模組匯出同名而不同實體時,export * 會靜默剔除該名(以具名匯入取用時才爆),故載入時即檢查並拋錯(合成之規則一份:
+// 【匯出單一來源:模組清單】各公開模組於下方各列一次「命名空間匯入＋export *」;同一組命名空間列入 NAMESPACES 供載入期重名檢查,
+//   兩者必然同一組模組(不另手寫名稱清單——各寫一份必然漂移)。
+// 【名稱衝突即拋】兩模組匯出同名而不同實體時,export * 會靜默剔除該名(以具名匯入取用時才爆),故載入時即檢查並拋錯(檢查之規則一份:
 //   core/util/entry 之 composeNamespaces;下游套件之主入口經其埠取用同一件)。
 // 【不列入者】fetchers/fetch_web_cli.mjs 為瀏覽器階梯之子行程執行檔(載入即執行),不是函式庫模組。
 
@@ -187,7 +188,7 @@ export * from './core/util/injectables.mjs'
 export * from './core/util/entry.mjs'
 
 /**
- * 公開模組之命名空間(預設匯出物件之來源;與上方 export * 為同一組模組)
+ * 公開模組之命名空間(載入期重名檢查之對象;與上方 export * 為同一組模組)
  *
  * @type {Array}
  */
@@ -215,12 +216,13 @@ const NAMESPACES = [
  * ③ 領域中立:主題範圍、知識庫稱呼、種子、網格主題與網格／線索之領域過濾皆由安裝方決定
  * ④ 檢定標準:各標準之純函數判定、存量掃描與剔除清單,供測試與維運檢查功能是否正常
  *
- * @returns {Object} 回傳套件物件,含 createKnowledgeCapture、createCaptureObject、子階段工廠(stage*)、mw 積木(mw*)、
- *     設定預設(resolveSettings、*_DEFAULT、*_SCHEMA)、AI 調度(createAiAdapter 等)、生命週期政策與閘門、抓取器與端點、
- *     檢定標準、維運件與核心工具等(與具名匯出同一組)
- * @throws {Error} 兩個公開模組匯出同名而不同實體時於載入期拋出
+ * 本入口只有具名匯出(無 default):createKnowledgeCapture、createCaptureObject、子階段工廠(stage*)、mw 積木(mw*)、
+ * 設定預設(resolveSettings、*_DEFAULT、*_SCHEMA)、AI 調度(createAiAdapter 等)、生命週期政策與閘門、抓取器與端點、
+ * 檢定標準、維運件與核心工具等。兩個公開模組匯出同名而不同實體時,本入口於載入期拋出 Error。
+ *
+ * @namespace WKnowledgeCapture
  * @example
- * import WKnowledgeCapture from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'
+ * import * as WKnowledgeCapture from 'w-knowledge-capture/src/WKnowledgeCapture.mjs'
  *
  * //零注入:僅 workDir 必填(金鑰放 workDir/.env;預設 AI 席位為免金鑰之免費模型)
  * let flow = WKnowledgeCapture.createKnowledgeCapture({
@@ -233,7 +235,6 @@ const NAMESPACES = [
  * let report = await flow.run() //抓取一輪, 結束後寫 log/<day>/<stamp>-run.json
  * console.log(report.ok)
  */
-const WKnowledgeCapture = composeNamespaces('WKnowledgeCapture', NAMESPACES)
 
-
-export default WKnowledgeCapture
+//載入期重名檢查(回傳值不用):export * 遇同名而不同實體會靜默剔除該名,由此呼叫於載入時拋錯
+composeNamespaces('WKnowledgeCapture', NAMESPACES)
