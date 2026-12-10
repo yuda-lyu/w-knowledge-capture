@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import isobj from 'wsemi/src/isobj.mjs'
 import {
     defineBenchRole, runBench, planBench, validateBenchCases, loadBenchCases, judgeBenchCase, benchFailOf, BENCH_FAIL_KINDS,
@@ -20,6 +21,9 @@ import { parseCsv } from './tools/testKit.mjs'
 
 // 測試暫存(cwd 相對;帶 pid 使並行互不干擾;測完即刪)
 const TMP = path.resolve(`test/_tmp/unit-bench-kit-${process.pid}`)
+
+/** 真實 AI CLI 之執行檔名(w-dispatch-ai 各 CLI 轉接器之預設 exe;內建調度層依名稱自 PATH 起之) */
+const AI_CLI_NAMES = ['opencode', 'claude', 'codex', 'agy']
 
 /** 固定時鐘(報表檔名與評比時間可斷言) */
 const FIXED = { timeZone: 'Fixed/Test', iso8: () => '2031-03-04T05:06:07+08:00', stamp8: () => '20310304050607', date8: () => '2031-03-04', day8: () => '20310304' }
@@ -403,26 +407,102 @@ describe('unit-bench-kit', function() {
             assert.equal(modelOf(await runBench(topicRole, { models: ['m'], cases: TOPIC, runs: 1, adapterOf: () => ({}), clock: FIXED }), 'm').stopped, '調度層不具 callJson')
         })
 
-        it('runBenchCli:角色給了 call 時,內建調度層另開工作流入口(call 收到之調度層具 getWkf／seatSpec);call 只查看調度層,不呼叫任何 AI', async () => {
-            fs.mkdirSync(TMP, { recursive: true })
-            const casesFile = path.join(TMP, 'wf-cases.json')
-            fs.writeFileSync(casesFile, JSON.stringify({ std: 'TS1', v: 2, cases: [{ id: 'w1', input: { text: '行星大氣光譜' }, expect: { label: 'yes' }, why: '天文' }] }), 'utf8')
-            const got = []
-            const wf = variant({
-                id: 'wf',
-                pageSize: 1,
-                call: async (adapter, prompt, ctx) => {
-                    got.push([typeof adapter.callJson, typeof adapter.getWkf, typeof adapter.seatSpec])
-                    const s = adapter.seatSpec({ use: ctx.spec.use }, prompt.length)
-                    return { ok: true, data: [{ index: 1, label: s?.use === ctx.spec.use ? 'yes' : 'no', reason: '工作流入口可用' }], error: '', providerId: ctx.spec.use, attempts: 1, skipped: false, errors: [] }
-                },
+        describe('內建調度層之案(真實條目 id;PATH 守門)', function() {
+
+            // 守門(自包含,測試規範 §5.2):本案以內建調度層與真實條目 id 組席位,僅靠角色之 call 不呼叫 AI;變異或修前版若繞過 call,
+            //   內建調度層即依名稱自 PATH 起真實 AI CLI。故案前把 PATH 換成「移除真實 AI CLI 所在資料夾、最前置同名記錄用假執行檔」,
+            //   先驗移除後各名稱已找不到(逐資料夾比對檔案,另以 where／command -v 之離開碼),並以一次正向對照證明假執行檔被啟動時記錄得到;
+            //   全域 fetch 換為拒絕並記錄之替身;案內斷言假執行檔零次啟動、fetch 零次呼叫;案後還原
+            const SENT = path.join(TMP, 'ai-cli-sentinel')
+            const BIN = path.join(SENT, 'bin')
+            const LAUNCHED = path.join(SENT, 'launch.log')
+            const win = process.platform === 'win32'
+            const norm = (d) => (win ? path.resolve(d).toLowerCase() : path.resolve(d))
+            const saved = { path: process.env.PATH, fetch: globalThis.fetch }
+            const fetchCalls = []
+
+            /** 以指定 PATH 起子行程之環境(PATH 之各種大小寫鍵只留一個) */
+            const envWith = (p) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PATH')), PATH: p })
+
+            /** 名稱於指定 PATH 下可解析到之全部檔:逐資料夾比對檔案(Windows 依 cmd 語意另含 cwd 與 PATHEXT 各副檔名;不解析 where 之輸出——其編碼依系統字碼頁) */
+            const resolveAll = (name, p) => {
+                const exts = win ? ['', ...String(process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : ['']
+                const dirs = [...(win ? [process.cwd()] : []), ...String(p || '').split(path.delimiter).filter(Boolean)]
+                return dirs.flatMap((d) => exts.map((e) => path.join(d, name + e))).filter((f) => {
+                    try {
+                        return fs.statSync(f).isFile()
+                    }
+                    catch (e) {
+                        return false
+                    }
+                })
+            }
+
+            /** 以系統工具驗證名稱於指定 PATH 下找不到(只看離開碼) */
+            const toolFinds = (name, p) => {
+                const r = win
+                    ? spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'where.exe'), ['/Q', name], { env: envWith(p), windowsHide: true })
+                    : spawnSync('/bin/sh', ['-c', `command -v ${name}`], { env: envWith(p) })
+                return r.status === 0
+            }
+
+            before(() => {
+                fs.mkdirSync(BIN, { recursive: true })
+                for (const n of AI_CLI_NAMES) {
+                    // 記錄用假執行檔:每被啟動即附加其名一行;內容不寫本機路徑(以自身位置推得紀錄檔)
+                    if (win) fs.writeFileSync(path.join(BIN, `${n}.cmd`), '@echo %~n0>>"%~dp0..\\launch.log"\r\n@exit /b 9\r\n', 'utf8')
+                    else fs.writeFileSync(path.join(BIN, n), '#!/bin/sh\necho "$(basename "$0")" >> "$(dirname "$0")/../launch.log"\nexit 9\n', { encoding: 'utf8', mode: 0o755 })
+                }
+                const real = new Set(AI_CLI_NAMES.flatMap((n) => resolveAll(n, saved.path)).map((f) => norm(path.dirname(f))))
+                const kept = String(saved.path || '').split(path.delimiter).filter((d) => d !== '' && !real.has(norm(d)))
+                for (const n of AI_CLI_NAMES) {
+                    assert.deepEqual(resolveAll(n, kept.join(path.delimiter)), [], `守門:移除後 ${n} 須已找不到(含 cwd)`)
+                    assert.equal(toolFinds(n, kept.join(path.delimiter)), false, `守門:移除後系統工具亦找不到 ${n}`)
+                }
+                const guarded = [BIN, ...kept].join(path.delimiter)
+                // 正向對照:假執行檔被啟動時確會記錄(否則「零次啟動」之斷言無鑑別力)
+                const probe = win
+                    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'opencode'], { env: envWith(guarded), windowsHide: true })
+                    : spawnSync('/bin/sh', ['-c', 'opencode'], { env: envWith(guarded) })
+                assert.equal(probe.status, 9, '正向對照:假執行檔之離開碼')
+                assert.deepEqual(fs.readFileSync(LAUNCHED, 'utf8').split(/\r?\n/).map((s) => s.trim()).filter(Boolean), ['opencode'], '正向對照:啟動即記錄')
+                fs.rmSync(LAUNCHED)
+                process.env.PATH = guarded
+                globalThis.fetch = async (u) => {
+                    fetchCalls.push(typeof u === 'string' ? u : 'request')
+                    throw new Error('測試禁止外連')
+                }
             })
-            const outDir = path.join(TMP, 'wf-out')
-            const res = await runBenchCli(wf, ['--models', 'oc:opencode/big-pickle', '--cases', casesFile, '--out', outDir, '--runs', '1'], { log: { info: () => {} } })
-            assert.deepEqual(got, [['function', 'function', 'function']])
-            assert.deepEqual(modelOf(res.result, 'oc:opencode/big-pickle').score, { pass: 1, total: 1, rate: 1 })
-            assert.ok(fs.existsSync(res.report.files.md), '報表照常落檔')
-            assert.equal(fs.existsSync(path.join(outDir, 'ai-workspace')), false, 'AI 工作目錄結束後移除')
+
+            after(() => {
+                process.env.PATH = saved.path
+                globalThis.fetch = saved.fetch
+            })
+
+            it('runBenchCli:角色給了 call 時,內建調度層另開工作流入口(call 收到之調度層具 getWkf／seatSpec);call 只查看調度層,不呼叫任何 AI(真實 AI CLI 零次啟動、零次外連)', async () => {
+                fs.mkdirSync(TMP, { recursive: true })
+                const casesFile = path.join(TMP, 'wf-cases.json')
+                fs.writeFileSync(casesFile, JSON.stringify({ std: 'TS1', v: 2, cases: [{ id: 'w1', input: { text: '行星大氣光譜' }, expect: { label: 'yes' }, why: '天文' }] }), 'utf8')
+                const got = []
+                const wf = variant({
+                    id: 'wf',
+                    pageSize: 1,
+                    call: async (adapter, prompt, ctx) => {
+                        got.push([typeof adapter.callJson, typeof adapter.getWkf, typeof adapter.seatSpec])
+                        const s = adapter.seatSpec({ use: ctx.spec.use }, prompt.length)
+                        return { ok: true, data: [{ index: 1, label: s?.use === ctx.spec.use ? 'yes' : 'no', reason: '工作流入口可用' }], error: '', providerId: ctx.spec.use, attempts: 1, skipped: false, errors: [] }
+                    },
+                })
+                const outDir = path.join(TMP, 'wf-out')
+                const res = await runBenchCli(wf, ['--models', 'oc:opencode/big-pickle', '--cases', casesFile, '--out', outDir, '--runs', '1'], { log: { info: () => {} } })
+                // 規則:call 只查看調度層——真實 AI CLI(PATH 上同名者)一次都不被啟動,亦不外連(先斷言,使繞過 call 者以此現形)
+                assert.equal(fs.existsSync(LAUNCHED), false, '真實 AI CLI 之同名假執行檔不得被啟動')
+                assert.deepEqual(fetchCalls, [], '不得呼叫 fetch')
+                assert.deepEqual(got, [['function', 'function', 'function']])
+                assert.deepEqual(modelOf(res.result, 'oc:opencode/big-pickle').score, { pass: 1, total: 1, rate: 1 })
+                assert.ok(fs.existsSync(res.report.files.md), '報表照常落檔')
+                assert.equal(fs.existsSync(path.join(outDir, 'ai-workspace')), false, 'AI 工作目錄結束後移除')
+            })
         })
     })
 

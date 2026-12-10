@@ -37,4 +37,4 @@
 
 - **免費 AI 能力評分**：`node src/bench/cli.mjs [--models …] [--runs 2] --out <套件外目錄> --board 模型評比.csv`；`--out` 必放套件外（CLI 會讀工作目錄上層之指示檔，不是通用能力）；長跑以 detached 執行；opencode 免費池台灣 08:00 重置，一天約只夠一次全量。評比表 `模型評比.csv`（套件根）隨套件發布。
 - **CLI 讀取由 CLI 決定**（使用者 2026-10-06 裁示）：調度層不注入任何改變 CLI 讀取行為之環境變數（不做 CLI 隔離）；量通用能力改把工作目錄放套件外。
-- **席位**：免費家為首選，付費（sonnet／luna）只當遞補。席位 id 以 w-dispatch-ai 目錄為準；目錄漂移（id 下架）時於 w-dispatch-ai 端處理，本套件對齊 `src/bench/benchKit.mjs` 之 `DEFAULT_FREE_MODELS`，升 w-dispatch-ai 後亦須對齊。
+- **席位**：免費家為首選，付費（sonnet／luna）只當遞補。席位 id 以 w-dispatch-ai 目錄為準；目錄漂移（id 下架）時於 w-dispatch-ai 端處理。評分之預設受測名單 `DEFAULT_FREE_MODELS`（`src/bench/benchKit.mjs`）於載入時自目錄推得，升 w-dispatch-ai 後不需對齊；仍以字面寫 id 者（預設領域發現席位 `capture.discover.ai`，`src/core/settingsDefault.mjs`）於升 w-dispatch-ai 後須核對仍在目錄內（`unit-bench` 之「預設席位成員須在受測名單內」會紅）。

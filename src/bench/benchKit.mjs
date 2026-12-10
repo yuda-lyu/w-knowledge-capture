@@ -36,6 +36,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import providersAll from 'w-dispatch-ai/src/providers.mjs'
 import { createAiAdapter, LIMIT_TEXT_RE } from '../core/ai/adapter.mjs'
 import { resolveSettings } from '../core/settingsDefault.mjs'
@@ -100,47 +101,47 @@ function isSubscriptionEntry(p) {
 }
 
 /**
- * 預設受測名單:w-dispatch-ai 內建目錄(src/providers.mjs)之免費文字生成條目;受測順序為預設領域發現席位之首選(capture.discover.ai 之 use)在前,其餘依目錄順序
+ * 依判準自供應商目錄推得免費文字生成條目之 id
  *
- * 判準(與 freeModelsOf 同一判準):條目 id 或 model 含「free」(免費模型之命名慣例),另加 oc:opencode/big-pickle(定價為免費而命名不帶 free);
+ * 判準:條目 id 或 model 含「free」(免費模型之命名慣例),另加 FREE_BY_PRICING 所列(定價為免費而命名不帶 free);
  * 排除非文字生成之決策模型(kind 'api-typesafe-systemone');排除走付費訂閱額度之條目(ocgo: OpenCode Go 月費訂閱,須持已訂閱之金鑰
- * OPENCODE_GO_KEYS,其 iceman-contributor-free 雖帶 free 字樣但屬訂閱方案內之限時免費期,見 isSubscriptionEntry)。
- * 現存免費池條目皆為 provider opencode、useStoredAuth false、無 envVar(匿名可跑)。目錄隨模型輪替增刪,升級 w-dispatch-ai 後須以 freeModelsOf 比對本清單
- * (單元測試據此抓漂移;本清單對照 w-dispatch-ai 1.0.134 之目錄)。zen: 開頭之條目走 REST 並宣告金鑰變數,未給金鑰時調度層判為不可用
- * (該模型各回記未呼叫;目錄目前無 zen: 之免費文字生成條目)。
- * 末兩條 iceman-free、seaglass-alpha-free 為上游目錄殿後之條目:上游載明其免費期間資料保留並用於改進模型,自備題組(--cases)含敏感內容時以 --models 另列受測名單、不用預設。
+ * OPENCODE_GO_KEYS;名稱帶 free 者屬訂閱方案內之限時免費期,見 isSubscriptionEntry)。
+ * 順序:opt.first 在前(須在推得之免費條目內才前置;不在者——非免費、決策模型、訂閱類或不在目錄——不前置亦不加入),其餘依目錄順序;同 id 只留首次出現者
+ *
+ * @param {Array} [catalogue] 輸入供應商目錄陣列，非陣列時用 w-dispatch-ai 內建目錄
+ * @param {Object} [opt={}] 輸入設定物件，經 wsemi getOptReader 讀取：未給、非一般物件(陣列、字串、數字、類別實例等)或不可讀(已撤銷之 Proxy)時各鍵視為未給
+ * @param {String} [opt.first=null] 輸入置於首位之條目 id(如預設領域發現席位之首選)，種類為非空字串(isestr)，非字串或空字串視為未給而不前置，預設 null
+ * @param {Boolean} [opt.debug=false] 輸入是否輸出警告布林值，須恰為 true 才於 opt.first 非預期時警告一次(訊息不含傳入之值)，預設 false
+ * @param {Function} [opt.funLog=null] 輸入警告輸出函數，僅 opt.debug 為 true 時才讀，未給或非函數則用 console.warn，預設 null
+ * @returns {Array} 回傳條目 id 陣列(opt.first 在前,其餘依目錄順序、去重)
+ * @example
+ * console.log(freeModelsOf([{ id: 'oc:x-free', kind: 'opencode' }, { id: 'zen:jev-free', kind: 'api-typesafe-systemone' }, { id: 'claude:sonnet', kind: 'claude' }, { id: 'ocgo:opencode-go/y-free', kind: 'opencode', provider: 'opencode-go', envVar: 'OPENCODE_GO_KEYS' }]))
+ * // => [ 'oc:x-free' ]
+ * console.log(freeModelsOf([{ id: 'oc:a-free', kind: 'opencode' }, { id: 'oc:b-free', kind: 'opencode' }, { id: 'oc:a-free', kind: 'opencode' }], { first: 'oc:b-free' }))
+ * // => [ 'oc:b-free', 'oc:a-free' ]
+ */
+export function freeModelsOf(catalogue, opt = {}) {
+    const first = getOptReader('w-knowledge-capture freeModelsOf', opt)('first', null, isestr, 'a non-empty string', 'null')
+    const list = isarr(catalogue) ? catalogue : providersAll
+    const ids = [...new Set(list
+        .filter((p) => isobj(p) && isestr(p.id) && !NON_TEXT_KINDS.includes(p.kind) && !isSubscriptionEntry(p))
+        .filter((p) => /free/i.test(p.id) || /free/i.test(String(p.model || '')) || FREE_BY_PRICING.includes(p.id))
+        .map((p) => p.id))]
+    return ids.includes(first) ? [first, ...ids.filter((x) => x !== first)] : ids //first 未給或非預期時為 null,ids 只含非空字串故不前置
+}
+
+/**
+ * 預設受測名單:模組載入時由 freeModelsOf 自 w-dispatch-ai 內建目錄(src/providers.mjs)推得,判準與順序同 freeModelsOf——
+ * 預設領域發現席位之首選(本套件預設設定 capture.discover.ai 之 use)在前(該首選不在推得之免費條目內時不前置),其餘依目錄順序、去重
+ *
+ * 名單不另抄 id:上游目錄下架或新收免費條目時,名單隨安裝之 w-dispatch-ai 而變,本套件不需改碼(新收之免費條目亦自動入名單)。
+ * 部分免費條目上游載明其免費期間資料保留並用於改進模型(見 w-dispatch-ai providers.mjs 各條目之註記):自備題組(--cases)含敏感內容時
+ * 以 --models 另列受測名單、不用預設。zen: 開頭之條目走 REST 並宣告金鑰變數,未給金鑰時調度層判為不可用(該模型各回記未呼叫)。
  * 可覆寫:runBench 之 models、命令列之 --models;角色另有其席位順序者以角色定義之 models 給
  *
  * @type {Array}
  */
-export const DEFAULT_FREE_MODELS = Object.freeze([
-    'oc:opencode/mimo-v2.6-flash-free',
-    'oc:opencode/big-pickle',
-    'oc:opencode/deepseek-v4.1-flash-free',
-    'oc:opencode/hy4-flash-free',
-    'oc:opencode/flint-40b-free',
-    'oc:opencode/nemotron-3.5-lightning-free',
-    'oc:opencode/nemotron-3.5-super-vl-free',
-    'oc:opencode/iceman-free',
-    'oc:opencode/seaglass-alpha-free',
-])
-
-/**
- * 依判準(見 DEFAULT_FREE_MODELS)自供應商目錄推得免費文字生成條目之 id
- *
- * @param {Array} [catalogue] 輸入供應商目錄陣列，非陣列時用 w-dispatch-ai 內建目錄
- * @returns {Array} 回傳條目 id 陣列(依目錄順序)
- * @example
- * console.log(freeModelsOf([{ id: 'oc:x-free', kind: 'opencode' }, { id: 'zen:jev-free', kind: 'api-typesafe-systemone' }, { id: 'claude:sonnet', kind: 'claude' }, { id: 'ocgo:opencode-go/y-free', kind: 'opencode', provider: 'opencode-go', envVar: 'OPENCODE_GO_KEYS' }]))
- * // => [ 'oc:x-free' ]
- */
-export function freeModelsOf(catalogue) {
-    const list = isarr(catalogue) ? catalogue : providersAll
-    return list
-        .filter((p) => isobj(p) && isestr(p.id) && !NON_TEXT_KINDS.includes(p.kind) && !isSubscriptionEntry(p))
-        .filter((p) => /free/i.test(p.id) || /free/i.test(String(p.model || '')) || FREE_BY_PRICING.includes(p.id))
-        .map((p) => p.id)
-}
+export const DEFAULT_FREE_MODELS = Object.freeze(freeModelsOf(null, { first: resolveSettings({}).capture.discover.ai?.use }))
 
 // ════════════════ 角色定義 ════════════════
 

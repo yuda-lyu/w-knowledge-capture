@@ -226,7 +226,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | writeBenchReport | result, outDir, opt, opt.role, [opt.name] | 報表落檔:逐模型 CSV、逐案 CSV、Markdown 與原始結果 JSON;寫後回驗檔案存在 |
 | mergeBenchBoard | file, result, opt, opt.role, [opt.workspace] | 評比表:本次結果併入累積之評比表(一角色一模型一列;同角色同模型以本次覆蓋,其餘——含他角色之列——保留;停測或未完整者不寫)。 |
 | boardWorkspaceOf | workspace | 評比表「AI 工作目錄」欄之值:絕對路徑不入表(評比表隨套件發布,不得帶機器之磁碟機與使用者路徑)——在當下 cwd 之內者記相對路徑(正斜線), |
-| freeModelsOf | [catalogue] | 依判準(見 DEFAULT_FREE_MODELS)自供應商目錄推得免費文字生成條目之 id |
+| freeModelsOf | [catalogue], [opt], [opt.first], [opt.debug], [opt.funLog] | 依判準自供應商目錄推得免費文字生成條目之 id |
 | defineBenchRole | def, def.id, def.name, [def.title], [def.runnerName], [def.std], [def.v], [def.casesFile], [def.models], [def.suiteProblems], [def.caseProblems], def.expectOf, [def.caseFieldsOf], [def.vocabOf], def.domainOf, [def.domainProblem], [def.pageSize], [def.paginate], def.promptOf, [def.check], [def.callOpt], [def.call], def.verdictOf, [def.blankFields], [def.detailOf], [def.mismatchNote], [def.report], [def.cli] | 定義一個評分角色:驗定義之形狀並補預設,回傳凍結之角色物件(交 runBench、planBench、報表與命令列)。冪等:已定義之角色原樣回傳 |
 | validateBenchCases | role, x | 驗題組並正規化:接受 { std, v, note, cases } 或案陣列;共通欄位(id、holdout、type、why)由本函數驗,input 與 expect 交角色之 caseProblems; |
 | loadBenchCases | role, [file] | 讀題組檔並驗之(相對路徑以當下 cwd 解析) |
@@ -1059,14 +1059,14 @@ node src/bench/cli.mjs [--models <id,…>|free] [--cases <題組 json>] [--vocab
 
 時區(評分時間與報表檔名之時間戳)預設 `Asia/Taipei`,`--tz` 或 `runAreaBench({ timeZone })` 可改;管線之時區同理由 `cfg.timeZone`／`cfg.clock` 指定。
 
-- **受測名單**:未給或 `free` ＝ `DEFAULT_FREE_MODELS`(w-dispatch-ai 目錄中 id 或 model 含 free 者,加定價為免費之 big-pickle,排除決策模型與走付費訂閱額度者〔`ocgo:` OpenCode Go 月費訂閱:名稱雖帶 free,仍須持已訂閱之金鑰,不是匿名免費池〕)。`freeModelsOf()` 由目錄重算;w-dispatch-ai 升版後名單有變,單元測試會失敗提醒。要評比訂閱類條目,以 `--models` 明列其 id。
+- **受測名單**:未給或 `free` ＝ `DEFAULT_FREE_MODELS`(w-dispatch-ai 目錄中 id 或 model 含 free 者,加定價為免費之 big-pickle,排除決策模型與走付費訂閱額度者〔`ocgo:` OpenCode Go 月費訂閱:名稱雖帶 free,仍須持已訂閱之金鑰,不是匿名免費池〕)。名單於載入時由 `freeModelsOf(目錄, { first: 首選 })` 自所安裝之 w-dispatch-ai 內建目錄推得:預設領域發現席位之首選(`capture.discover.ai.use`)在前(首選不在免費條目內則不前置),其餘依目錄順序、去重——上游下架或新收免費條目時名單隨之增減,不另抄 id;新收之免費條目亦自動入名單,部分免費條目上游載明其免費期間資料保留並用於改進模型,自備題組含敏感內容時以 `--models` 另列。要評比訂閱類條目,以 `--models` 明列其 id。
 - **題組**:未給 ＝ `bench/cases/area-generic.json`(通用 16 案,含保留題 5 案;題型:下位概念、同義、過寬、過窄、範圍外、新領域)。格式 `{ std, v, note, cases:[{ id, holdout, type?, input:{ candidate, areas, vocab? }, expect:{ covered }, why }] }`,於任何呼叫之前驗完;題組宣告之 std／v 須為 CS8／1。
 - **計分**:每案呼叫 `runs` 回,**各回之類別皆等於應然才算通過**(一回不符即不通過,不以比率放行);保留題分列。合契約率、平均耗時、呼叫失敗只列資訊。
 - **停測**:判為額度用盡或限流即停測該模型;連續 2 回逾時或執行錯誤亦停(opencode 限流時不結束、以逾時回報)。其他模型照跑。
 - **報表**:`<out>/area-bench-<時間戳>` 之逐模型 CSV、逐案 CSV、Markdown(分數表、逐案明細、未通過原因)、JSON;逐回進度另寫 `.progress.jsonl`(中途被終止也留得下)。預設 `--out ./bench-out`(cwd)。單次報表在 `--out`;跨次之現況總表在 `--board`(上述評比表)。
 - **程式呼叫**:`runAreaBench({ models, cases, runs, aiAdapter | adapterOf, domain | domainOf, ... })`。**正式管線覆寫了提示詞者**,評分時一併給 `domain`／`domainOf`,才是量正式提示詞。
 - **分數會浮動**:每案只跑 `runs` 回,同一模型兩次評分可差 1～2 案;據以換席位前,宜加大 `--runs` 或重跑一次確認。
-- **免費額度**:opencode 免費模型有每日額度(實測於 UTC 0 時重置)。一次全量(9 模型 × 16 案 × 2 回)約 288 次呼叫;同日再跑會撞額度——CLI 不結束、以逾時回報,評分以「連續 2 回失敗停測」收場,該模型之分數無效,須隔日重跑。
+- **免費額度**:opencode 免費模型有每日額度(實測於 UTC 0 時重置)。一次全量之呼叫數為預設名單之模型數 × 16 案 × 2 回(名單 8 個模型時約 256 次);同日再跑會撞額度——CLI 不結束、以逾時回報,評分以「連續 2 回失敗停測」收場,該模型之分數無效,須隔日重跑。
 
 ---
 

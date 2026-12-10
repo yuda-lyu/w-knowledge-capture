@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import providersAll from 'w-dispatch-ai/src/providers.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import {
     runAreaBench, validateAreaCases, loadAreaCases, areaClassOf, areaVerdictOf, freeModelsOf,
     DEFAULT_FREE_MODELS, AREA_CASES_FILE, AREA_FAIL_KINDS, AREA_BENCH_USAGE, parseAreaBenchArgs, runAreaBenchCli,
@@ -396,29 +397,130 @@ describe('unit-bench', function() {
         }
     })
 
-    it('DEFAULT_FREE_MODELS 與依判準自 w-dispatch-ai 目錄推得者一致(含 big-pickle、排除決策模型);各條目皆在目錄內;內建調度層下 oc: 條目免金鑰可解析、zen: 條目缺金鑰判不可用', () => {
+    it('DEFAULT_FREE_MODELS 由 w-dispatch-ai 內建目錄依判準推得(預設領域發現席位之首選在前、其餘依目錄順序、去重;凍結之陣列);各條目皆在目錄內;內建調度層下 oc: 條目免金鑰可解析、zen: 條目缺金鑰判不可用', () => {
+        // 規則:名單為凍結之陣列(既有呼叫端以陣列讀取、不得被改寫)
+        assert.ok(Array.isArray(DEFAULT_FREE_MODELS) && Object.isFrozen(DEFAULT_FREE_MODELS), '名單須為凍結之陣列')
+        assert.ok(DEFAULT_FREE_MODELS.length > 0, '內建目錄推得之名單不得為空')
         const ids = new Set(providersAll.map((p) => p.id))
         for (const m of DEFAULT_FREE_MODELS) assert.ok(ids.has(m), `${m} 不在 w-dispatch-ai 目錄`)
         // 內建調度層(不呼叫 AI;金鑰給空物件):命令列實際組席位之路徑
         const ad = createAiAdapter({ ai: resolveSettings({}).ai, workspace: path.join(TMP, 'ws'), env: {} })
         for (const m of DEFAULT_FREE_MODELS.filter((x) => x.startsWith('oc:'))) assert.doesNotThrow(() => ad.chainFor({ use: m, fallback: [] }), m)
-        assert.throws(() => ad.chainFor({ use: 'zen:jev-1.13-free', fallback: [] }), /缺金鑰 OPENCODE_KEYS/)
-        assert.deepEqual([...DEFAULT_FREE_MODELS].sort(), freeModelsOf().sort(), 'w-dispatch-ai 目錄之免費條目已變動:更新 DEFAULT_FREE_MODELS')
-        assert.ok(DEFAULT_FREE_MODELS.includes('oc:opencode/big-pickle'))
+        // 規則:zen: 條目走 REST 並宣告金鑰變數,未給金鑰時判不可用——逐條取自目錄,不抄 id 字面
+        for (const p of providersAll.filter((x) => x.id.startsWith('zen:'))) assert.throws(() => ad.chainFor({ use: p.id, fallback: [] }), /缺金鑰/, p.id)
+        // 規則:名單之集合＝依判準自內建目錄推得者(freeModelsOf 之判準另以合成目錄逐項驗,見下一案)
+        assert.deepEqual([...DEFAULT_FREE_MODELS].sort(), freeModelsOf().sort(), '名單之集合須等於自內建目錄推得者')
         for (const p of providersAll.filter((x) => x.kind === 'api-typesafe-systemone')) assert.ok(!DEFAULT_FREE_MODELS.includes(p.id), `${p.id} 為決策模型`)
         assert.equal(new Set(DEFAULT_FREE_MODELS).size, DEFAULT_FREE_MODELS.length)
         // 規則:受測名單以預設領域發現席位之首選(capture.discover.ai 之 use)為首,席位之全部成員(use、fallback)皆在名單內——取自設定預設,不另抄一份名單
-        //   (名單依目錄推導、另含席位未列之條目,故只驗首選在前與成員皆在名單內)
         const seat = resolveSettings({}).capture.discover.ai
         assert.equal(DEFAULT_FREE_MODELS[0], seat.use, '預設席位之首選(capture.discover.ai.use)在前')
         for (const m of [seat.use, ...seat.fallback]) assert.ok(DEFAULT_FREE_MODELS.includes(m), `預設席位成員 ${m} 須在受測名單內`)
-        // 規則:首選在前、其餘依目錄順序(見 DEFAULT_FREE_MODELS 之 JSDoc)——前三條取自預設席位首選與目錄推得者之順序,不另抄 id 字面(目錄下架條目時不須同步改此行)
-        assert.deepEqual(DEFAULT_FREE_MODELS.slice(0, 3), [seat.use, ...freeModelsOf().filter((x) => x !== seat.use)].slice(0, 3))
+        // 規則:首選以外依目錄順序——以條目於內建目錄之位置逐對驗(與推得函數分開之對照),不抄 id 字面
+        const at = (id) => providersAll.findIndex((p) => p.id === id)
+        const rest = DEFAULT_FREE_MODELS.slice(1)
+        for (let i = 1; i < rest.length; i++) assert.ok(at(rest[i - 1]) < at(rest[i]), `${rest[i - 1]} 須在 ${rest[i]} 之前(依目錄順序)`)
+        // 前提:內建目錄中首選不在免費條目之首(否則「首選前置」於本案觀察不到;合成目錄之案另驗前置)
+        assert.notEqual(freeModelsOf()[0], seat.use, '前提:首選於目錄中不居免費條目之首')
+        assert.deepEqual(DEFAULT_FREE_MODELS, freeModelsOf(undefined, { first: seat.use }), '名單＝freeModelsOf(內建目錄, { first: 預設席位之首選 })')
+    })
+
+    /** first 為存取器之 opt(每讀一次即呼叫 getFirst) */
+    const optWithGetter = (getFirst) => Object.defineProperty({}, 'first', { enumerable: true, get: getFirst })
+    const boom = () => {
+        throw new Error('boom')
+    }
+
+    it('freeModelsOf 以合成目錄推得:id 或 model 帶 free、定價免費者入;決策模型、ocgo: 訂閱、非免費者不入;依目錄順序、去重;opt.first 在池內則前置(其餘次序不變),不在池內(非免費／決策模型／訂閱／不在目錄)或非字串、空字串則不前置亦不加入', () => {
+        // 合成目錄:各條目之 id 逐筆相異,另含一筆重複 id;免費條目散在不同位置(前置之對象取中段與末段)
+        const cat = [
+            { id: 'oc:p/a1-free', kind: 'opencode', provider: 'opencode', useStoredAuth: false },
+            { id: 'oc:p/b2', model: 'p/b2-free', kind: 'opencode', provider: 'opencode' },
+            { id: 'claude:c3', kind: 'claude' },
+            { id: 'zen:d4-free', kind: 'api-typesafe-systemone', envVar: 'OPENCODE_KEYS' },
+            { id: 'ocgo:opencode-go/e5-free', model: 'opencode-go/e5-free', kind: 'opencode', provider: 'opencode-go', envVar: 'OPENCODE_GO_KEYS' },
+            { id: 'oc:opencode/big-pickle', model: 'opencode/big-pickle', kind: 'opencode', provider: 'opencode' },
+            { id: 'oc:p/f6-free', kind: 'opencode', provider: 'opencode' },
+            { id: 'oc:p/a1-free', kind: 'opencode', provider: 'opencode' },
+            { id: 'oc:p/g7-free', kind: 'opencode', provider: 'opencode' },
+        ]
+        const base = ['oc:p/a1-free', 'oc:p/b2', 'oc:opencode/big-pickle', 'oc:p/f6-free', 'oc:p/g7-free']
+        // 規則:判準與目錄順序、去重(重複之 a1 只留首次出現者)
+        assert.deepEqual(freeModelsOf(cat), base)
+        // 規則:opt.first 在池內則前置,其餘依目錄順序不變(中段、末段、已居首者)
+        assert.deepEqual(freeModelsOf(cat, { first: 'oc:p/f6-free' }), ['oc:p/f6-free', 'oc:p/a1-free', 'oc:p/b2', 'oc:opencode/big-pickle', 'oc:p/g7-free'])
+        assert.deepEqual(freeModelsOf(cat, { first: 'oc:p/g7-free' }), ['oc:p/g7-free', 'oc:p/a1-free', 'oc:p/b2', 'oc:opencode/big-pickle', 'oc:p/f6-free'])
+        assert.deepEqual(freeModelsOf(cat, { first: 'oc:p/b2' }), ['oc:p/b2', 'oc:p/a1-free', 'oc:opencode/big-pickle', 'oc:p/f6-free', 'oc:p/g7-free'], 'model 帶 free 者亦可為首選')
+        assert.deepEqual(freeModelsOf(cat, { first: 'oc:p/a1-free' }), base, '已居首(且目錄內重複)者不重複列')
+        // 規則:opt.first 不在池內者不前置亦不加入(非免費、決策模型、訂閱、不在目錄)
+        for (const x of ['claude:c3', 'zen:d4-free', 'ocgo:opencode-go/e5-free', 'oc:p/zz-missing-free']) assert.deepEqual(freeModelsOf(cat, { first: x }), base, `首選 ${x} 不在池內`)
+        // 規則(輸入參數檢測規格 K1、V5):opt.first 之種類為非空字串(isestr);未給(undefined、null)、空字串、非字串(數字、布林、物件、陣列、包裝字串)皆視為未給而不前置
+        const typeCases = [['空字串', ''], ['0', 0], ['3', 3], ['true', true], ['false', false], ['null', null], ['undefined', undefined], ['{}', {}],
+            ['陣列', ['oc:p/f6-free']], ['包裝字串', new String('oc:p/f6-free')]] // eslint-disable-line no-new-wrappers
+        for (const [name, x] of typeCases) assert.deepEqual(freeModelsOf(cat, { first: x }), base, `opt.first 為${name}`)
+        assert.deepEqual(freeModelsOf(cat, {}), base, '未給 opt.first')
+        // 規則(K2、K3、V4):選配者只經 opt;opt 未給或非一般物件(舊式第二參數之字串、數字、布林、陣列、函數、類別實例、Map)時各鍵視為未給而不前置,
+        //   含以陣列 map 呼叫時之索引;只讀 opt 之自有屬性(繼承之 first 不讀)
+        const fnOpt = () => {}
+        fnOpt.first = 'oc:p/f6-free'
+        class OptLike {
+            constructor() {
+                this.first = 'oc:p/f6-free'
+            }
+        }
+        const optCases = [['undefined', undefined], ['null', null], ['舊式字串', 'oc:p/f6-free'], ['0', 0], ['3', 3], ['true', true], ['陣列', ['oc:p/f6-free']],
+            ['函數', fnOpt], ['類別實例', new OptLike()], ['Map', new Map([['first', 'oc:p/f6-free']])], ['繼承之鍵', Object.create({ first: 'oc:p/f6-free' })]]
+        for (const [name, o] of optCases) assert.deepEqual(freeModelsOf(cat, o), base, `opt 為${name}`)
+        assert.deepEqual([cat].map(freeModelsOf)[0], base)
+        // 規則(V4 一般物件含原型為 null 者):原型為 null 之物件照讀 first
+        assert.deepEqual(freeModelsOf(cat, Object.assign(Object.create(null), { first: 'oc:p/g7-free' }))[0], 'oc:p/g7-free', '原型為 null 之一般物件')
+        // 規則(V4、V11):opt 不可讀(已撤銷之 Proxy)或 first 讀取即拋錯者視為未給、不拋錯;first 只讀一次
+        const rev = Proxy.revocable({ first: 'oc:p/f6-free' }, {})
+        rev.revoke()
+        let got = null
+        assert.doesNotThrow(() => {
+            got = freeModelsOf(cat, rev.proxy)
+        }, 'opt 為已撤銷之 Proxy 不得拋錯')
+        assert.ok(Array.isArray(got) && got.join('|') === base.join('|'), 'opt 為已撤銷之 Proxy 時視為未給')
+        assert.deepEqual(freeModelsOf(cat, optWithGetter(boom)), base, 'opt.first 讀取拋錯視為未給')
+        let reads = 0
+        const counted = () => {
+            reads += 1
+            return 'oc:p/f6-free'
+        }
+        assert.deepEqual(freeModelsOf(cat, optWithGetter(counted))[0], 'oc:p/f6-free')
+        assert.equal(reads, 1, 'opt.first 只讀一次')
+        // 規則:非陣列之目錄改用內建目錄(opt.first 仍適用)
+        assert.deepEqual(freeModelsOf(null), freeModelsOf())
+        assert.deepEqual(freeModelsOf({}, { first: 'oc:p/f6-free' }), freeModelsOf(), '首選不在內建目錄則不前置')
         assert.deepEqual(freeModelsOf([{ id: 'a-free', kind: 'opencode' }, { id: 'b', model: 'x-free', kind: 'opencode' }, { id: 'c', kind: 'claude' }, { id: 'd-free', kind: 'api-typesafe-systemone' }]), ['a-free', 'b'])
     })
 
-    it('免費判準不含走付費訂閱額度者(ocgo: OpenCode Go 月費訂閱):帶 free 字樣之 ocgo: 條目須持已訂閱金鑰才能跑,不入預設受測名單;判準以 id 前綴／provider／envVar 三處任一命中即擋(日後同類條目不論命名),目錄新增匿名免費池條目時名單仍須因而不一致', () => {
-        const poolSort = (a) => [...a].sort()
+    it('freeModelsOf 之 opt.debug:恰為 true 時 opt.first 非預期(種類不符、讀取拋錯)各警告一次,經 opt.funLog 輸出且不含傳入之值;有效、未給或 debug 非 true 時不警告', () => {
+        const cat = [{ id: 'oc:p/a1-free', kind: 'opencode' }, { id: 'oc:p/b2-free', kind: 'opencode' }]
+        const MSG = '[w-knowledge-capture freeModelsOf] invalid opt.first: must be a non-empty string, using default null'
+        const run = (opt) => {
+            const logs = []
+            opt.funLog = (msg, info) => logs.push([msg, info.reason, info.key]) // 直接掛上(不展開 opt:展開會先觸發 first 之存取器)
+            getOptReader.resetWarned() // 同一行程同鍵只警告一次:每案先重設
+            const r = freeModelsOf(cat, opt)
+            return { r, logs }
+        }
+        // 規則(K3 opt.debug):種類不符者以預設處理並警告一次,訊息只含程式常數(K9,不含 'secret-…' 之值)
+        const bad = run({ first: 0, debug: true })
+        assert.deepEqual(bad.r, ['oc:p/a1-free', 'oc:p/b2-free'])
+        assert.deepEqual(bad.logs, [[MSG, 'invalid', 'first']])
+        const leak = run({ first: { k: 'secret-value' }, debug: true })
+        assert.ok(leak.logs.length === 1 && !leak.logs[0][0].includes('secret'), '警告不得含傳入之值')
+        // 規則(V11):讀取拋錯者以 unreadable 警告
+        assert.deepEqual(run(Object.assign(optWithGetter(boom), { debug: true })).logs, [[MSG, 'unreadable', 'first']])
+        // 規則:有效、未給或 debug 非恰為 true 時不警告
+        assert.deepEqual(run({ first: 'oc:p/b2-free', debug: true }).logs, [])
+        assert.deepEqual(run({ debug: true }).logs, [])
+        for (const d of ['true', 1, false]) assert.deepEqual(run({ first: 0, debug: d }).logs, [], `debug 為 ${JSON.stringify(d)}`)
+    })
+
+    it('免費判準不含走付費訂閱額度者(ocgo: OpenCode Go 月費訂閱):帶 free 字樣之 ocgo: 條目須持已訂閱金鑰才能跑,不入預設受測名單;判準以 id 前綴／provider／envVar 三處任一命中即擋(日後同類條目不論命名);目錄新增或下架匿名免費池條目時推得者隨之增減、其餘次序不變', () => {
         const withFree = (p) => /free/i.test(p.id) || /free/i.test(String(p.model || ''))
         // 規則:Go 訂閱條目須金鑰——目錄中帶 free 字樣之 ocgo: 條目存在(此案例即為其而設),且內建調度層在無金鑰時判不可用、不入受測名單
         const goFree = providersAll.filter((p) => p.id.startsWith('ocgo:') && withFree(p))
@@ -454,10 +556,15 @@ describe('unit-bench', function() {
         const poolNew = { id: 'oc:opencode/zz-new-free', model: 'opencode/zz-new-free', kind: 'opencode', provider: 'opencode', useStoredAuth: false }
         assert.deepEqual(freeModelsOf([poolNew]), ['oc:opencode/zz-new-free'])
         assert.deepEqual(freeModelsOf([{ id: 'oc:opencode/big-pickle', model: 'opencode/big-pickle', kind: 'opencode', provider: 'opencode', useStoredAuth: false }]), ['oc:opencode/big-pickle'])
-        // 規則:目錄新增匿名免費池條目時,推得者與名單不一致(單元測試因而紅燈提醒更新名單);新增 Go 訂閱條目(含 free 字樣)則不影響一致性
-        assert.notDeepEqual(poolSort(freeModelsOf([...providersAll, poolNew])), poolSort(DEFAULT_FREE_MODELS), '新增匿名免費池條目須使名單失配')
+        // 規則:名單由目錄推得——目錄新增匿名免費池條目時推得者依目錄順序將其殿後、其餘次序不變;下架名單內之條目時推得者少該條、其餘次序不變;
+        //   新增 Go 訂閱條目(含 free 字樣)則不入(以內建目錄加減條目模擬上游增減,首選取預設席位)
+        const first = resolveSettings({}).capture.discover.ai.use
+        assert.deepEqual(freeModelsOf([...providersAll, poolNew], { first }), [...DEFAULT_FREE_MODELS, poolNew.id], '新增匿名免費池條目自動入名單(殿後)')
+        const gone = DEFAULT_FREE_MODELS[DEFAULT_FREE_MODELS.length - 1]
+        assert.notEqual(gone, first, '前提:模擬下架之條目非首選')
+        assert.deepEqual(freeModelsOf(providersAll.filter((p) => p.id !== gone), { first }), DEFAULT_FREE_MODELS.filter((x) => x !== gone), '下架之條目自名單移除')
         const goNew = { id: 'ocgo:opencode-go/zz-new-free', model: 'opencode-go/zz-new-free', kind: 'opencode', provider: 'opencode-go', envVar: 'OPENCODE_GO_KEYS' }
-        assert.deepEqual(poolSort(freeModelsOf([...providersAll, goNew])), poolSort(DEFAULT_FREE_MODELS), '新增 Go 訂閱條目不影響名單')
+        assert.deepEqual(freeModelsOf([...providersAll, goNew], { first }), [...DEFAULT_FREE_MODELS], '新增 Go 訂閱條目不影響名單')
     })
 
     it('報表:CSV 含 BOM、表頭與列數(模型數;模型×案數),逗號／引號／換行照錄跳脫;Markdown 含分數表、逐案明細、未通過原因', async () => {
