@@ -70,8 +70,9 @@
 //   ②seatSpec:依實際提示詞長度(加防寫前綴;工作流同樣前置)預篩遞補鏈,判準與計帳同 callJson,全放不下回 null;timeoutMs＝席位值,
 //     否則留存條目之逾時取大;budgetMs＝席位值,否則 timeoutMs×留存條目數;minAttemptMs＝席位值,否則 min(20 秒, timeoutMs 之一半)
 //     (等於 20 秒者不帶;同 callJson,見【單次嘗試之開工門檻】);席位形狀與 id 之檢核同 validateSeats(不合即拋)。
-//   ③呼叫端之 onEvent 串在本層事件入口之後,不取代:上游以 { ...共用, ...逐次 } 合併,呼叫端給了 onEvent(callAi 之第二參數、runFanout 之
-//     callOpt 與各席／整合之規格,含值為 undefined 者)即蓋掉本層之計帳與健康——包裝一律改為「本層先、呼叫端後(拋錯不外洩)」。
+//   ③呼叫端之 onEvent 串在本層事件入口之後,不取代:上游以 { ...共用, ...逐次 } 合併,呼叫端給了 onEvent 函數(callAi 之第二參數、runFanout 之
+//     callOpt 與各席／整合之規格)即蓋掉本層之計帳與健康——包裝一律改為「本層先、呼叫端後(拋錯不外洩)」;值為 undefined 者本層同樣串接
+//     (w-dispatch-ai 1.0.155 起上游亦視 undefined 為未給,本層不依賴此點)。
 //   ④斷網不計:callAi 整鏈皆敗(已送出、無成交、非預算用盡或中止所致)、未逢整輪截止(shouldStop),且本機網路不通
 //     → 回 { ...原結果, ok:false, skipped:true, netDown:true }。runFanout 失敗時(各席皆敗,或整合已呼叫而敗)以同一前提詢問一次,
 //     不通即回傳標 netDown:true,其中整鏈皆敗之席位／整合結果各標 skipped:true、netDown:true(預算用盡或中止者不標,其型別已自明)。

@@ -1,6 +1,6 @@
 {
   "name": "w-knowledge-capture",
-  "version": "1.0.92",
+  "version": "1.0.93",
   "description": "通用知識抓取之管線:來源輪抓、全文補抓、線索擴充與領域發現",
   "main": "dist/w-knowledge-capture.umd.js",
   "dependencies": {

@@ -258,10 +258,10 @@ describe('unit-ai-adapter-workflow', function() {
             const r2 = await ad.getWkf().callAi('q', { spec: { use: 'w:ops' }, check: opsCheck, onEvent: undefined })
             assert.equal(r2.ok, true)
             assert.equal(ad.aiUsageToday().used, 3, 'onEvent:undefined 不蓋掉本層之計帳')
-            // 前提(上游行為):直接用 dispatchAiWkf 時,逐次選項之 onEvent(含 undefined)以 { ...共用, ...逐次 } 蓋掉共用之 onEvent——此即本層須串接之原因
+            // 前提(上游行為):直接用 dispatchAiWkf 時,逐次選項給了 onEvent 函數即以 { ...共用, ...逐次 } 蓋掉共用之 onEvent——此即本層須串接之原因
+            // (值為 undefined 者,w-dispatch-ai 1.0.155 起依「undefined 為未給」保留共用之 onEvent;本層照樣串接,不依賴此點,見上方 r2)
             let layer = 0
             const raw = dispatchAiWkf({ providers: { 'w:ops': rest('w:ops', 'ops') }, defaults: { onEvent: () => layer++, cwd: TMP } })
-            await raw.callAi('q', { spec: { use: 'w:ops' }, check: opsCheck, onEvent: undefined })
             await raw.callAi('q', { spec: { use: 'w:ops' }, check: opsCheck, onEvent: () => {} })
             assert.equal(layer, 0, '前提不成立即表示上游已改合併方式,本層之串接可重新評估')
         })
