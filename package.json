@@ -1,20 +1,20 @@
 {
   "name": "w-knowledge-capture",
-  "version": "1.0.103",
+  "version": "1.0.104",
   "description": "通用知識抓取之管線:來源輪抓、全文補抓、線索擴充與領域發現",
   "main": "dist/w-knowledge-capture.umd.js",
   "dependencies": {
     "opencc-js": "^1.4.2",
-    "w-data-pipeline": "^1.0.90",
-    "w-dispatch-ai": "^1.0.166",
-    "w-dwdata-hub": "^1.0.94",
-    "w-fetch-web": "^1.0.101",
-    "w-orm-lmdb": "^1.0.121",
-    "w-playwright": "^1.0.16",
-    "wsemi": "^1.9.120"
+    "w-data-pipeline": "^1.0.91",
+    "w-dispatch-ai": "^1.0.169",
+    "w-dwdata-hub": "^1.0.95",
+    "w-fetch-web": "^1.0.102",
+    "w-orm-lmdb": "^1.0.122",
+    "w-playwright": "^1.0.17",
+    "wsemi": "^1.9.124"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.41"
+    "w-package-tools": "^1.1.42"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
