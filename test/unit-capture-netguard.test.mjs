@@ -8,10 +8,11 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { memStore } from './tools/memStore.mjs'
 import { genClockTZ } from '../src/core/runnerPackage.mjs'
-import { createNetGuard, netProbeUrlsOf, probeFailText } from '../src/core/util/netGuard.mjs'
+import { createNetGuard, isProbeReachable, netProbeUrlsOf, probeFailText } from '../src/core/util/netGuard.mjs'
 import { createCaptureObject } from '../src/captureObject.mjs'
 import { stageDetailFetch } from '../src/stages/detailFetchStage.mjs'
 import { stageListFetch } from '../src/stages/listFetchStage.mjs'
@@ -92,12 +93,46 @@ describe('unit-capture-netguard', function() {
             assert.equal(probeFailText({ status: 'error', reason: 'timeout', message: curlMsg }), '逾時（timeout）')
             assert.equal(probeFailText({ status: 'error', httpCode: 407, message: curlMsg }), 'HTTP 407')
             assert.equal(probeFailText({}), '連線失敗')
+            // 轉址途中之 3xx 不是失敗原因:寫 reason 並附該碼
+            assert.equal(probeFailText({ status: 'error', reason: 'internal-address', httpCode: 302 }), '連線失敗（internal-address，轉址 HTTP 302 之後）')
+            assert.equal(probeFailText({ status: 'error', reason: 'timeout', httpCode: 301 }), '連線失敗（timeout，轉址 HTTP 301 之後）')
+            assert.equal(probeFailText({ status: 'error', httpCode: 399 }), '連線失敗（轉址 HTTP 399 之後）')
+            for (const c of [299, 400, 429, 503]) assert.equal(probeFailText({ status: 'error', reason: 'http-error', httpCode: c }), `HTTP ${c}`)
             const g = createNetGuard({ urls: ['https://a.test'], probe: async () => ({ reachable: false, message: '第一行\n第二行' }) })
             await g.check()
             assert.equal(g.describe(), 'a.test：不通（第一行 第二行）', '替身回多行訊息亦壓成一行')
             const real = createNetGuard({ urls: [DEAD_BASE], timeoutMs: 3000 })
             assert.equal((await real.check()).up, false)
             assert.equal(real.describe(), '127.0.0.1：不通（連線失敗（curl-error））')
+        })
+
+        it('連得上之判準(CAP-12):成功或已收到端點之 HTTP 狀態(含 4xx／5xx);407、轉址後下一跳失敗之 3xx、沒有狀態碼者不算', () => {
+            for (const r of [{ status: 'success' }, { status: 'success', httpCode: 0 }, { status: 'error', httpCode: 299 }, { status: 'error', httpCode: 400 }, { status: 'error', httpCode: 429 }, { status: 'error', httpCode: 503 }]) assert.equal(isProbeReachable(r), true, JSON.stringify(r))
+            for (const r of [{ status: 'error', httpCode: 407 }, { status: 'error', reason: 'internal-address', httpCode: 302 }, { status: 'error', reason: 'curl-error', httpCode: 300 }, { status: 'error', reason: 'timeout', httpCode: 399 }, { status: 'error', reason: 'curl-error' }, {}, null, undefined]) assert.equal(isProbeReachable(r), false, JSON.stringify(r))
+        })
+
+        it('真探測器:端點回轉址而下一跳連不上 → 不通(公用網路之登入頁、斷線於轉址途中);端點回 503 → 通', async () => {
+            // 只連本機:起點為本測試之伺服器,轉址之目標為未監聽之固定埠
+            const srv = http.createServer((req, res) => {
+                if (req.url.startsWith('/hop')) {
+                    res.writeHead(302, { location: `${DEAD_BASE}/login` })
+                    return res.end()
+                }
+                res.writeHead(503)
+                return res.end('x')
+            })
+            await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+            const base = `http://127.0.0.1:${srv.address().port}`
+            try {
+                const hop = createNetGuard({ urls: [`${base}/hop`], timeoutMs: 8000 })
+                assert.equal(await hop.confirmDown(), true)
+                assert.equal(hop.describe(), '127.0.0.1：不通（連線失敗（curl-error，轉址 HTTP 302 之後））')
+                const busy = createNetGuard({ urls: [`${base}/busy`], timeoutMs: 8000 })
+                assert.equal(await busy.confirmDown(), false)
+            }
+            finally {
+                await new Promise((resolve) => srv.close(resolve))
+            }
         })
 
         it('netProbeUrlsOf(傳 settings.capture):capture.network.probeUrls 為 null 時預設取 capture.services 三個端點基底之原點(去重;本系統本就使用);明給者照用(去重);[]＝不判斷', () => {
@@ -198,6 +233,14 @@ describe('unit-capture-netguard', function() {
             }, guard({ up: true, confirm: true }))
             await s3.run()
             assert.equal((await s3.sources.get('s1')).failCount, 1)
+            // 407(本機代理)與轉址途中之 3xx 不是來源之回應:照樣先確認網路
+            for (const code of [407, 302]) {
+                const s4 = env(async () => {
+                    throw new Error(`HTTP ${code}`)
+                }, guard({ up: true, confirm: true }))
+                await s4.run()
+                assert.equal((await s4.sources.get('s1')).failCount, 0, `HTTP ${code}`)
+            }
         })
     })
 

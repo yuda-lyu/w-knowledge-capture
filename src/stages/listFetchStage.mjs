@@ -14,18 +14,18 @@ import { stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchStepMsOf, res
 import { pickDueSources, recordSourceOutcome, recordSourceChainFail } from '../stores/sourcePolicy.mjs'
 import { normalizeFeedItems, filterFeedItems, admitFeedItems } from '../stores/ingestGate.mjs'
 import { httpCodeOf } from '../stores/fetchPolicy.mjs'
+import { isTargetReplyCode } from '../core/util/httpCode.mjs'
 import { netDownAtStart, netDownNow } from '../core/util/netGuard.mjs'
 
 /**
- * 來源抓取失敗是否可能出自本機網路:抓取／逾時類且訊息不含 HTTP 狀態(407 除外);契約不符(抓取器實作錯誤)不是
+ * 來源抓取失敗是否可能出自本機網路:抓取／逾時類且訊息不含目標之 HTTP 狀態(407、轉址途中之 3xx 不算;core/util/httpCode);契約不符(抓取器實作錯誤)不是
  *
  * @param {Object} outcome 輸入本輪結果 { ok, reason, error }
  * @returns {Boolean} 回傳是否須先確認網路
  */
 function sourceMayBeNetFailure(outcome) {
     if (outcome?.ok || outcome?.reason === 'contract-error') return false
-    const code = httpCodeOf({ message: outcome?.error })
-    return code === 0 || code === 407
+    return !isTargetReplyCode(httpCodeOf({ message: outcome?.error }))
 }
 
 /**

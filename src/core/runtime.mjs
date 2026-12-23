@@ -2,7 +2,7 @@
 //
 // 【為何獨立成純函數】這些值若散在各處推導,管線與外部監控會各算各的(如管線以 480 分跑、監控卻以 60 分判界)。
 //   收斂為一份結果,同時餵給管線(deadlineMs／鎖／開工標記)、外部監控(判界)與 info()(揭露)。
-// 【值有效性】數值鍵一律「有限且大於 0」,數字字串轉數;給了卻無效者視同未給並指名警告
+// 【值有效性】數值鍵一律「有限且大於 0」,十進位數字字串轉數(十六、八、二進位寫法無效);給了卻無效者視同未給並指名警告
 //   (否則字串 '60' 會使門檻成 '6060'、給 0 會被當成有效值)。
 // 【鎖之陳舊期限須涵蓋整輪】陳舊期限由持鎖者宣告(core/runnerPackage 之 acquireLock),他實例以它判定是否可接管,故須 ≥ 本輪最長可能耗時:
 //   排程上限＋5 分,或時間預算＋安全邊際＋5 分,兩者取大;只給 deadlineMs 時若仍取 60 分,長時執行 60 分後即被接管。
@@ -14,6 +14,7 @@
 import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import { deadlineMsOf, DEADLINE_MARGIN_MS } from './runnerPackage.mjs'
 // 設定值之顯示字串與設定合併之訊息同一份
 import { showSettingValue as show } from './settingsDefault.mjs'
@@ -26,17 +27,18 @@ const LOCK_STALE_DEFAULT_MS = 3600_000
 
 
 /**
- * 數值設定之有效性(執行期數值鍵之單一判準):有限且大於 0 者取值,數字字串轉數
+ * 數值設定之有效性(執行期數值鍵之單一判準):有限且大於 0 者取值,十進位數字字串轉數
+ *
+ * 判定取 wsemi isenum:字串去頭尾空白後須為十進位寫法(可帶正負號、小數點、科學記號);十六、八、二進位寫法('0x10' 等)無效
  *
  * @param {*} v 輸入設定值
  * @returns {Number} 回傳數值；無效(非數字、非有限、≤0、空字串、其他型別)時回傳 null
  * @example
- * console.log(positiveNumber('60'), positiveNumber(0), positiveNumber('abc'))
- * // => 60 null null
+ * console.log(positiveNumber('60'), positiveNumber(0), positiveNumber('abc'), positiveNumber('0x10'))
+ * // => 60 null null null
  */
 export function positiveNumber(v) {
-    const n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN)
-    return Number.isFinite(n) && n > 0 ? n : null
+    return isenum(v, { use: 'positive' }) ? Number(v) : null
 }
 
 

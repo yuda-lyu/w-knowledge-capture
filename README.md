@@ -157,7 +157,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | refetchRequestOf | doc, [o] | 下游(如摘要)回報「素材壞了」之退回重抓——抓取端之欄位(唯一寫法):回待抓(status new)、進瀏覽器佇列(類別 render)、 |
 | classifyFetch | f | 分流:一次全文抓取(或瀏覽器階梯)之結果 → 處置 |
 | isEnvFailure | s | 某階之失敗是否為本機環境問題(該方法本輪斷路,文件不計 tries) |
-| mayBeNetFailure | f | 失敗是否「可能出自本機網路」:沒有收到 HTTP 回應(無狀態碼或 407)、也不是內容判定或決定性分流——落帳計次前須先確認本機網路 |
+| mayBeNetFailure | f | 失敗是否「可能出自本機網路」:沒有收到目標之 HTTP 回應(無狀態碼、407,或轉址後下一跳失敗之 3xx)、也不是內容判定或決定性分流——落帳計次前須先確認本機網路 |
 | normalizeFeedItems | rawItems, o, o.ctx, [o.source], [o.fetcherId], [o.itemsPerSource] | 步驟①契約檢查:原始項目 → 正規化項目(欄位對應、批內去重、每來源上限截斷);非法項目進 invalid 留痕。 |
 | filterFeedItems | items, o, o.ctx, [o.source], [o.filter] | 步驟②業務過濾(預設放行):黑名單/日期窗這類「否決」政策——必須在占位入庫之前。 |
 | admitFeedItems | items, o, o.ctx, [o.source], [o.fetcher], [o.toRecord] | 步驟③去重占位＋入庫(seen.admit＝insertNew):沒抓過才放行,越下游每步越貴。 |
@@ -336,7 +336,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | overridablePrompt | custom, key, builtin, [o] | 可覆寫之 domain 成員(檔頭【覆寫之套用一份】):未覆寫即內建函數本身;覆寫者收原參數(經與內建同一之正規化 norm)＋末參數 ctx(o.ctxOf(builtin)), |
 | promptDomainOf | sigsByDomain | 提示詞之鍵 → 所屬 domain(檔頭【提示詞之鍵 → domain】;由各 domain 之 SIGS 推導,執行期件交 promptDomainConflicts 與 promptsForDomain) |
 | promptsForDomain | prompts, ownerOf, owner | 某 domain 之提示詞覆寫子集(只含給了者;交該 domain 之工廠之 opt.prompts) |
-| positiveNumber | v | 數值設定之有效性(執行期數值鍵之單一判準):有限且大於 0 者取值,數字字串轉數 |
+| positiveNumber | v | 數值設定之有效性(執行期數值鍵之單一判準):有限且大於 0 者取值,十進位數字字串轉數 |
 | limitMinOfDeadline | deadlineMs | 由整輪時間預算推回該輪之最長可能耗時(分):預算＋安全邊際(已開始之呼叫最多再跑到其自身 timeout) |
 | runtimeCfgOf | cfg | 交 resolveRuntime 之值(各總組裝同一份;只取 RUNTIME_CFG_KEYS) |
 | resolveRuntime | cfg, ctx | 解析執行期生效值(純函數;各總組裝之管線、開工標記與 info() 一律取用其結果;總組裝以 runtimeCfgOf 交 cfg 之值) |
@@ -411,7 +411,9 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | readJson | file, [fallback] | 讀 JSON 檔;讀不到或非法 JSON 回 fallback |
 | writeFileAtomic | file, text, [opt], [opt.retries], [opt.fallbackOverwrite] | 原子寫檔:先寫同目錄暫存檔再 rename(寫到一半中止不會留下半份檔案);rename 被暫時占用(EPERM／EBUSY／EACCES)時短重試, |
 | queueAge | rows, [field], [now] | 佇列積壓摘要:筆數與最舊者天數 |
-| probeFailText | r | 探測失敗之說明(一行):有 HTTP 碼寫碼,否則寫 reason——fetchWebByCurl 以靜默 curl 執行,連線失敗時 message 只是整串指令 |
+| isTargetReplyCode | code | 狀態碼是否代表已收到目標之 HTTP 回應(407 與 3xx 不算) |
+| probeFailText | r | 探測失敗之說明(一行):有 HTTP 碼寫碼(轉址途中之 3xx 不是失敗原因,寫 reason 並附該碼),否則寫 reason——fetchWebByCurl 以靜默 curl 執行,連線失敗時 message 只是整串指令 |
+| isProbeReachable | r | 探測結果是否代表端點自本機連得上:抓取成功,或已收到端點之 HTTP 狀態(含 4xx／5xx)。 |
 | createNetGuard | [opt], [opt.urls], [opt.timeoutMs], [opt.ttlMs], [opt.confirmMinMs], [opt.probe], [opt.now] | 建立本機網路判斷器 |
 | netProbeUrlsOf | [cap] | 預設探測端點:抓取器本就使用之端點基底(搜尋、學術 API 兩家)之原點——不另引第三方。capture.network.probeUrls 給了即用之 |
 | netDownAtStart | ctx, label | 子階段開工前之判斷(共用):不通 → WARN「本機網路不通」並回 true,呼叫端略過本段之網路工作 |
@@ -442,7 +444,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | jsonClone | v | JSON 深複本(JSON.parse(JSON.stringify(v));JSON 可表示之值——狀態、操作、設定之複本;函數與 undefined 之鍵略過、Date 成字串) |
 | cmp | a, b | 碼元序比較(排序用;不用 localeCompare:其結果隨地區與 ICU 版本而異,輸出須在各機器一致) |
 | unknownKeysProblem | obj, keys, [name] | 物件之不認得之鍵之問題(不拋錯之版本;checkKeys 之判準與字樣——「不認得之鍵」之訊息只此一種格式):物件之鍵(含值為 undefined 者)須在可用鍵內 |
-| canonOf | v | 值之正規化字串(物件之鍵排序、陣列保序、值為 undefined 之鍵略過;比對用——JSON.stringify 受鍵序影響,同一內容之兩份記錄可因寫入序不同而字串不同) |
+| canonOf | v | 值之正規化字串(物件之鍵排序、陣列保序;比對用——JSON.stringify 受鍵序影響,同一內容之兩份記錄可因寫入序不同而字串不同) |
 | sameValue | a, b | 兩值是否相同(正規化比較;canonOf) |
 | isDirectRun | metaUrl | 是否為直接執行(node &lt;該檔> …;被 import 時為 false):比對 process.argv[1] 與呼叫端之模組路徑之實際檔案(解符號連結;Windows 不分大小寫) |
 | csvCell | v | CSV 欄位跳脫(RFC 4180):含逗號、雙引號、換行者以雙引號包起,內含之雙引號加倍 |
@@ -676,7 +678,7 @@ fs.rmSync(workDir, { recursive: true, force: true }) //清掉示範用之目錄
 
 | 名稱 | 做什麼 |
 |---|---|
-| `makeProduced(o)` | 檢核並組出 `produced`。單一產出者:`{ v:1, stamp, stage, seat, provider, promptFp?, pkg, at }`;多步產出(給 `steps`):`{ v:1, stamp, stage, pkg, at, steps:[{ role, seat, provider, promptFp? }], failures:[{ role, seat, provider, type }] }`。拒絕未知鍵與缺必填;`stamp` 必明給(輪次外為 `null`);**不呼叫 AI 之寫入**(確定性修正等)單一產出者之 `seat` 與 `provider` 須**同時明給 `null`**(語意＝該次寫入無 AI 呼叫;兩鍵仍寫入、值為 `null`;只其一為 `null` 或缺省皆拒);`at` 未給取現在(機器本地時區,格式 `YYYY-MM-DDTHH:mm:ss±hh:mm`,與時鐘物件 `iso8()` 同;有時鐘者宜明給 `clock.iso8()`);輸入無效即拋 `invalid <名稱>: must be <種類描述>`(不含輸入值) |
+| `makeProduced(o)` | 檢核並組出 `produced`。單一產出者:`{ v:1, stamp, stage, seat, provider, promptFp?, pkg, at }`;多步產出(給 `steps`):`{ v:1, stamp, stage, pkg, at, steps:[{ role, seat, provider, promptFp? }], failures:[{ role, seat, provider, type }] }`。拒絕未知鍵與缺必填;`stamp` 必明給(輪次外為 `null`);**不呼叫 AI 之寫入**(確定性修正等)單一產出者之 `seat` 與 `provider` 須**同時明給 `null`**(語意＝該次寫入無 AI 呼叫;兩鍵仍寫入、值為 `null`;只其一為 `null` 或缺省皆拒);`at` 未給取現在(機器本地時區,格式 `YYYY-MM-DDTHH:mm:ss±hh:mm`,與時鐘物件 `iso8()` 同;有時鐘者宜明給 `clock.iso8()`);輸入無效即拋 `invalid <名稱>: must be <種類描述>`(不含輸入值);各層物件須為一般物件(wsemi `isPlainObj`:另一執行環境者亦收;陣列、類別實例、`Date`、`Map` 否)——讀取欄位時才拋錯之 Proxy 或存取器,其錯誤原樣外拋,不轉為此格式 |
 | `appendProduced(rec, produced, { max = 50 })` | 回傳 `{ produced, producedHistory, producedHistoryDropped }`:每次寫入追加一筆(舊→新,最末筆即 `produced`),超過 `max` 捨去最舊並累計捨去數;不改輸入。舊記錄(無 `produced`)從頭起算、不回填 |
 | `pkgIdOf(import.meta.url)` | 自模組位置往上找最近之 `package.json`,回 `name@version`(行程內快取);非 `file:` URL、祖先皆無、最近之 `package.json` 無法解析時回 `null`;傳入非 URL 字串即拋。**dist(UMD)**:Node 載入之 UMD 內 rollup 把 `import.meta.url` 改寫為該 dist 檔之 file URL,dist 位於套件目錄內,結果與原始碼下相同;瀏覽器載入之 UMD 取不到磁碟位置,回 `null` |
 | `createPromptFpCache({ onFail })` → `{ promptFpOf(role, { vocab, roleOpt }) }` | 提示詞指紋之輪次快取:一個實例＝一輪。指紋即評比機制之 `planBench(role, { vocab, roleOpt }).promptFp`(`benchPromptFpOf` 對該角色內建題組以現行詞彙組出之各頁提示詞),每輪每角色(每組詞彙)只算一次;角色無內建題組者回 `null`;算不出者回 `null` 並經 `onFail(roleId, error)` 告知一次。語意為「角色內建題組＋現行詞彙組出之提示詞」之指紋(提示詞版本),不是該次呼叫實際送出內容之指紋。**角色須與 `promptFpOf` 出自同一份本套件**(已定義之角色只被定義它的那份模組認得;巢狀安裝之兩份互不認得,`promptFpOf` 以 `invalid role` 拒收)。**經 dist(UMD)取用時**內建題組檔不在打包產物旁,內建角色之指紋回 `null`(`onFail` 告知題組檔讀取失敗);要有指紋請由 `src/` 深層路徑取用 |
@@ -743,7 +745,7 @@ npm i w-knowledge-capture
 3. **守門參數與原因**:Windows 上 Chromium 153 起,每啟動一個新的瀏覽器根行程,即以無效密碼替目前使用者呼叫一次 `LogonUser`(安全性紀錄 4625、錯誤密碼次數加 1);本機原則若為 10 分鐘內 10 次即鎖定帳號,而本套件的瀏覽器階梯每次啟動各是一個新根行程。w-playwright 因此於**每次啟動**之命令列恰給一串 `--disable-features=<Playwright 預設清單>,AutofillAiWalletPrivatePasses,<呼叫端自給者>`(停用該 Chromium 功能後不再發生),並以 `ignoreDefaultArgs` 去掉 Playwright 自帶的那一串(Chromium 對多串只取最後一串);不提供停用此守門之選項。守門之效果依 w-playwright 之說明所載,已於 Google Chrome 157、Microsoft Edge 157、Playwright 1.64.1 之完整 Chromium(皆無頭)驗證錯誤密碼次數增量為 0;其餘瀏覽器版本與有頭模式未驗證,Chrome 自動更新後請先依 w-playwright 之說明確認,再連續執行會啟動 Chrome 之工作。
 4. **不支援之環境變數**:`PWDEBUG`(inspector 模式之值)與 `SELENIUM_REMOTE_URL` 會使守門失效,w-playwright 一律拒絕啟動;子行程繼承行程環境,故執行本套件的行程不得設定它們。
 5. **執行期登入守門(選用)**:環境變數 `W_PLAYWRIGHT_LOGON_GUARD` 設為非空且非 `0`／`false` 時,w-playwright 於每次啟動真 Chrome／Edge／完整 Chromium 之前讀目前使用者之錯誤密碼次數,≥1 即拒絕啟動(只應在 Windows 開啟;細節見 w-playwright 之說明)。
-6. **啟動被拒或失敗之處置**:w-playwright 之錯誤訊息為固定詞彙(`browser launch failed`、`browser launch timed out`、`unsupported environment`、`logon guard` 等,不含 Playwright 原錯誤之命令列與路徑);瀏覽器階梯將之判為**環境失敗**——該方法本輪斷路、可救件延後、不計失敗次數,與 Chrome 未安裝同一處置(判定在 `isEnvFailure`)。
+6. **啟動被拒或失敗之處置**:w-playwright 之錯誤訊息為固定詞彙(`browser launch failed`、`browser launch timed out`、`unsupported environment`、`logon guard` 等,不含 Playwright 原錯誤之命令列與路徑);w-fetch-web 之失敗結果另帶 `launchCode`。瀏覽器階梯將之判為**環境失敗**——該方法本輪斷路、可救件延後、不計失敗次數,與 Chrome 未安裝同一處置(判定在 `isEnvFailure`)。
 
 ### OpenAlex API 金鑰與 429
 
@@ -933,7 +935,7 @@ createKnowledgeCapture({
 - 失敗不作廢窗口:`min(發現間隔, 3 小時)` 後再試;不退回關鍵詞抽取。本機網路不通時不算 AI 之失敗。
 - **整組置換**:`cfg.aiAdapter` 給一個具 `callJson(prompt, check, { spec, budgetMs?, shouldStop? })` 之物件,回傳 `{ ok, data, error, providerId, attempts, skipped, errors }`;`validateSeats`、`drainStats` 選用。下游總組裝另需其他函數者(如工作流入口之 `getWkf`／`seatSpec`)以 `checkAiAdapter(aiAdapter, { need })`／`buildAiAdapter({ …, need })` 宣告(預設只需 `callJson`,字樣不變);宣告了 `need` 時內建調度層亦須具之(如漏開 `workflow` 即於組裝期拋錯)。
 - **安裝端之資產以建構選項給**(`createAiAdapter({ ai, …, providerPick, exes, persistStore, usageCounter })`;不進 `ai` 段之 schema——下游套件恆以席位呼叫,不收供應商池之設定):`providerPick` 為可用池(只展開所列、依序;席位引用未列者啟動期附「未列於 ai.providerPick」)、`exes` 為逐 kind 之 CLI 執行檔路徑、`persistStore`(`{ get, set }`)為游標與冷卻之跨行程持久層、`usageCounter`(`{ onEvent, today }`)為逐日用量——檔名與落點屬安裝端;未給即行程內。`aiUsageToday()` 回今日用量與 `chain`(可用條目依序之「id×金鑰數」)、`providers`(`{ id, kind }`,不帶金鑰)、`skipped`(缺金鑰而停用者);能力預篩後無條目可送之失敗另帶 `oversize: true`。本層為四套件之獨立組裝與下游總組裝共用之唯一實作(下游以 `buildAiAdapter` 建同一實作)。
-- **回覆取最後一段合格之 JSON**:`callJson` 把回覆中之完整 JSON 片段由後往前交 `check`,取第一段 `check(d) === true` 者(`pickJsonReply`;`check` 回字串＝不合格之原因,記入 `errors`)。模型先回一段、再寫「更正如下」回完整一段時取後者;前言之括號(「依意見 [3]」)與尾隨說明之小片段由 `check` 篩掉——**故 `check` 須驗到項目之形狀**(只驗「是陣列」會取到尾隨之 `[3]`)。全部不合格即換下一家;多段皆不合格時原因註明段數與末段之原因。`jsonFragmentsOf`／`pickJsonReply` 亦具名匯出,自建調度層可用同一判準。輸出契約為「含固定鍵之物件(可能被包一層)」之多棒工作流,各棒之解析用 `pickKeyedJson(text, keys, accept, { looseParse })`:自每個 `{` 起配對(雙／單引號皆為字串)、只收含任一 `keys` 之物件(其內不另列;不含鍵之外包物件往內找)、JSON 不成時以呼叫端注入之寬鬆解析(如 JSON5 之 `parse`;本套件不依賴之)再試,選取規則與 `pickJsonReply` 同一份(由後往前取第一個 `accept(物件) === true` 者;皆不合格取最後一個含鍵者;無則 `null`);不去 ANSI 與 code fence。
+- **回覆取最後一段合格之 JSON**:`callJson` 先去除回覆之終端控制序列(色碼、清行、游標移動與顯隱、標題等)與 code fence,再把其中之完整 JSON 片段由後往前交 `check`,取第一段 `check(d) === true` 者(`pickJsonReply`;`check` 回字串＝不合格之原因,記入 `errors`)。模型先回一段、再寫「更正如下」回完整一段時取後者;前言之括號(「依意見 [3]」)與尾隨說明之小片段由 `check` 篩掉——**故 `check` 須驗到項目之形狀**(只驗「是陣列」會取到尾隨之 `[3]`)。全部不合格即換下一家;多段皆不合格時原因註明段數與末段之原因。`jsonFragmentsOf`／`pickJsonReply` 亦具名匯出,自建調度層可用同一判準。輸出契約為「含固定鍵之物件(可能被包一層)」之多棒工作流,各棒之解析用 `pickKeyedJson(text, keys, accept, { looseParse })`:自每個 `{` 起配對(雙／單引號皆為字串)、只收含任一 `keys` 之物件(其內不另列;不含鍵之外包物件往內找)、JSON 不成時以呼叫端注入之寬鬆解析(如 JSON5 之 `parse`;本套件不依賴之)再試,選取規則與 `pickJsonReply` 同一份(由後往前取第一個 `accept(物件) === true` 者;皆不合格取最後一個含鍵者;無則 `null`);不去終端控制序列與 code fence(字串值之內容原樣)。
 - **高頻呼叫之機制(預設全關,抓取不用;供下游套件如批次摘要開啟)**:未開時行為、結果形狀與錯誤字樣皆與上述相同。
   | 機制 | 開法 | 效果 |
   |---|---|---|
@@ -1167,6 +1169,14 @@ const newIds = report.stages[0].result.detail.listFetch.detail.newIds   //本輪
 
 ### 其他
 
+- **連到內網位址之失敗**(w-fetch-web 之 `internal-address`)由一輪即終態(`deadClass` 為 `invalid`)改為重試(類別 `internal-address`,退避、試滿 `capture.articles.maxTries` 才 dead):w-fetch-web 1.0.103 起,公開網址轉到內網、網域被 DNS 或 hosts 擋成本機位址者亦回此值,可能是本機網路環境而非網址無效。計次前另先確認本機網路。
+- **「已收到回應」之判準**:轉址後下一跳失敗者,失敗結果仍帶先前之 3xx;此類不再視為已收到目標之回應——補全文與來源計帳於計次前先確認本機網路,本機網路探測(`netGuard`)亦不視為連得上(修前皆視為網路通)。
+- **瀏覽器環境失敗之判定**另讀 w-fetch-web 之 `launchCode`(有值即環境失敗);Camofox server 起得來而其瀏覽器起不來者(`tab creation failed`)亦判為環境失敗,同一字首而為導航失敗者(目標網站之問題)不是。依賴下限升至 w-fetch-web ^1.0.103。
+- **值之比對**(`canonOf`、`sameValue`)對無 JSON 表示之值改與 `JSON.stringify` 一致:陣列內之 `undefined`、函數、Symbol 與空位記為 `null`(修前記為空白),物件內值為函數、Symbol 之鍵略去(修前記為字樣 `undefined`;值為 `undefined` 之鍵照舊略去)。故 `[undefined]` 與 `[null]` 相同而與 `[]` 不同(修前相反),處置帳之回退防護(`rollbackPlanOf`)不再把「含此類值而存入帳檔後未被改動」者判為衝突。**已存之鍵與指紋**:輸入為 JSON 可表示之值者(自檔案、資料庫讀出或經 JSON 複製者)輸出逐字不變,以之算出並存下者照舊有效、不須重算;只有直接以含上述值之記憶體內物件算出並存下者須重算。
+- **模型回覆之清理**(`callJson`、`pickJsonReply`、`jsonFragmentsOf`)改以 node 內建之 `util.stripVTControlCharacters` 去除 ESC 起頭之終端控制序列(修前只去色碼):回覆夾有清行、游標、標題等序列者,修前其後合格之 JSON 會遺失而判不合格,今可取得;字串值內之原始控制序列一併去除,以跳脫寫出者(`\u001b…`)與單一字元之 `U+009B` 不動。已知限制:該內建函數不認得少數無參數或只帶中介字元之序列(如 `ESC[!p`、`ESC[ q`、`ESC[X`),其後之 JSON 仍會遺失(同修前);未終止之標題序列會一直去到其後第一個 BEL 或 ST,其間之 JSON 一併遺失(修前可取得);ESC 緊接數字陣列(`ESC[1,2]`)時,陣列之開頭會被當成序列去除。`pickKeyedJson` 不變(不去)。
+- **一般物件之判定**(`makeProduced`、`appendProduced`)改取 wsemi `isPlainObj`:另一執行環境(vm、iframe)之一般物件、帶 `Symbol.toStringTag` 之一般物件、`arguments` 物件,以及原型被改為 `null` 或 `Object.prototype` 之內建物件由拒收改為收(`appendProduced` 之 `opt` 為此類物件時其 `max` 生效;`arguments` 物件放在 `producedHistory` 內者改為外拋複製失敗之錯誤);取原型時即拋錯之 Proxy 由外拋其錯誤改為以固定訊息拒收(`opt` 則視為未給);讀取任一欄位皆拋錯之 Proxy 則相反,由以固定訊息拒收改為外拋其錯誤;只在列舉鍵或讀取個別欄位時拋錯者(拋錯之存取器等)照舊外拋。`promptFpOf` 之快取鍵同改:另一執行環境之物件改為可快取,取原型時即拋錯者改為不快取而照算(修前外拋),其餘不變。
+- **執行期數值鍵**(`scheduleLimitMin`、`deadlineMs`、`lockStaleMs`;`positiveNumber`)之字串只收十進位寫法:十六、八、二進位寫法(`'0x3c'` 等)視同未給並列警告(修前轉為數字)。
+- **評比**(`runBench`、`runAreaBench`)之某一模型拋出未預期之錯誤時,尚未開始之模型不再開始(修前其餘照跑、繼續送出呼叫而結果已不回傳);併發上限、結果之序與一般之呼叫失敗(記入結果、不中斷)不變。
 - **須搭配 w-dispatch-ai 含冷卻紀錄新格式之版本(1.0.85 之後之發布)同一次升版**(共用同一 `persistStore` 之全部套件亦同):冷卻紀錄由時間戳數字改為 `{ at, n, reason }`、另有持久連敗 `failStreak`;舊版遞補層讀到新格式即當過期刪除,舊版健康層讀到新格式恆判未冷卻而寫回數字——混用即互相覆寫。升版前之數字紀錄讀入視為 n 1(資料遷移)。
 - **健康降序改由遞補層持久計數、本層只觀察**(`ai.healthStreak` → w-dispatch-ai `coolAfterFails`):①連敗跨行程累計(修前以行程為界);②`createProviderHealth` 不再寫 store,`onCool`／`onHealth` 由遞補層之 `cooled`(reason `streak`)驅動(欄位同前:`providerId`、`streak`、`errorType`、`error`〔120 字〕、`keys`〔多金鑰且每把皆試過〕);③`health.snapshot().streak[id].n` 為遞補層之持久連敗(只列本行程觀察過且 > 0 者);④`ai.cooldownMs` 為 0 時不計連敗、無回呼(修前照常計數與回呼);⑤零嘗試之組盡(全部額度略過)不再計為 `exec` 連敗;⑥已在冷卻視窗內之條目再觸發只更新時刻(所有寫者一律如此)。
 - **`callJson` 之歸類**:①不再以呼叫端此刻之 `shouldStop` 回頭把末家之真失敗改判 `skipped`(修前為 `skipped:true`,今照計失敗;請以 `budgetMs` 給剩餘時間,被封頂者經遞補層判 `budget`);②逐次 `budgetMs` 為 0 或負數即「已無時間」(不送出、`skipped`;修前改用鏈預算照送),數字字串照用、小數取整;③本機網路不通改經遞補層之 `envDown` 判定,結果另帶 `netDown: true`(遞補層之等待上限 5 秒且以剩餘預算封頂,逾時視同通);④`attempts` 計入 `budget-cut`／`context-too-long`;⑤`errors`／`drainStats` 之被封頂者記 `budget-cut`(修前記 `timeout`);⑥席位 `budgetMs`(設定值)非正整數(如 0.5、1500.7)視為未給(`callJson` 與 `seatSpec`;修前照用);⑦`callJsonShapeOf` 之失敗形狀於輸入帶 `netDown: true` 時另帶 `netDown: true`。

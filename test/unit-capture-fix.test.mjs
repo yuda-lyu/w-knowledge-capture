@@ -59,7 +59,9 @@ describe('unit-capture-fix', function() {
             assert.deepEqual([c({ reason: 'http-error', httpCode: 407 }).action, c({ reason: 'http-error', httpCode: 407 }).cls], ['retry', 'http-transient'])
         })
 
-        it('mayBeNetFailure:無 HTTP 回應者(連線、逾時、瀏覽器錯)須先確認網路;有 HTTP 狀態(407 除外)或內容判定者不必', () => {
+        it('mayBeNetFailure:無 HTTP 回應者(連線、逾時、瀏覽器錯)須先確認網路;收到目標之 HTTP 狀態(407、轉址途中之 3xx 不算)或內容判定者不必;連到內網位址者須先確認', () => {
+            for (const f of [{ reason: 'curl-error', httpCode: 302 }, { reason: 'timeout', httpCode: 301 }, { reason: 'internal-address' }, { reason: 'internal-address', httpCode: 302 }]) assert.equal(mayBeNetFailure(f), true, JSON.stringify(f))
+            for (const f of [{ reason: 'curl-error', httpCode: 200 }, { reason: 'http-error', httpCode: 400 }]) assert.equal(mayBeNetFailure(f), false, JSON.stringify(f))
             for (const f of [{ reason: 'curl-error' }, { reason: 'timeout' }, { reason: 'playwright-error' }, { reason: 'cli-timeout' }, { reason: 'fetch-error' }, { reason: 'http-error', httpCode: 407 }]) assert.equal(mayBeNetFailure(f), true, JSON.stringify(f))
             for (const f of [{ reason: 'http-error', httpCode: 503 }, { reason: 'paywall' }, { reason: 'too-short' }, { reason: 'pdf' }, { reason: 'mojibake' }, { reason: 'redirect' }]) assert.equal(mayBeNetFailure(f), false, JSON.stringify(f))
         })

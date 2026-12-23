@@ -92,6 +92,7 @@ import * as stockLedgerNs from './core/stores/stockLedger.mjs'
 import * as jsonlNs from './core/util/jsonl.mjs'
 import * as fileIoNs from './core/util/fileIo.mjs'
 import * as queueAgeNs from './core/util/queueAge.mjs'
+import * as httpCodeNs from './core/util/httpCode.mjs'
 import * as netGuardNs from './core/util/netGuard.mjs'
 import * as stageReserveNs from './core/util/stageReserve.mjs'
 import * as textNs from './core/util/text.mjs'
@@ -175,6 +176,7 @@ export * from './core/stores/stockLedger.mjs'
 export * from './core/util/jsonl.mjs'
 export * from './core/util/fileIo.mjs'
 export * from './core/util/queueAge.mjs'
+export * from './core/util/httpCode.mjs'
 export * from './core/util/netGuard.mjs'
 export * from './core/util/stageReserve.mjs'
 export * from './core/util/text.mjs'
@@ -203,7 +205,7 @@ const NAMESPACES = [
     benchKitNs, benchRolesNs, areaBenchNs, promptFpNs,
     reviveDocsNs, refetchSourcesNs, docStockFixNs, rejectsNs, logContractNs, browserHygieneNs, runSummaryNs, provenanceNs, runnerPackageNs,
     kernelNs, assemblyKitNs, promptsNs, runtimeNs, dirsNs, vocabDefaultNs, vocabKitNs, docPolicyNs, docTextsNs, noteFieldsNs, frontierPolicyNs, holdsNs, stockLedgerNs, jsonlNs,
-    fileIoNs, queueAgeNs, netGuardNs, stageReserveNs, textNs, valuesNs, cliNs, tableNs, webNs, recordsNs, patternsNs, injectablesNs, entryNs,
+    fileIoNs, queueAgeNs, httpCodeNs, netGuardNs, stageReserveNs, textNs, valuesNs, cliNs, tableNs, webNs, recordsNs, patternsNs, injectablesNs, entryNs,
 ]
 
 /**

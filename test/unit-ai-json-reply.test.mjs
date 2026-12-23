@@ -1,13 +1,13 @@
 // unit-ai-json-reply.test.mjs — 模型回覆之 JSON 抽取(core/ai/jsonReply):取「最後一段合格」之完整 JSON
 // 規則(出自 core/ai/jsonReply 檔頭):
-//   ①片段:去 ANSI 色碼與 code fence → 整段可解析即唯一一段 → 否則於頂層以括號配對(字串與跳脫感知)取完整片段;閉合而解析失敗者整段略過、
+//   ①片段:去 ESC 起頭之終端控制字元序列(色碼、清行、游標、標題等,非只色碼;單一字元之 U+009B 保留)與 code fence → 整段可解析即唯一一段 → 否則於頂層以括號配對(字串與跳脫感知)取完整片段;閉合而解析失敗者整段略過、
 //     自其後續找;未閉合者為截斷之尾段(其後不再找,其內之元素不另當作一段);只收物件與陣列
 //   ②合格:候選由後往前,取第一段 check(d) === true 者——模型先回一段、再「更正如下」回完整一段時取後者;前言之括號與尾隨說明之小片段由 check 篩掉;
 //     check 回字串＝不合格之原因,回其他值或拋錯亦不合格;皆不合格即不合格(原因註明段數與末段之原因)
 //   ③截斷放行(opt.acceptTruncated:true):截斷之尾段以 salvageTruncatedArray 搶救(只收前段完整之頂層物件元素),救得回即為最後一段;未開不搶救
 //   ④取後者之代價:check 只驗「是陣列」時,尾隨說明之小片段(如「見 [3]」)會被取——呼叫端之 check 須驗到項目之形狀
 //   ⑤含鍵物件(pickKeyedJson):自每個「{」起以大括號配對(雙／單引號皆為字串、跳脫感知)取完整物件;JSON.parse 不成即以注入之寬鬆解析
-//     (opt.looseParse)再試;為物件且含任一指定鍵者為一個候選(其內不另列),不含鍵者往其內找;未閉合之「{」不中止掃描;不去 ANSI 與 code fence
+//     (opt.looseParse)再試;為物件且含任一指定鍵者為一個候選(其內不另列),不含鍵者往其內找;未閉合之「{」不中止掃描;不去終端控制字元序列與 code fence
 //   ⑥選取與 pickJsonReply 同一規則:由後往前取第一個 accept(物件) === true 者(拋錯視同不合格);未給 accept 或皆不合格取最後一個含鍵者;無含鍵者回 null
 // 執行:自套件根 npx mocha test/unit-ai-json-reply.test.mjs(純函數;不連網路、不呼叫真 AI、不寫檔)
 
@@ -44,6 +44,22 @@ describe('unit-ai-json-reply', function() {
             assert.deepEqual(f.fragments.map((x) => x.value), [[{ index: 1 }]])
             const { start, end } = f.fragments[0]
             assert.equal(f.text.slice(start, end + 1), '[{"index":1}]')
+        })
+
+        it('色碼以外之終端控制字元序列亦剝除:清行、游標顯隱與移動、冒號式色碼、視窗標題,在 JSON 之前、之間、之後或字串值之內皆不礙取段', () => {
+            const BEL = String.fromCharCode(7)
+            for (const [name, seq] of [['清行', '[2K'], ['清至行尾', '[K'], ['清螢幕', '[2J'], ['隱藏游標', '[?25l'], ['顯示游標', '[?25h'], ['移至行首', '[1G'], ['上移', '[1A'], ['冒號式色碼', '[38:5:1m'], ['視窗標題', `]0;標題${BEL}`]]) {
+                const s = `${ESC}${seq}`
+                const head = jsonFragmentsOf(`${s}[{"index":1}]`)
+                assert.deepEqual([head.text, head.fragments.map((x) => x.value), head.truncatedAt], ['[{"index":1}]', [[{ index: 1 }]], -1], `${name}:之前`)
+                const both = jsonFragmentsOf(`${s}[{"index":1}]${s}\n更正：${s}[{"index":2}]${s}`)
+                assert.deepEqual([both.fragments.map((x) => x.value), both.truncatedAt], [[[{ index: 1 }], [{ index: 2 }]], -1], `${name}:之間與之後`)
+                assert.deepEqual(jsonFragmentsOf(`[{"index":1,"v":"甲${s}乙"}]`).fragments.map((x) => x.value), [[{ index: 1, v: '甲乙' }]], `${name}:字串值之內`)
+                const r = pickJsonReply(`${s}${s}[{"index":7}]${s}`, byIndex)
+                assert.deepEqual([r.ok, r.data, r.count], [true, [{ index: 7 }], 1], `${name}:pickJsonReply`)
+            }
+            // 對照:JSON 內以跳脫寫出者為資料,不動
+            assert.deepEqual(jsonFragmentsOf('[{"index":1,"v":"\\u001b[2K"}]').fragments[0].value, [{ index: 1, v: `${ESC}[2K` }])
         })
 
         it('未閉合者為截斷之尾段:記其起點、其後不再找、其內完整之元素不另當作一段;其前之完整片段照收', () => {
@@ -133,6 +149,20 @@ describe('unit-ai-json-reply', function() {
             const r = pickJsonReply(t, strict, { acceptTruncated: true })
             assert.deepEqual([r.ok, r.reason], [false, '須為外包物件 { ops }'])
             assert.equal(Array.isArray(pickJsonReply(t, loose, { acceptTruncated: true }).data), true)
+        })
+    })
+
+    describe('只去 ESC 起頭之控制序列(規則①)', function() {
+
+        it('字串值內之單一字元 U+009B 與其後之英數字原樣保留;與 ESC 起頭之序列並存時只去後者;不礙取段', () => {
+            const C1 = '\u009b'
+            const valueOf = (t) => {
+                const r = pickJsonReply(t, byIndex)
+                return r.ok ? r.data[0].v : r.error
+            }
+            assert.equal(valueOf(`[{"index":1,"v":"${C1}2026 年"}]`), `${C1}2026 年`)
+            assert.equal(valueOf(`[{"index":1,"v":"Home ${C1}News"}]`), `Home ${C1}News`)
+            assert.equal(valueOf(`${ESC}[2K${C1}2K說明 [{"index":1,"v":"${ESC}[31m甲${ESC}[0m${C1}5"}]`), `甲${C1}5`)
         })
     })
 
@@ -227,6 +257,15 @@ describe('unit-ai-json-reply', function() {
             assert.deepEqual(pickKeyedJson('```json\n{"ops":[1]}\n```', ['ops']), { ops: [1] })
             assert.deepEqual(pickKeyedJson('{"text":"見 ```json 之例","ops":[]}', ['ops']).text, '見 ```json 之例', '字串值之 fence 字樣原樣')
             assert.deepEqual(pickKeyedJson('\u001b[32m{"ops":[1]}\u001b[0m', ['ops']), { ops: [1] })
+            // 規則⑤:pickKeyedJson 不去終端控制字元序列(清行等亦然)——寬鬆解析收到之原文與字串值原樣
+            assert.deepEqual(pickKeyedJson(`${ESC}[2K{"ops":[1]}${ESC}[K`, ['ops']), { ops: [1] })
+            const raws = []
+            const looseParse = (raw) => {
+                raws.push(raw)
+                return { ops: [], text: raw.slice(9, 15) }
+            }
+            const kept = pickKeyedJson(`{"text":"甲${ESC}[2K乙","ops":[]}`, ['ops'], undefined, { looseParse })
+            assert.deepEqual([raws, kept.text], [[`{"text":"甲${ESC}[2K乙","ops":[]}`], `甲${ESC}[2K乙`])
             assert.equal(pickKeyedJson(null, ['ops']), null)
             assert.equal(pickKeyedJson(undefined, ['ops']), null)
             assert.deepEqual(pickKeyedJson({ toString: () => '{"ops":[3]}' }, ['ops']), { ops: [3] })

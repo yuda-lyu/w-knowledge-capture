@@ -23,13 +23,16 @@
 // 依《輸入參數之檢測機制》:本檔各函數之輸入皆為必須參數,無效即同步拋出 Error,先於任何輸出;訊息格式 `invalid <名稱>: must be <種類描述>`
 // (V19),不回顯輸入值(K9;未知鍵之訊息帶鍵名——程式識別字而非資料值,需據以改正誤拼)。opt(appendProduced 之 max)給了而不合者視為未給、改用預設(K3)。
 // 數字類(席號、max、捨去數)收數字字串並轉為數字後使用(K4、K7),布林不當數字(K5)。
+// 【一般物件】取 wsemi isPlainObj(只看原型):另一執行環境(vm、iframe)之一般物件、帶 Symbol.toStringTag 之一般物件皆收;陣列、Date、Map、
+//   類別實例與判型時拋錯者(已撤銷之 Proxy、getPrototypeOf 陷阱拋錯)皆否,以固定訊息拒收(opt 則視為未給)。
+//   已知限制:判為一般物件而於列舉鍵或讀取欄位時才拋錯者(如 ownKeys 陷阱、拋錯之存取器),其錯誤原樣外拋,不轉為上列訊息格式。
 //
 // 【node 內建模組一律無前綴引用(fs、path、url)】與 toolg/gDistRollup.mjs 之 external 寫法一致(見該檔盤點原則 2)。
 
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import istimeTZ from 'wsemi/src/istimeTZ.mjs'
@@ -64,18 +67,6 @@ const MSG_AT = 'a local-time ISO string YYYY-MM-DDTHH:mm:ss±hh:mm'
 const MSG_FP = 'a 16-character lowercase hex string'
 const MSG_SEAT_NO = 'a non-negative integer'
 const MSG_PKG = 'a package id \'name@version\''
-
-/**
- * 一般物件(原型為 Object.prototype 或 null;陣列、Date、Map、類別實例皆否)
- *
- * @param {*} v 輸入任意值
- * @returns {Boolean} 回傳是否為一般物件
- */
-function isPlain(v) {
-    if (!isobj(v)) return false
-    const proto = Object.getPrototypeOf(v)
-    return proto === Object.prototype || proto === null
-}
 
 /**
  * 給了(undefined 與 null 為未給;其餘含 0、false、空字串皆為給了)
@@ -140,7 +131,7 @@ function isLocalIso(v) {
  * @throws {Error} 不合時拋出(第一個無效處)
  */
 function producedOf(o, name, strict) {
-    if (!isPlain(o)) bad(name, 'must be a plain object')
+    if (!isPlainObj(o)) bad(name, 'must be a plain object')
     for (const k of Object.keys(o)) {
         if (!KEYS_ALL.includes(k)) bad(`${name}.${k}`, 'unknown key')
     }
@@ -187,7 +178,7 @@ function producedOf(o, name, strict) {
         if (!isarr(o.steps) || o.steps.length === 0) bad(`${name}.steps`, 'must be a non-empty array')
         ordered.steps = o.steps.map((s, i) => {
             const at = `${name}.steps[${i}]`
-            if (!isPlain(s)) bad(at, 'must be a plain object')
+            if (!isPlainObj(s)) bad(at, 'must be a plain object')
             for (const k of Object.keys(s)) if (!KEYS_STEP.includes(k)) bad(`${at}.${k}`, 'unknown key')
             if (!isTextual(s.role)) bad(`${at}.role`, 'must be a non-empty string')
             const seat = seatNoOf(s.seat, `${at}.seat`)
@@ -198,7 +189,7 @@ function producedOf(o, name, strict) {
         if (given(o.failures) && !isarr(o.failures)) bad(`${name}.failures`, 'must be an array')
         ordered.failures = (given(o.failures) ? o.failures : []).map((f, i) => {
             const at = `${name}.failures[${i}]`
-            if (!isPlain(f)) bad(at, 'must be a plain object')
+            if (!isPlainObj(f)) bad(at, 'must be a plain object')
             for (const k of Object.keys(f)) if (!KEYS_FAILURE.includes(k)) bad(`${at}.${k}`, 'unknown key')
             if (!isTextual(f.role)) bad(`${at}.role`, 'must be a non-empty string')
             const seat = seatNoOf(f.seat, `${at}.seat`)
@@ -291,9 +282,9 @@ export function makeProduced(o) {
 export function appendProduced(rec, produced, opt = {}) {
 
     //check
-    if (!isPlain(rec)) bad('rec', 'must be a plain object')
+    if (!isPlainObj(rec)) bad('rec', 'must be a plain object')
     const next = producedOf(produced, 'produced', true)
-    if (!isPlain(opt)) {
+    if (!isPlainObj(opt)) {
         opt = {}
     }
     const max = iseint(opt.max, { use: 'count', min: 1 }) ? Number(typeof opt.max === 'string' ? opt.max.trim() : opt.max) : PRODUCED_HISTORY_MAX
@@ -302,7 +293,7 @@ export function appendProduced(rec, produced, opt = {}) {
     if (given(rec.producedHistory)) {
         if (!isarr(rec.producedHistory)) bad('rec.producedHistory', 'must be an array')
         history = rec.producedHistory.map((h, i) => {
-            if (!isPlain(h)) bad(`rec.producedHistory[${i}]`, 'must be a plain object')
+            if (!isPlainObj(h)) bad(`rec.producedHistory[${i}]`, 'must be a plain object')
             return structuredClone(h)
         })
     }
@@ -346,7 +337,7 @@ function readPkgFile(file) {
     catch {
         return { kind: 'bad' }
     }
-    if (isPlain(j) && isTextual(j.name) && isTextual(j.version)) return { kind: 'id', id: `${j.name}@${j.version}` }
+    if (isPlainObj(j) && isTextual(j.name) && isTextual(j.version)) return { kind: 'id', id: `${j.name}@${j.version}` }
     return { kind: 'none' }
 }
 

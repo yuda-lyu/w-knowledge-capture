@@ -213,17 +213,32 @@ export function checkKeys(obj, keys, name) {
 }
 
 /**
- * 值之正規化字串(物件之鍵排序、陣列保序、值為 undefined 之鍵略過;比對用——JSON.stringify 受鍵序影響,同一內容之兩份記錄可因寫入序不同而字串不同)
+ * 值之正規化字串(物件之鍵排序、陣列保序;比對用——JSON.stringify 受鍵序影響,同一內容之兩份記錄可因寫入序不同而字串不同)
+ *
+ * 無 JSON 表示之值(undefined、函數、Symbol)之處置同 JSON.stringify:為物件之值者略過該鍵,為陣列之元素者(含空位)記為 null——
+ *   故 [undefined] 與 [null] 相同而與 [] 不同,由一般物件、陣列與原始值組成之值,與其經 JSON 存讀後之複本相同
+ *   (例外:自帶 toJSON 或 Symbol.toStringTag 之物件、Buffer、TypedArray、帶自有欄位之 Error,不保證相同)
+ *   (JSON 可表示之值之輸出為已存檔之內容指紋之依據,改本函數時其輸出須逐字不變)
  *
  * @param {*} v 輸入任意值(JSON 可表示者)
- * @returns {String} 回傳正規化字串
+ * @returns {String|undefined} 回傳正規化字串;v 本身無 JSON 表示時回 undefined(同 JSON.stringify)
  * @example
  * console.log(canonOf({ b: [2, 1], a: 'x', c: undefined }))
  * // => {"a":"x","b":[2,1]}
+ *
+ * console.log(canonOf([undefined, 1]), canonOf([]))
+ * // => [null,1] []
  */
 export function canonOf(v) {
-    if (isarr(v)) return `[${v.map(canonOf).join(',')}]`
-    if (isobj(v)) return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonOf(v[k])}`).join(',')}}`
+    if (isarr(v)) return `[${Array.from(v, (x) => canonOf(x) ?? 'null').join(',')}]`
+    if (isobj(v)) {
+        const parts = []
+        for (const k of Object.keys(v).sort()) {
+            const c = canonOf(v[k])
+            if (c !== undefined) parts.push(`${JSON.stringify(k)}:${c}`)
+        }
+        return `{${parts.join(',')}}`
+    }
     return JSON.stringify(v)
 }
 

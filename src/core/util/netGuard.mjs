@@ -3,7 +3,7 @@
 // 【為何需要】斷網時若逐篇照常分流計次:文章試滿判 dead、來源連敗停用、線索 2 輪即永久 failed、
 //   AI 批次連續失敗而出隊——「網路問題」被記成「對象有問題」。故需要一個本機網路是否可用之確定性判準。
 // 【判準】探測一組固定端點(預設為抓取器本就使用之 API／搜尋端點,不另引第三方;settings.capture.network.probeUrls 可改):
-//   任一端點回 HTTP 狀態(含 4xx／5xx;407 代理須驗證除外)＝網路通;全部連線失敗／逾時＝不通。以失敗比例推斷屬機率判斷,不採。
+//   任一端點回 HTTP 狀態(含 4xx／5xx;407 代理須驗證、轉址後下一跳失敗之 3xx 除外)＝網路通;全部連線失敗／逾時＝不通。以失敗比例推斷屬機率判斷,不採。
 // 【兩種詢問】check():開工前,結果快取 ttlMs(預設 60 秒);confirmDown():計次之前——距上次探測逾 confirmMinMs(預設 15 秒)即強制重探,
 //   不沿用「通」之快取(剛斷網那一段不可因快取而照樣計次)。
 // 【能證明／不能證明】能證明:探測當下這幾個端點自本機是否連得上。不能證明:其他網站之可達性(站台自身故障另由分流與退避處理)、
@@ -14,9 +14,10 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import fetchWebByCurl from 'w-fetch-web/src/fetchWebByCurl.mjs'
 import { oneline } from '../runnerPackage.mjs'
+import { isTargetReplyCode } from './httpCode.mjs'
 
 /**
- * 探測失敗之說明(一行):有 HTTP 碼寫碼,否則寫 reason——fetchWebByCurl 以靜默 curl 執行,連線失敗時 message 只是整串指令
+ * 探測失敗之說明(一行):有 HTTP 碼寫碼(轉址途中之 3xx 不是失敗原因,寫 reason 並附該碼),否則寫 reason——fetchWebByCurl 以靜默 curl 執行,連線失敗時 message 只是整串指令
  *   (含換行,不含 curl 之錯誤碼;取它會讓 WARN 斷成兩行且看不出原因),故不取 message
  *
  * @param {Object} r 輸入 fetchWebByCurl 之結果
@@ -30,16 +31,36 @@ import { oneline } from '../runnerPackage.mjs'
  *
  * console.log(probeFailText({ reason: 'ECONNREFUSED' }))
  * // => 連線失敗（ECONNREFUSED）
+ *
+ * console.log(probeFailText({ httpCode: 302, reason: 'internal-address' }))
+ * // => 連線失敗（internal-address，轉址 HTTP 302 之後）
  */
 export function probeFailText(r) {
     const code = Number(r?.httpCode) || 0
-    if (code) return `HTTP ${code}`
+    const isHop = code >= 300 && code <= 399
+    if (code && !isHop) return `HTTP ${code}`
     const reason = oneline(String(r?.reason || ''), 40)
-    return reason === 'timeout' ? '逾時（timeout）' : `連線失敗${reason ? `（${reason}）` : ''}`
+    if (reason === 'timeout' && !isHop) return '逾時（timeout）'
+    const why = [reason, isHop ? `轉址 HTTP ${code} 之後` : ''].filter(Boolean).join('，')
+    return `連線失敗${why ? `（${why}）` : ''}`
 }
 
 /**
- * 內建探測:curl 取端點(不重試);收到任何 HTTP 狀態(407 除外)即連得上
+ * 探測結果是否代表端點自本機連得上:抓取成功,或已收到端點之 HTTP 狀態(含 4xx／5xx)。
+ *   407(代理須驗證)、轉址後下一跳失敗之 3xx(如公用網路之登入頁把端點導到內網)不算
+ *
+ * @param {Object} r 輸入 fetchWebByCurl 之結果
+ * @returns {Boolean} 回傳是否連得上
+ * @example
+ * console.log(isProbeReachable({ status: 'error', reason: 'http-error', httpCode: 429 }), isProbeReachable({ status: 'error', reason: 'internal-address', httpCode: 302 }))
+ * // => true false
+ */
+export function isProbeReachable(r) {
+    return r?.status === 'success' || isTargetReplyCode(Number(r?.httpCode) || 0)
+}
+
+/**
+ * 內建探測:curl 取端點(不重試);連得上與否依 isProbeReachable
  *
  * @param {String} url 輸入端點網址
  * @param {Integer} timeoutMs 輸入逾時毫秒
@@ -48,7 +69,7 @@ export function probeFailText(r) {
 async function curlProbe(url, timeoutMs) {
     const r = await fetchWebByCurl(url, { timeoutMs, maxRetries: 0 })
     const code = Number(r?.httpCode) || 0
-    const reachable = r?.status === 'success' || (code > 0 && code !== 407)
+    const reachable = isProbeReachable(r)
     return { url, reachable, httpCode: code, message: reachable ? '' : probeFailText(r) }
 }
 

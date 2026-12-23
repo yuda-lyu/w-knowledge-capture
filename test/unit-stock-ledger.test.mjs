@@ -9,6 +9,8 @@
 //   ⑦回退防護(回退＝撤銷該次處置之效果):rollbackPlanOf 逐單位比現值——＝before(含處置前不存在而現亦不存在)→ done、＝after → restore、皆不是 → conflict;
 //     記錄不在者依各單位之 before 判;缺 after 即拋;rollbackWriteOf 處置前不存在之單位列 unset(刪而非寫 null);writeRollback 無 unset 者 patch、
 //     有者 replace 整筆;回退列可附 extra(接受現值之取代列 { accepted:'current', units }),讀帳同樣排除被取代者
+//   ⑧值之正規化(core/util/values 之 canonOf):鍵排序、陣列保序;JSON 無法表達之值依 JSON 之規則——陣列內之 undefined、函數、Symbol 與空位記為 null,
+//     物件內值為此三者之鍵略去;故存入 JSON 帳檔再讀回者與原值判為相同
 // 執行:自套件根 npx mocha test/unit-stock-ledger.test.mjs(暫存 test/_tmp/stock-ledger-<pid>,測完即刪)
 
 import assert from 'node:assert/strict'
@@ -141,6 +143,41 @@ describe('unit-stock-ledger', function() {
         assert.deepEqual(parseStockLedger(f).rows, [], '被取代者讀帳排除')
         assert.equal(canonOf({ b: [2, 1], a: 'x', c: undefined }), '{"a":"x","b":[2,1]}')
         assert.deepEqual([sameValue({ a: 1, b: { c: 2 } }, { b: { c: 2 }, a: 1 }), sameValue([1, 2], [2, 1]), sameValue(undefined, null)], [true, false, false])
+    })
+
+    it('⑧值之正規化:陣列內之 undefined、函數、Symbol 與空位記為 null,物件內值為此三者之鍵略去(同 JSON.stringify);JSON 值之結果為鍵排序之 JSON 字串', () => {
+        const f = () => 1
+        const s = Symbol('s')
+        // 期望值依 JSON 之規則(ECMA-262 之 SerializeJSONArray、SerializeJSONObject)逐列寫出,並以 JSON.stringify 對照(各列之鍵已依序排)
+        const hole = new Array(3)
+        hole[1] = 1
+        for (const [v, want] of [
+            [[undefined], '[null]'], [[undefined, 1], '[null,1]'], [[1, undefined, 2], '[1,null,2]'], [[f], '[null]'], [[s], '[null]'],
+            [hole, '[null,1,null]'], [new Array(2), '[null,null]'], [{ a: [undefined] }, '{"a":[null]}'], [[[undefined], [hole]], '[[null],[[null,1,null]]]'],
+            [{ a: undefined, b: 1 }, '{"b":1}'], [{ a: f, b: 1 }, '{"b":1}'], [{ a: s, b: 1 }, '{"b":1}'], [{ a: f }, '{}'], [[{ a: f }], '[{}]'],
+            [[], '[]'], [{}, '{}'], [null, 'null'], ['甲"乙\n', '"甲\\"乙\\n"'], [1.5, '1.5'], [[null, NaN, Infinity], '[null,null,null]'],
+        ]) {
+            assert.equal(canonOf(v), want)
+            assert.equal(canonOf(v), JSON.stringify(v), want)
+        }
+        assert.equal(canonOf({ c: [{ z: 1, y: [2, null] }], a: { d: true, b: '甲' }, b: null }), '{"a":{"b":"甲","d":true},"b":null,"c":[{"y":[2,null],"z":1}]}', '各層之鍵排序')
+        for (const v of [undefined, f, s]) assert.equal(canonOf(v), undefined, '頂層即為此三者:無對應之 JSON,回 undefined')
+        // 陣列之長度與位置仍有別:不得把「有一個 undefined」與「空陣列」判為相同
+        assert.deepEqual([sameValue([undefined], [null]), sameValue([undefined], []), sameValue([undefined, 1], [1]), sameValue([undefined, 1], [1, undefined])], [true, false, false, false])
+        assert.deepEqual([sameValue({ a: undefined }, {}), sameValue({ a: null }, {})], [true, false], '物件內之 undefined 視同無此鍵,null 則否')
+    })
+
+    it('⑧帳檔往返:處置前後之值含 undefined 之陣列者,寫入帳檔(JSON)再讀回後仍判得出現值＝處置後(restore)與＝處置前(done),不誤判為衝突', () => {
+        const f = fileOf()
+        const w = stockLedgerWriter(f, 'T1')
+        const before = { tags: ['a', undefined], note: 'x' }
+        const after = { tags: [undefined, 'b'], note: 'x' }
+        w.log({ object: 'doc', id: 'd1', before, after })
+        const [row] = stockLedgerRowsOf(f)
+        assert.deepEqual([row.before.tags, row.after.tags], [['a', null], [null, 'b']], '前提:JSON 帳檔內 undefined 已成 null')
+        assert.deepEqual(rollbackPlanOf({ id: 'd1', ...after }, row), { restore: ['tags'], done: ['note'], conflict: [] }, '記憶體內之現值仍含 undefined:＝處置後 → 可寫回')
+        assert.deepEqual(rollbackPlanOf({ id: 'd1', ...before }, row), { restore: [], done: ['tags', 'note'], conflict: [] }, '＝處置前 → 已回退')
+        assert.deepEqual(rollbackPlanOf({ id: 'd1', tags: [undefined, 'c'], note: 'x' }, row).conflict, ['tags'], '對照:其後被改動者仍為衝突')
     })
 
     it('逐件錯誤列:{ id, object, error } 皆字串;訊息取錯誤之 message、上限 200 字(前綴不計);非錯誤物件之訊息為空', () => {

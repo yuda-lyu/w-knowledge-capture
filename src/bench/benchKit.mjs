@@ -25,7 +25,8 @@
 // 【限流即停(逐模型)】判為額度用盡或限流(調度層之冷卻事件而非逾時所致,或錯誤訊息命中調度層之 LIMIT_TEXT_RE)即停測該模型;
 //   連續 stopAfterFails 次服務面失敗(逾時、執行錯誤、略過)亦停——opencode 免費層限流時 CLI 不結束、以逾時回報,不停則每次空耗
 //   一次完整逾時。回覆非 JSON(reply)是模型產出之問題,不計入連續失敗。停測後之各回記未呼叫與原因,其他模型照跑。
-// 【併發】模型間有限併發(預設 2);同一模型內依「第 1 回全部頁 → 第 2 回 …」序列呼叫,同一模型不同時佔兩個請求。
+// 【併發】模型間有限併發(預設 2;wsemi pmMap);同一模型內依「第 1 回全部頁 → 第 2 回 …」序列呼叫,同一模型不同時佔兩個請求。
+//   某一模型之評分拋出未預期之錯誤時,整體即以該錯誤失敗,尚未開始之模型不再開始(不再送出呼叫);已在進行之模型照跑至結束。
 // 【計數之單位】通過、一般／保留:案;合契約:取得回覆之案次(每案每回);送出呼叫、呼叫失敗、未呼叫、平均耗時:呼叫(頁)——一案一頁時兩者相同。
 // 【報表】CSV／Markdown／JSON 與評比表在 report.mjs(只讀結果物件與角色定義),經本檔轉出——角色作者只需 import 本檔。
 // 【命令列】runBenchCli(角色, argv) 為共用主流程(參數嚴格解析、逐回進度檔、報表、評比表);角色可擴充參數(cli.options),解析值交 opt.roleOpt。
@@ -37,6 +38,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import pmMap from 'wsemi/src/pmMap.mjs'
 import providersAll from 'w-dispatch-ai/src/providers.mjs'
 import { createAiAdapter, LIMIT_TEXT_RE } from '../core/ai/adapter.mjs'
 import { resolveSettings } from '../core/settingsDefault.mjs'
@@ -1008,25 +1010,6 @@ const tally = (list) => ({ pass: list.filter((c) => c.pass).length, total: list.
 const mean = (xs) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null)
 
 /**
- * 有限併發:同時至多 limit 個 worker,依序取件
- *
- * @param {Array} items 輸入工作陣列
- * @param {Integer} limit 輸入併發上限
- * @param {Function} worker 輸入 async (item, index) => void
- * @returns {Promise} 回傳 Promise，全部完成時 resolve
- */
-async function runPool(items, limit, worker) {
-    let next = 0
-    const lanes = Array.from({ length: Math.min(limit, items.length) }, async () => {
-        while (next < items.length) {
-            const i = next++
-            await worker(items[i], i)
-        }
-    })
-    await Promise.all(lanes)
-}
-
-/**
  * 正整數選項(未給回預設;給了不合即拋錯)
  *
  * @param {*} v 輸入值
@@ -1235,10 +1218,8 @@ export async function runBench(role, opt = {}) {
         return { ...summary, cases }
     }
 
-    const results = new Array(models.length)
-    await runPool(models, concurrency, async (model, i) => {
-        results[i] = await benchModel(model)
-    })
+    // 依受測名單之序開始、結果亦依該序(檔頭【併發】)
+    const results = await pmMap(models, (model) => benchModel(model), concurrency)
     meta.endedAt = clock.iso8()
     return { meta, models: results }
 }

@@ -4,12 +4,15 @@
 //     輸入為必須參數,錯誤即拋,訊息格式依《輸入參數之檢測機制》V19(invalid <名稱>: must be <種類描述>),不回顯輸入值(K9)
 //   ②appendProduced(規格 §5.2、§2.3):每次寫入追加一筆;produced 為最後一筆;每筆記錄保留最近 max(預設 50)筆,超出捨去最舊並累計 producedHistoryDropped;不改輸入
 //   ③pkgIdOf(規格 §5.3):自模組位置往上找最近之 package.json,回 name@version;結果快取;路徑以 fileURLToPath 解析
+//   ④一般物件(core/ops/provenance 檔頭【一般物件】):只看原型——另一執行環境者、帶 Symbol.toStringTag 者皆收;陣列、Date、Map、類別實例與判型時拋錯者
+//     (已撤銷之 Proxy、getPrototypeOf 陷阱拋錯)以固定訊息拒收,opt 則視為未給;o、steps[i]、failures[i]、produced、rec、producedHistory[i]、opt 七處同一判定
 // 入口:三者皆自套件主入口取用(規格 §5.6)
 // 執行:自套件根 npx mocha test/unit-provenance.test.mjs(暫存 test/_tmp/provenance-<pid>,測完即刪;不連網、不呼叫 AI)
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import vm from 'node:vm'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as Entry from '../src/WKnowledgeCapture.mjs'
 import { tmpRoot } from './tools/captureTestKit.mjs'
@@ -505,6 +508,75 @@ describe('unit-provenance', function() {
             const r = appendProduced({}, m)
             assert.deepEqual(r.produced, m)
             assert.deepEqual(r.producedHistory, [m])
+        })
+    })
+
+    describe('一般物件之判定(規則④:七處同一判定)', function() {
+
+        const P1 = makeProduced(single({ stamp: '20261108100000', at: '2026-11-08T10:00:00+08:00' }))
+        const P2 = makeProduced(single({ stamp: '20261108110000', at: '2026-11-08T11:00:00+08:00', provider: 'claude:sonnet' }))
+
+        /** 同值而屬另一執行環境之物件(其原型非本環境之 Object.prototype) */
+        const foreign = (v) => vm.runInNewContext(`(${JSON.stringify(v)})`)
+
+        /** 同值而帶 Symbol.toStringTag 之一般物件(Object.prototype.toString 之結果非 [object Object]) */
+        const tagged = (v) => Object.assign({ [Symbol.toStringTag]: 'Tagged' }, copy(v))
+
+        /** 七處:[名稱, 以 x 放入該處而呼叫, 該處之合法值, 拒收之訊息(opt 不拒收,為 null)] */
+        const SITES = [
+            ['o', (x) => makeProduced(x), SINGLE, 'invalid o: must be a plain object'],
+            ['steps[1]', (x) => makeProduced(multi({ steps: [MULTI.steps[0], x] })), MULTI.steps[1], 'invalid o.steps[1]: must be a plain object'],
+            ['failures[0]', (x) => makeProduced(multi({ failures: [x] })), MULTI.failures[0], 'invalid o.failures[0]: must be a plain object'],
+            ['produced', (x) => appendProduced({}, x), P1, 'invalid produced: must be a plain object'],
+            ['rec', (x) => appendProduced(x, P2), { producedHistory: [P1], producedHistoryDropped: 2 }, 'invalid rec: must be a plain object'],
+            ['producedHistory[1]', (x) => appendProduced({ producedHistory: [P1, x] }, P2), P2, 'invalid rec.producedHistory[1]: must be a plain object'],
+            ['opt', (x) => appendProduced({ producedHistory: [P1, P1, P1] }, P2, x), { max: 2 }, null],
+        ]
+
+        it('另一執行環境之一般物件、帶 Symbol.toStringTag 之一般物件:七處皆收,結果同本環境之同值物件', () => {
+            assert.equal(foreign({}) instanceof Object, false, '前提:為另一執行環境之物件')
+            assert.equal(Object.prototype.toString.call(tagged({})), '[object Tagged]', '前提:toStringTag 生效')
+            for (const [name, call, value] of SITES) {
+                // 規則④:只看原型;以本環境之同值物件為對照(對照自身之正確由 makeProduced、appendProduced 各案驗)
+                const want = JSON.stringify(call(copy(value)))
+                assert.equal(JSON.stringify(call(foreign(value))), want, `${name}:另一執行環境`)
+                assert.equal(JSON.stringify(call(tagged(value))), want, `${name}:帶 toStringTag`)
+            }
+            // opt 收下即生效(不是「不拋錯而用預設 50」)
+            const r = appendProduced({ producedHistory: [P1, P1, P1] }, P2, foreign({ max: 2 }))
+            assert.deepEqual([r.producedHistory.length, r.producedHistoryDropped], [2, 2], '3＋1 筆、上限 2 → 留 2 筆、捨去 2 筆')
+        })
+
+        it('判型時拋錯者(已撤銷之 Proxy、getPrototypeOf 陷阱拋錯)與類別實例、Date、Map:以該處之固定訊息拒收,不外拋他方之錯誤;opt 則視為未給(上限為預設 50)', () => {
+            class Row {}
+            const revoked = () => {
+                const p = Proxy.revocable({}, {})
+                p.revoke()
+                return p.proxy
+            }
+            const trapped = (v) => new Proxy(copy(v), {
+                getPrototypeOf: () => {
+                    throw new Error('FOREIGN')
+                },
+            })
+            assert.throws(() => Object.getPrototypeOf(trapped({})), /FOREIGN/, '前提:取原型即拋')
+            const KINDS = [
+                ['已撤銷之 Proxy', () => revoked()],
+                ['getPrototypeOf 陷阱拋錯', (v) => trapped(v)],
+                ['類別實例', (v) => Object.assign(new Row(), copy(v))],
+                ['Date', () => new Date(0)],
+                ['Map', () => new Map()],
+            ]
+            for (const [name, call, value, msg] of SITES) {
+                for (const [kind, make] of KINDS) {
+                    if (msg !== null) {
+                        assert.equal(msgOf(() => call(make(value))), msg, `${name}:${kind}`)
+                        continue
+                    }
+                    const r = call(make(value))
+                    assert.deepEqual([r.producedHistory.length, r.producedHistoryDropped], [4, 0], `opt:${kind} 視為未給(未依 max 2 捨去)`)
+                }
+            }
         })
     })
 

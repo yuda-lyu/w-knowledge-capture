@@ -24,6 +24,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { planBench, defineBenchRole } from './benchKit.mjs'
 
 /**
@@ -46,8 +47,7 @@ function stableKeyOf(v) {
             const xs = v.map((x) => (x === undefined ? 'null' : stableKeyOf(x)))
             return xs.includes(null) ? null : `[${xs.join(',')}]`
         }
-        const proto = Object.getPrototypeOf(v)
-        if (proto !== Object.prototype && proto !== null) return null
+        if (!isPlainObj(v)) return null
         const parts = []
         for (const k of Object.keys(v).sort()) {
             if (v[k] === undefined) continue

@@ -621,6 +621,69 @@ describe('unit-bench-kit', function() {
         assert.equal(ai1.peak.all, 1)
     })
 
+    it('併發:結果依 models 之序,與完成先後無關;非預期之錯誤(單一模型之評分拋出)即拒絕,已開始者做完、未開始之模型不再開始', async () => {
+        // 完成先後:m1 於其餘皆完成後才放行
+        const doneOf = []
+        let open1
+        const gate1 = new Promise((resolve) => {
+            open1 = resolve
+        })
+        const ai = {
+            callJson: async (prompt, check, callOpt) => {
+                if (callOpt.spec.use === 'm1') await gate1
+                const texts = [...String(prompt).matchAll(/^\d+\. 【(.+?)】/gm)].map((m) => m[1])
+                return { ok: true, data: right(texts), providerId: `${callOpt.spec.use}:x` }
+            },
+        }
+        const onDone = (ev) => {
+            if (ev.type !== 'model-done') return
+            doneOf.push(ev.model)
+            if (doneOf.length === 3) open1()
+        }
+        const r = await runBench(topicRole, { models: ['m1', 'm2', 'm3', 'm4'], cases: TOPIC, aiAdapter: ai, clock: FIXED, runs: 1, concurrency: 2, onProgress: onDone })
+        assert.deepEqual([doneOf, r.models.map((m) => m.model)], [['m2', 'm3', 'm4', 'm1'], ['m1', 'm2', 'm3', 'm4']])
+        assert.deepEqual(r.models.map((m) => m.cases[0].runs[0].providerId), ['m1:x', 'm2:x', 'm3:x', 'm4:x'], '各模型之結果未錯置')
+
+        // 非預期之錯誤:m1 回無法轉為字串之 providerId 使其評分拋出;m2 於拒絕之後才放行
+        const run = (models, m1Id) => {
+            const st = { started: [], done: [] }
+            let open
+            const gate = new Promise((resolve) => {
+                open = resolve
+            })
+            let settled
+            const m2Done = new Promise((resolve) => {
+                settled = resolve
+            })
+            const adapterOf = (model) => {
+                st.started.push(model)
+                const callJson = async (prompt) => {
+                    if (model === 'm2') await gate
+                    const texts = [...String(prompt).matchAll(/^\d+\. 【(.+?)】/gm)].map((m) => m[1])
+                    return { ok: true, data: right(texts), providerId: model === 'm1' ? m1Id : model }
+                }
+                return { callJson }
+            }
+            const onProgress = (ev) => {
+                if (ev.type !== 'model-done') return
+                st.done.push(ev.model)
+                if (ev.model === 'm2') settled()
+            }
+            return { st, open, m2Done, p: runBench(topicRole, { models, cases: TOPIC, adapterOf, clock: FIXED, runs: 1, concurrency: 2, onProgress }) }
+        }
+        const models = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6']
+        const bad = run(models, Object.create(null))
+        await assert.rejects(bad.p, TypeError, '前提:m1 之評分拋出而整體拒絕')
+        bad.open()
+        await bad.m2Done
+        for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve))
+        assert.deepEqual(bad.st, { started: ['m1', 'm2'], done: ['m2'] }, '已開始之 m2 做完;m3 起不再開始')
+        const good = run(models, 'm1')
+        good.open()
+        await good.p
+        assert.deepEqual([good.st.started, good.st.done.length], [models, 6], '對照:無此錯誤時六個皆評')
+    })
+
     it('進度事件:start 帶 meta(指紋同結果);call 逐案逐回(一頁三案即三則、同一耗時);model-stopped、model-done 帶彙整(不含逐案);回呼拋錯不影響評分', async () => {
         const evs = []
         const r = await runBench(topicRole, { models: ['good', 'slow'], cases: TOPIC, aiAdapter: pageStub({ good: right, slow: () => TIMEOUT }), clock: FIXED, concurrency: 1, onProgress: (ev) => evs.push(ev) })

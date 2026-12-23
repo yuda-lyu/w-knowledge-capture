@@ -66,7 +66,6 @@ describe('unit-capture-browser', function() {
             const c = (f) => classifyFetch({ fetcherId: 'article', ...f })
             for (const code of [400, 404, 410, 451]) assert.equal(c({ reason: 'http-error', httpCode: code }).action, 'final', `HTTP ${code}`)
             assert.equal(c({ reason: 'invalid-url' }).action, 'final')
-            assert.equal(c({ reason: 'internal-address' }).action, 'final')
             assert.equal(c({ reason: 'paywall' }).action, 'final')
             assert.equal(c({ reason: 'soft-404' }).action, 'final')
             assert.deepEqual(c({ reason: 'empty-content', adapterId: 'msn' }).action, 'final', 'adapter 收攤:瀏覽器階一樣先跑同一 adapter')
@@ -75,6 +74,14 @@ describe('unit-capture-browser', function() {
             assert.equal(c({ reason: 'weird-new-reason' }).cls, 'unknown')
             assert.equal(c({ reason: 'adapter-error' }).action, 'retry')
             assert.equal(classifyFetch({ ok: true }).action, 'ok')
+        })
+
+        it('classifyFetch:連到內網位址 → retry(可能是本機 DNS 或公用網路之登入頁擋下,不得一輪即判死);帶轉址之 3xx、由 adapter 或瀏覽器回報者亦同', () => {
+            // 規則(CAP-04):retry 含 internal-address
+            for (const f of [{ fetcherId: 'article' }, { fetcherId: 'article', httpCode: 302 }, { fetcherId: 'article', adapterId: 'msn' }, { fetcherId: 'browser' }]) {
+                const c = classifyFetch({ reason: 'internal-address', ...f })
+                assert.deepEqual([c.action, c.cls], ['retry', 'internal-address'], JSON.stringify(f))
+            }
         })
 
         it('classifyFetch:401／403、逾時、curl-error、挑戰、轉址、空殼類、亂碼 → browser,各帶類別', () => {
@@ -123,6 +130,24 @@ describe('unit-capture-browser', function() {
             }
             assert.equal(isEnvFailure({ reason: 'camofox-error', message: 'tab creation failed: no tabId' }), false)
             assert.equal(isEnvFailure({ reason: 'camofox-error', message: 'snapshot request failed: fetch failed' }), false)
+        })
+
+        it('isEnvFailure:launchCode 有值 → 環境,不看訊息;空字串、未給者照訊息判讀', () => {
+            // 規則(CAP-08):w-fetch-web 之失敗結果帶 launchCode 者＝本機之瀏覽器或 Camofox server 起不來
+            for (const reason of ['playwright-error', 'camofox-error', 'camofox-not-found']) {
+                assert.equal(isEnvFailure({ reason, message: '任意訊息', launchCode: 'E_ANY' }), true, reason)
+            }
+            for (const launchCode of [undefined, null, '']) assert.equal(isEnvFailure({ reason: 'playwright-error', message: 'page.goto: net::ERR_CONNECTION_RESET', launchCode }), false, String(launchCode))
+        })
+
+        it('isEnvFailure:Camofox 開分頁失敗——其瀏覽器起不來或協定不合 → 環境;同一字首而為導航失敗(目標網站之問題)→ 非環境', () => {
+            // 規則(CAP-08):server 之開分頁含導航,兩類失敗同以 tab creation failed 起首;導航類誤判為環境會因一個壞網站停用 Camofox 一整輪
+            for (const m of ['browser.newContext: Protocol error (Browser.setDownloadOptions): ERROR', 'browserContext.newPage: Target page, context or browser has been closed', 'Failed to launch the browser process', 'spawn C:\\x\\camoufox.exe ENOENT']) {
+                assert.equal(isEnvFailure({ reason: 'camofox-error', message: `tab creation failed: ${m}` }), true, m)
+            }
+            for (const m of ['page.goto: NS_ERROR_UNKNOWN_HOST', 'page.goto: Timeout 30000ms exceeded.', 'page.goto: Target page, context or browser has been closed', 'Internal server error', 'no tabId']) {
+                assert.equal(isEnvFailure({ reason: 'camofox-error', message: `tab creation failed: ${m}` }), false, m)
+            }
         })
 
         it('isEnvFailure:w-playwright 之固定詞彙錯誤(啟動失敗、啟動逾時、受管瀏覽器缺檔、不支援之環境、版本不符、登入守門拒絕)皆為環境失敗(方法本輪斷路、文件不計 tries);頁面導航逾時、HTTP 仍非環境', async () => {

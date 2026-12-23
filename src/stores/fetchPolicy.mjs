@@ -16,6 +16,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
+import { isTargetReplyCode } from '../core/util/httpCode.mjs'
 
 /** HTTP 狀態:決定性失敗(一輪即終態) */
 export const FINAL_HTTP_CODES = [400, 402, 404, 405, 406, 410, 414, 451]
@@ -64,7 +65,7 @@ export function httpCodeOf(r) {
     const m = pick(r?.message) || pick(Array.isArray(r?.attempts) ? r.attempts[r.attempts.length - 1]?.message : '')
     return m ? Number(m[1]) : 0
 }
-const INVALID_REASONS = ['invalid-url', 'internal-address', 'invalid-method']
+const INVALID_REASONS = ['invalid-url', 'invalid-method']
 
 /**
  * 是否為 PDF 網址:路徑以 .pdf 結尾,或 arXiv 之 /pdf/<id>(無副檔名)。只依網址判——curl 不回 Content-Type(w-fetch-web fetchWebByCurl)
@@ -227,6 +228,9 @@ export function classifyFetch(f) {
     // 自訂抓取器之 reason 語意不明,不轉瀏覽器;彙整貼文之 links 由轉錄環處置
     if (f.fetcherId && !['article', 'browser'].includes(f.fetcherId)) return r('retry', 'other', `非內建正文抓取器（${f.fetcherId}）`)
     if (INVALID_REASONS.includes(reason)) return r('final', 'invalid', reason)
+    // 連到內網位址:w-fetch-web 對「公開網址轉到內網」與「推導之目標解析到內網」皆回此值,含被 DNS 或 hosts 擋成 0.0.0.0、127.0.0.1 之網域與公用網路之登入頁
+    //   ——可能是本機網路環境,不是網址無效,一輪即判死會把整批件誤判;換瀏覽器亦連到同一位址,故只重試(判於 adapter 之前:轉址還原後之目標亦同)
+    if (reason === 'internal-address') return r('retry', 'internal-address', '連到內網位址（本機 DNS 或網路環境可能擋下）')
     if (reason === 'paywall') return r('final', 'paywall', '付費牆／登入牆')
     if (reason === 'not-found') return r('final', 'not-found', '找不到頁面（頁面自述）')
     if (reason === 'soft-404') return r('final', 'soft-404', '轉址至站台首頁')
@@ -258,28 +262,35 @@ export function classifyFetch(f) {
 /**
  * 某階之失敗是否為本機環境問題(該方法本輪斷路,文件不計 tries)
  *
- * @param {Object} s 輸入單階結果，含 reason、message
+ * @param {Object} s 輸入單階結果，含 reason、message、launchCode(w-fetch-web 於本機瀏覽器或 Camofox server 起不來時所帶)
  * @returns {Boolean} 回傳是否為環境失敗
  * @example
  * console.log(isEnvFailure({ reason: 'camofox-not-found' }))
+ * // => true
+ * console.log(isEnvFailure({ reason: 'playwright-error', message: 'x', launchCode: 'E_LAUNCH' }))
  * // => true
  */
 export function isEnvFailure(s) {
     const reason = String(s?.reason || '')
     const msg = String(s?.message || '')
     if (reason === 'camofox-not-found' || reason === 'browser-env') return true
+    // launchCode 有值即本機之瀏覽器或 server 起不來(w-fetch-web 之契約),不看訊息;以下之訊息判讀為未帶此欄者之退路
+    if (String(s?.launchCode || '')) return true
     // Chromium 系啟動經 w-playwright:其啟動失敗之訊息為固定詞彙(browser launch failed／timed out、unsupported environment、
     //   playwright-core version … does not match、logon guard: …、managed browser … is not installed),不含 Playwright 原訊息;
     //   正則前段為 Playwright 原訊息與作業系統層錯誤字樣,後段(browser launch … 起)為 w-playwright 之固定詞彙。登入守門之拒絕亦屬環境(不得記在文件頭上)
     if (reason === 'playwright-error') return /Executable doesn't exist|is not found|not installed|Failed to launch|browserType\.launch|distribution|ENOENT|EACCES|spawn |browser launch (failed|timed out)|unsupported environment|does not match the bundled defaults|logon guard/i.test(msg)
     // Camofox 之 server 行程起不來(w-fetch-web 固定字樣 camofox server spawn failed,錯誤碼不限)與就緒逾時皆屬本機環境
+    // server 起得來而其瀏覽器起不來者,於開分頁時才失敗且不帶 launchCode(訊息以 tab creation failed 起首);但開分頁含導航,
+    //   目標網站連不上亦以同一字首回報(其後為 page.goto …),該類不是環境失敗——誤判會因一個壞網站停用 Camofox 一整輪
+    if (reason === 'camofox-error' && /^tab creation failed/i.test(msg)) return !/page\.goto/i.test(msg) && /newContext|newPage|Protocol error|has been closed|Failed to launch|browser launch|not installed|ENOENT|EACCES|spawn /i.test(msg)
     if (reason === 'camofox-error') return /camofox server spawn failed|failed to start within|ENOENT|EADDRINUSE|EACCES/i.test(msg)
     return false
 }
 
 /**
- * 失敗是否「可能出自本機網路」:沒有收到 HTTP 回應(無狀態碼或 407)、也不是內容判定或決定性分流——落帳計次前須先確認本機網路
- * (core/util/netGuard;斷網時不算在對象頭上)。有 HTTP 狀態碼(407 除外)即表示網路通,內容判定(付費牆等)亦然
+ * 失敗是否「可能出自本機網路」:沒有收到目標之 HTTP 回應(無狀態碼、407,或轉址後下一跳失敗之 3xx)、也不是內容判定或決定性分流——落帳計次前須先確認本機網路
+ * (core/util/netGuard;斷網時不算在對象頭上)。收到目標之狀態碼(core/util/httpCode)即表示網路通,內容判定(付費牆等)亦然
  *
  * @param {Object} f 輸入抓取結果，取 reason、httpCode
  * @returns {Boolean} 回傳是否須先確認網路
@@ -289,8 +300,8 @@ export function isEnvFailure(s) {
  */
 export function mayBeNetFailure(f) {
     const code = Number(f?.httpCode) || 0
+    if (isTargetReplyCode(code)) return false
     if (code === 407) return true
-    if (code > 0) return false
     const reason = String(f?.reason || '')
     if (['paywall', 'not-found', 'soft-404', 'title-mismatch', 'pdf', 'no-alt-method', ...INVALID_REASONS].includes(reason)) return false
     if (RENDER_REASONS.includes(reason) || reason === 'mojibake' || reason === 'captcha' || reason === 'verify' || reason === 'redirect') return false

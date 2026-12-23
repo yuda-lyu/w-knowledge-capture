@@ -522,11 +522,26 @@ describe('unit-core', function() {
             assert.throws(() => resolveRuntime({}), /resolveRuntime 需要/)
         })
 
+        it('數字鍵之字串只收十進位:十六、八、二進位寫法視同未給並指名警告(scheduleLimitMin、deadlineMs、lockStaleMs)', () => {
+            const s = rr({ scheduleLimitMin: '0x41' })
+            assert.deepEqual([s.scheduleLimitMin, s.limitMin, s.deadlineMs, s.warnings.length], [null, null, 50 * MIN, 2])
+            assert.match(s.warnings[0], /^cfg\.scheduleLimitMin 無效（收到 "0x41"；須為大於 0 之分鐘數），視同未給$/)
+            assert.match(s.warnings[1], NONE_WARN)
+            const r = rr({ scheduleLimitMin: 65, deadlineMs: '0x1b7740', lockStaleMs: '0b11' })
+            assert.deepEqual([r.deadlineMs, r.lockStaleMs, r.warnings.length], [59 * MIN, 70 * MIN, 2], '改用推導值')
+            assert.match(r.warnings[0], /^cfg\.deadlineMs 無效（收到 "0x1b7740"；須為大於 0 之毫秒數），視同未給$/)
+            assert.match(r.warnings[1], /^cfg\.lockStaleMs 無效（收到 "0b11"；/)
+        })
+
         it('positiveNumber:有限且大於 0 者取值(數字字串轉數、去頭尾空白);其餘一律 null', () => {
             assert.equal(positiveNumber('60'), 60)
             assert.equal(positiveNumber(' 5 '), 5)
             assert.equal(positiveNumber(0.5), 0.5)
+            assert.equal(positiveNumber('1e3'), 1000, '科學記號為十進位寫法')
+            assert.equal(positiveNumber('.5'), 0.5)
             for (const bad of [0, -1, 'abc', '', '  ', NaN, Infinity, true, null, undefined, [], {}]) assert.equal(positiveNumber(bad), null, `值 ${String(bad)}`)
+            // 非十進位寫法、數字分隔、BigInt 與包裝物件皆否
+            for (const bad of ['0x10', '0X1F', '0b11', '0o7', '1_000', '5px', 'Infinity', 5n, [5], ['5']]) assert.equal(positiveNumber(bad), null, `值 ${String(bad)}`)
         })
 
         it('limitMinOfDeadline:預算＋安全邊際(6 分)無條件進位;非有限正數回 null', () => {

@@ -4,11 +4,14 @@
 //   ②每輪每角色只算一次並快取(一個快取實例＝一輪);同一角色不同詞彙為不同指紋、各算一次
 //   ③該角色無評比題組可算者回 null(不拋錯);算不出者(題組檔讀不到、提示詞組不出)亦回 null,經 onFail 告知,同輪不重試
 //   ④不呼叫 AI(planBench 為純準備:驗題組、組提示詞)
+//   ⑤詞彙與角色參數之內各層物件為一般物件(只看原型:另一執行環境者、帶 Symbol.toStringTag 者亦是)者可組快取鍵;含非一般物件者不快取而每次重算,
+//     判型時拋錯者亦同(不外拋)
 // 執行:自套件根 npx mocha test/unit-prompt-fp.test.mjs(暫存 test/_tmp/prompt-fp-<pid>,測完即刪;不連網、不呼叫 AI)
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import vm from 'node:vm'
 import * as Entry from '../src/WKnowledgeCapture.mjs'
 import { tmpRoot } from './tools/captureTestKit.mjs'
 import { removeRoots, msgOf } from './tools/testKit.mjs'
@@ -200,6 +203,43 @@ describe('unit-prompt-fp', function() {
         const n = st.calls
         cache.promptFpOf(role, { roleOpt: { f: fn } })
         assert.equal(st.calls, n + 2, '第二次重算(2 頁)')
+    })
+
+    it('另一執行環境之詞彙、內層物件帶 Symbol.toStringTag 之詞彙照樣快取,且與本環境之同值詞彙同一鍵(規則⑤)', () => {
+        const { role, st } = countingRole()
+        const cache = createPromptFpCache()
+        const foreign = vm.runInNewContext('({ kbLabel: "甲", more: { a: [1, { b: 2 }] } })')
+        assert.equal(foreign instanceof Object, false, '前提:為另一執行環境之物件')
+        const x = cache.promptFpOf(role, { vocab: foreign })
+        assert.equal(st.calls, 2, '第一次:2 頁各組一次')
+        assert.equal(cache.promptFpOf(role, { vocab: foreign }), x)
+        assert.equal(st.calls, 2, '第二次命中快取')
+        assert.equal(cache.promptFpOf(role, { vocab: { more: { a: [1, { b: 2 }] }, kbLabel: '甲' } }), x)
+        assert.equal(st.calls, 2, '本環境之同值詞彙命中同一鍵')
+        const tagged = { kbLabel: '甲', more: { a: [1, { b: 2 }], [Symbol.toStringTag]: 'Tagged' } }
+        assert.equal(Object.prototype.toString.call(tagged.more), '[object Tagged]', '前提:toStringTag 生效')
+        assert.equal(cache.promptFpOf(role, { vocab: tagged }), x)
+        assert.equal(st.calls, 2, '內層帶 toStringTag 者亦同')
+        assert.equal(x, planBench(role, { vocab: { kbLabel: '甲' } }).promptFp, '值與評比機制同(規則①)')
+    })
+
+    it('詞彙內含非一般物件(類別實例、Map)或判型時拋錯者(getPrototypeOf 陷阱拋錯):不快取而每次重算,不外拋,指紋仍算得出(規則⑤)', () => {
+        class Row {}
+        const trapped = new Proxy({}, {
+            getPrototypeOf: () => {
+                throw new Error('FOREIGN')
+            },
+        })
+        for (const [name, inner] of [['類別實例', new Row()], ['Map', new Map()], ['判型時拋錯', trapped]]) {
+            const { role, st } = countingRole()
+            const { promptFpOf } = createPromptFpCache()
+            const vocab = { kbLabel: '甲', inner }
+            const want = planBench(role, { vocab: { kbLabel: '甲' } }).promptFp
+            const base = st.calls
+            assert.equal(promptFpOf(role, { vocab }), want, name)
+            assert.equal(promptFpOf(role, { vocab }), want, name)
+            assert.equal(st.calls, base + 4, `${name}:兩次各重算 2 頁`)
+        }
     })
 
     it('必須參數 role 無效即拋(V19):未給、非物件、不合格之角色定義', () => {
