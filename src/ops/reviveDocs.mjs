@@ -15,6 +15,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
 import { BROWSER_CLASS_LADDER, browserQueueOn, browserQueueFields } from '../stores/fetchPolicy.mjs'
 
 /** 回填時重設之當前狀態欄(歷史另存於 revived*) */
@@ -81,7 +82,7 @@ export async function reviveDeadDocs(stores, cfg) {
                 ...(isobj(extra) ? extra : {}),
                 status: 'new',
                 revivedAt: cfg.nowIso,
-                revivedFrom: String(d.lastError || '').slice(0, 120),
+                revivedFrom: cutAtChar(d.lastError || '', 120),
                 revivedFromClass: String(d.deadClass || d.lastClass || d.lastReason || ''),
                 revives: (Number(d.revives) || 0) + 1,
             })

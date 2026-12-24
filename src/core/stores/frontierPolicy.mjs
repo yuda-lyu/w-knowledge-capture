@@ -16,7 +16,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isp0int from 'wsemi/src/isp0int.mjs'
 import cint from 'wsemi/src/cint.mjs'
-import { sha1, normalizeClue } from '../util/text.mjs'
+import { sha1, normalizeClue, cutAtChar } from '../util/text.mjs'
 import { normalizeUrl } from '../util/web.mjs'
 import { scriptOf } from '../locale.mjs'
 import { backoffUntil, inBackoff } from './docPolicy.mjs'
@@ -193,7 +193,7 @@ export async function saveClues(frontier, clues, cfg = {}) {
                 id,
                 type,
                 value,
-                why: String(e?.why || '').slice(0, 200),
+                why: cutAtChar(e?.why || '', 200),
                 fromRef: ref,
                 refs: ref ? [ref] : [],
                 distinctDocs: ref ? 1 : 0,
@@ -269,7 +269,7 @@ export async function deferClue(frontier, clue, cfg = {}) {
     const kind = cfg.kind || 'endpoint'
     const n = kind === 'chain' ? (Number(clue.chainFails) || 0) + 1 : (Number(clue.deferrals) || 0) + 1
     const retryAt = backoffUntil(msOfTimeTZParam(cfg.nowIso, 'cfg.nowIso'), n, cfg.backoffHours ?? 6)
-    const patch = { retryAt, lastError: String(cfg.error || '').slice(0, 150), ...(kind === 'chain' ? { chainFails: n } : { deferrals: n }) }
+    const patch = { retryAt, lastError: cutAtChar(cfg.error || '', 150), ...(kind === 'chain' ? { chainFails: n } : { deferrals: n }) }
     await frontier.patch(clue.id, patch)
     return { retryAt, chainFails: kind === 'chain' ? n : Number(clue.chainFails) || 0 }
 }
@@ -403,7 +403,7 @@ export async function settleClue(frontier, clue, outcome, cfg = {}) {
     const status = tries >= (cfg.maxTries ?? 2) ? 'failed' : 'pending'
     // 未達上限者退避(不在下一輪立即再試);轉 failed 者記 failedAt(冷卻重探之起點,reprobeFailedClues)
     const retryAt = status === 'pending' ? backoffUntil(nowMs, tries, cfg.backoffHours || 0) : ''
-    await frontier.patch(clue.id, { status, tries, lastError: String(outcome.error || '').slice(0, 150), ...(status === 'failed' ? { failedAt: cfg.nowIso, retryAt: '' } : (retryAt ? { retryAt } : {})) })
+    await frontier.patch(clue.id, { status, tries, lastError: cutAtChar(outcome.error || '', 150), ...(status === 'failed' ? { failedAt: cfg.nowIso, retryAt: '' } : (retryAt ? { retryAt } : {})) })
     return { status }
 }
 

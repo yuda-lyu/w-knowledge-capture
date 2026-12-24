@@ -10,12 +10,13 @@ import { attemptFetch } from 'w-data-pipeline/src/fetch/attemptFetch.mjs'
 import { isTimeoutError, ContractError } from 'w-data-pipeline/src/core/errors.mjs'
 import { defineMw, applyTaps, makeMsg, count, runChainOverMsgs, stdReport, stageFields } from '../core/kernel.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
-import { stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchStepMsOf, reserveNoteOf } from '../core/util/stageReserve.mjs'
+import { stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchTimeoutMsOf, fetchStepMsOf, reserveNoteOf } from '../core/util/stageReserve.mjs'
 import { pickDueSources, recordSourceOutcome, recordSourceChainFail } from '../stores/sourcePolicy.mjs'
 import { normalizeFeedItems, filterFeedItems, admitFeedItems } from '../stores/ingestGate.mjs'
 import { httpCodeOf } from '../stores/fetchPolicy.mjs'
 import { isTargetReplyCode } from '../core/util/httpCode.mjs'
 import { netDownAtStart, netDownNow } from '../core/util/netGuard.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
 
 /**
  * 來源抓取失敗是否可能出自本機網路:抓取／逾時類且訊息不含目標之 HTTP 狀態(407、轉址途中之 3xx 不算;core/util/httpCode);契約不符(抓取器實作錯誤)不是
@@ -56,8 +57,8 @@ export const mwFetchList = () => defineMw({
     handle: async (msg, ctx, next) => {
         const src = msg.data
         try {
-            // 逾時:抓取器自宣告者優先,未宣告者用 settings.capture.sources.listTimeoutMs(與 detail 之 capture.articles.timeoutMs 退路對稱;兩者皆無才為 0＝無逾時)
-            msg.data._raw = await attemptFetch(src._fetcher, src, ctx, src._fetcher.timeoutMs || ctx.deps.settings?.capture?.sources?.listTimeoutMs || 0)
+            // 逾時:抓取器自宣告者優先(含明給之 0＝不設限),未宣告者用 settings.capture.sources.listTimeoutMs(與 detail 之 capture.articles.timeoutMs 退路對稱;兩者皆無才為 0＝無逾時)
+            msg.data._raw = await attemptFetch(src._fetcher, src, ctx, fetchTimeoutMsOf(src._fetcher, ctx.deps.settings?.capture?.sources?.listTimeoutMs))
             for (const [k, n] of Object.entries(isobj(src._dropped) ? src._dropped : {})) if (Number(n) > 0) count(msg, `dropped_${k}`, Number(n))
             // grid 因 OpenAlex 429(額度用盡或每秒超限)而改走 arXiv:計入 gridOaQuota(使「這輪改走 arXiv」可歸因於額度而非站台故障)
             if (src._oaQuota === true) count(msg, 'gridOaQuota')
@@ -172,7 +173,7 @@ export const mwFilterItems = (opt = {}) => {
  * mw 錨點 capture.listFetch.admitPersist:去重占位＋入庫(seen.admit＝insertNew,僅 msg.data._items 為陣列時執行)。
  *
  * 沒抓過才放行,越下游每步越貴。讀 msg.data._items,寫 msg.data._fresh 與
- * msg.data._outcome={ok:true,itemCount},並 count(msg,'newDocs')。不短路。
+ * msg.data._outcome={ok:true,itemCount},並 count(msg,'newDocs');去重層不收之項(無自然鍵、主鍵無法入庫)計入 itemsInvalid。不短路。
  *
  * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
  * @param {Function} [opt.toRecord] 輸入項目→doc 記錄轉換函數,未給用預設 toRecord
@@ -204,6 +205,8 @@ export const mwAdmitPersist = (opt = {}) => {
             msg.data._fresh = r.fresh
             msg.data._outcome = { ok: true, itemCount: src._items.length, freshCount: r.fresh.length }
             count(msg, 'newDocs', r.fresh.length)
+            // 去重層不收之項(無自然鍵、主鍵無法入庫)併入契約不符:正規化環已以同一判準剔除並計數,此處只會是其後才產生者(業務過濾改寫或增補之項),不重複計
+            if (r.invalid?.length) count(msg, 'itemsInvalid', r.invalid.length)
             if (r.sameContent) count(msg, 'sameContent', r.sameContent)
             ctx.log.info(`來源[${src.name}] 取得 ${src._items.length} 項，新增 ${r.fresh.length} 篇${r.dup ? `（已抓過 ${r.dup}）` : ''}${r.sameContent ? `（其中 ${r.sameContent} 篇與既有文件同一內容，記 skip）` : ''}`)
             if (typeof opt.onAdmitted === 'function') await opt.onAdmitted(r.fresh, { source: src, ctx })
@@ -403,7 +406,7 @@ export function stageListFetch(opt = {}) {
                     return false
                 },
                 onFail: async (m, e) => {
-                    const { chainFails } = await recordSourceChainFail(stores.sources, m.data, { nowIso: ctx.deps.clock.iso8(), error: `逐來源鏈異常：${oneline(e?.message, 180)}` })
+                    const { chainFails } = await recordSourceChainFail(stores.sources, m.data, { nowIso: ctx.deps.clock.iso8(), error: `逐來源鏈異常：${cutAtChar(oneline(e?.message, null), 180)}` })
                     ctx.log.warn(`來源[${m.data.name || m.data.url}] 逐來源鏈異常（第 ${chainFails} 次；程式或環境問題，不計失敗、不停用，修復後重抓）：${oneline(e?.message, 160)}`)
                 },
             })

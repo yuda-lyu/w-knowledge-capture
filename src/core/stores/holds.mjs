@@ -22,6 +22,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { strOf as s, msOfTimeTZ, msOfTimeTZParam } from '../util/values.mjs'
+import { cutAtChar } from '../util/text.mjs'
 
 /**
  * 登錄狀態之全集:open 未結案、resolved 已結案(條件成立後處置完成)、waived 已豁免(使用者裁示)
@@ -349,7 +350,7 @@ export async function holdStockUnfixable(store, h, o = {}) {
     const cur = await store.get(key)
     if (cur?.status === 'open' || cur?.status === 'waived') return { key, held: false }
     const { detail, ...rest } = hh
-    const reason = isestr(hh.reason) ? hh.reason : `存量修不了（${s(hh.std)}）：${s(detail).slice(0, 300)}`
+    const reason = isestr(hh.reason) ? hh.reason : `存量修不了（${s(hh.std)}）：${cutAtChar(s(detail), 300)}`
     // 先記後寫(檔頭【存量處置之待判】):帳列先於登錄
     if (isfun(o.log)) o.log({ object: 'hold', id: key, stds: [s(hh.std)], before: { hold: cur ? JSON.parse(JSON.stringify(cur)) : null }, hold: key })
     await putHold(store, { owner: 'user', ...rest, reason }, o.at)

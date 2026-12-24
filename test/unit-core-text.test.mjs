@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import * as OpenCC from 'opencc-js'
 import T from '../src/core/standards/textForms.mjs'
-import { sha1, normalizeConcept, normalizeClue, setConceptFold, checkNameMap } from '../src/core/util/text.mjs'
+import { sha1, normalizeConcept, normalizeClue, setConceptFold, checkNameMap, slugify, cutAtChar } from '../src/core/util/text.mjs'
 import { clueKey } from '../src/core/stores/frontierPolicy.mjs'
 import { resolveVocab } from '../src/core/vocab/vocabDefault.mjs'
 
@@ -44,6 +44,27 @@ describe('unit-core-text', function() {
             assert.equal(sha1('hello'), 'aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d')
             assert.equal(sha1(undefined), '')
             assert.equal(sha1(null), '')
+        })
+
+        it('cutAtChar:截至上限(碼元)而不切開代理對——切點落在對中間者少取一個碼元;未超過上限者原樣(含原文自帶之孤立代理字元);null／undefined 為空字串、未給上限不截', () => {
+            const s = 'ab𠮷cd😀' // 碼元:a b [𠮷×2] c d [😀×2],共 8
+            assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 99].map((n) => cutAtChar(s, n)), ['', 'a', 'ab', 'ab', 'ab𠮷', 'ab𠮷c', 'ab𠮷cd', 'ab𠮷cd', s, s])
+            for (let n = 0; n <= 9; n++) {
+                const got = cutAtChar(s, n)
+                assert.ok(got.isWellFormed() && s.startsWith(got) && got.length <= n && got.length >= Math.min(n, s.length) - 1, `上限 ${n}`)
+            }
+            assert.deepEqual([cutAtChar(null, 5), cutAtChar(undefined, 5), cutAtChar(12345, 3), cutAtChar(s)], ['', '', '123', s])
+            const lone = `ab${s[2]}`
+            assert.deepEqual([cutAtChar(lone, 3), cutAtChar(lone, 9)], [lone, lone], '未截斷者不動原文')
+        })
+
+        it('slugify:標題段截至 48 碼元而不切開代理對', () => {
+            const seed = 's1'
+            const tail = sha1(seed).slice(0, 8)
+            const slug = slugify(`${'甲'.repeat(47)}𠮷乙`, seed, { chars: 'unicode' })
+            assert.ok(slug.isWellFormed(), slug)
+            assert.ok(slug.startsWith(`${'甲'.repeat(47)}-`) && slug.endsWith(tail), slug)
+            assert.ok(slugify(`${'甲'.repeat(46)}𠮷乙`, seed, { chars: 'unicode' }).startsWith(`${'甲'.repeat(46)}𠮷-`), '恰滿 48 者整字保留')
         })
 
         it('normalizeConcept：全形轉半形、去空白、英文小寫，未注入折疊時原樣回傳', () => {

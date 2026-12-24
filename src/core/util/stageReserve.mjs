@@ -8,7 +8,7 @@
 // 【保留為 0 時行為不變】未給保留(或 0)時,守門閘只看整輪是否逾期、不探詢 ctx.remainingMs、不加任何「一次作業」之門檻、不改封頂、
 //   不附日誌與 detail——無組裝者注入時行為與有此機制前完全相同。
 // 【一次作業之估計(開工門檻)】保留 > 0 時,開工須「整輪剩餘 − 保留 ≥ 一次作業之估計」:
-//   抓取類(輪抓、補全文、擴充)取該段既有之單次逾時之最壞耗時(fetchStepMsOf:抓取器自宣告之逾時〔無則取設定之逾時〕× 嘗試次數 ＋ 重試等待;
+//   抓取類(輪抓、補全文、擴充)取該段既有之單次逾時之最壞耗時(fetchStepMsOf:抓取器自宣告之逾時〔無、或明給 0 不設限者取設定之逾時〕× 嘗試次數 ＋ 重試等待;
 //   輪抓取該輪各到期來源之最大者、補全文取本輪各待抓文件所解析之抓取器之最大者、擴充取一條線索之探測最壞耗時、瀏覽器佇列取其階梯最壞耗時),
 //   本機逐項作業(文件維護)取下限 STAGE_STEP_FLOOR_MS,AI 呼叫(領域發現)取席位鏈首家之單次逾時(captureCallMsOf);不另設設定鍵。
 //   估計不為 0:否則「剩餘 − 保留」恆夠,保留形同虛設。
@@ -19,6 +19,8 @@
 //   「確因保留」＝cut:保留 > 0、整輪未逾期、可用不足;整輪逾期屬一般截止(走各段既有之逾時間預算字樣),不歸因於保留。
 
 import isobj from 'wsemi/src/isobj.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import { attemptTimeoutOf } from 'w-data-pipeline/src/fetch/attemptFetch.mjs'
 import { budgetOf, reserveOf, reserveMsOf } from '../runnerPackage.mjs'
 
 /** 一次作業之估計下限(毫秒):各段無自給逾時者(如本機逐項作業)以此計,使保留 > 0 時「剩餘 − 保留」須至少有此餘裕 */
@@ -95,8 +97,30 @@ export function stageStepMsOf(...candidates) {
 }
 
 /**
+ * 一次抓取之單次逾時(輪抓、補全文交予 attemptFetch 者,皆由此取):抓取器有明給者採其值(含 0＝不設限),
+ *   未給才用設定之全域值。「明給 0」與「未給」由 w-data-pipeline 之 attemptTimeoutOf 區分(defineFetcher 之產物才分得出;
+ *   未經 defineFetcher 之物件給 0 即視為未給);值非計時器可用之整數(0～2147483647)者視為未給。
+ *   「給 0 或無效值視為未給」限於未經登錄之物件(直接呼叫本函數者):cfg.fetchers 之純物件於登錄時即經 defineFetcher,
+ *   給 0 為不設限、給無效值於登錄時拋錯
+ *
+ * @param {Object} fetcher 輸入抓取器(defineFetcher 之產物,或形狀相同之物件)
+ * @param {Number} [fallbackTimeoutMs=0] 輸入未給時之設定逾時(毫秒;0＝不設限)
+ * @returns {Number} 回傳毫秒數(0＝不設限)
+ * @example
+ * // W 為 w-data-pipeline 之預設匯出(import W from 'w-data-pipeline/src/WDataPipeline.mjs')
+ * let f = (o) => W.defineFetcher({ id: 'a', fetch: async () => [], ...o })
+ * console.log(fetchTimeoutMsOf(f({ timeoutMs: 90000 }), 30000), fetchTimeoutMsOf(f({ timeoutMs: 0 }), 30000), fetchTimeoutMsOf(f({}), 30000), fetchTimeoutMsOf({ timeoutMs: 0 }, 30000))
+ * // => 90000 0 30000 30000
+ */
+export function fetchTimeoutMsOf(fetcher, fallbackTimeoutMs) {
+    const own = attemptTimeoutOf(isobj(fetcher) ? fetcher : {}, null)
+    return iseint(own, { use: 'timer' }) ? Number(own) : (fallbackTimeoutMs || 0)
+}
+
+/**
  * 一次抓取之最壞耗時(開工門檻之估計):抓取器之單次逾時(自宣告者優先,否則取 fallbackTimeoutMs;皆無即 0＝無逾時、無從估計)× 嘗試次數(retries＋1)
- *   ＋重試之間之等待(retryDelayMs × retries)——同 w-data-pipeline 之 attemptFetch 之行為(逾時亦算一次失敗並可重試)
+ *   ＋重試之間之等待(retryDelayMs × retries)——同 w-data-pipeline 之 attemptFetch 之行為(逾時亦算一次失敗並可重試)。
+ *   抓取器明給 0(不設限)者沒有最壞耗時,仍以 fallbackTimeoutMs 估(估為 0 會使保留形同虛設)
  *
  * @param {Object} fetcher 輸入抓取器(defineFetcher 之產物;取 timeoutMs、retries、retryDelayMs;非物件視為全缺)
  * @param {Number} [fallbackTimeoutMs] 輸入抓取器未自宣告逾時時之設定逾時(毫秒)
@@ -163,4 +187,4 @@ export function reserveNoteOf(gate, stepMs) {
     return `保留 ${min(gate.keep)} 分，扣保留後剩餘 ${min(gate.remainingMs())} 分，不足一次作業之估計 ${Math.round(stepMs / 1000)} 秒`
 }
 
-export default { STAGE_STEP_FLOOR_MS, stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchStepMsOf, captureCallMsOf, reserveNoteOf }
+export default { STAGE_STEP_FLOOR_MS, stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchTimeoutMsOf, fetchStepMsOf, captureCallMsOf, reserveNoteOf }

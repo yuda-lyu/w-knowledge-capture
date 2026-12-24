@@ -28,6 +28,7 @@ import { ingestFeedItems } from '../stores/ingestGate.mjs'
 import { discoverFeed, FEED_PROBE_TIMEOUT_MS, FEED_PROBE_MAX_RETRIES, FEED_PROBE_MAX_CANDIDATES } from '../fetchers/articleParse.mjs'
 import { bingNewsSearchUrl, arxivSearchUrl } from '../fetchers/endpoints.mjs'
 import { sourceId, autoSourceOrigin } from '../core/util/records.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
 
 /** 一次探測請求之最壞耗時(毫秒):快速失敗之單次逾時 × 嘗試次數(含初始共 maxRetries＋1 次),加重試之間之線性退避(w-fetch-web 之 curl 抓取:第 k 次重試前等 3k 秒) */
@@ -59,7 +60,7 @@ function newSource(p, clue, nowIso) {
         url: normalizeUrl(p.url),
         lang: p.lang || '',
         origin: autoSourceOrigin(clue.type, clue.value), // 格式之唯一寫法(core/util/records;讀取端 sourceOriginOf)
-        note: oneline(clue.why, 120),
+        note: cutAtChar(oneline(clue.why, null), 120),
         enabled: true,
         addedAt: nowIso,
         lastFetchAt: '',
@@ -93,7 +94,7 @@ export async function probeSiteFeed(clue, ctx) {
     const d = await discoverFeed(clue.value)
     // 首頁抓取失敗可能出自本機網路(結算時確認);「未找到可用 feed」是對站台之判定
     if (!d.ok) return { ok: false, error: d.message, mayNet: /^首頁抓取失敗/.test(String(d.message || '')) }
-    const r = await stores.sources.insertNew([newSource({ name: oneline(d.siteTitle || clue.value, 60), url: d.feedUrl }, clue, clock.iso8())])
+    const r = await stores.sources.insertNew([newSource({ name: cutAtChar(oneline(d.siteTitle || clue.value, null), 60), url: d.feedUrl }, clue, clock.iso8())])
     return { ok: true, resolved: d.feedUrl, newSources: r.addCount }
 }
 
@@ -110,7 +111,7 @@ export async function probeSiteFeed(clue, ctx) {
  * @param {Array} [opt.arxivCategories] 輸入 arXiv 類別過濾字串陣列，優先於 settings.capture.expand.arxivCategories，皆無即不限
  * @param {Object} [opt.ingest] 輸入探測入庫閘門之覆寫(預設由 createCaptureObject 自 listFetch 之 opts 帶入)，含 filter、toRecord、itemsPerSource
  * @returns {Promise} 回傳 Promise，resolve 回傳 null(非 keyword/topic 線索)，或 { ok, resolved, yieldDocs, newSources, invalid, filtered, sameContent, partialErrors? }
- *   (invalid／filtered／sameContent＝契約不符、業務過濾、與既有文件同一內容〔CS10〕之筆數,計入 report detail)／ { ok:false, error }
+ *   (invalid／filtered／sameContent＝契約不符或去重層不收、業務過濾、與既有文件同一內容〔CS10〕之筆數,計入 report detail)／ { ok:false, error }
  *   (端點全數失敗另帶 endpointFail:true;本輪關鍵詞端點已判故障者回 { ok:false, skipped:true, error })
  * @example
  * // keyword／topic 線索會實際連線 Bing News 與 arXiv；此處示範不連網的兩種回傳
@@ -162,12 +163,12 @@ export async function probeSearchEndpoints(clue, ctx, opt = {}) {
         catch (e) {
             // 端點失敗須留痕:網路失敗不可與「查無內容」混為一談(否則線索被標 done 而零產出之 done 失真);
             // 全數端點失敗即回 ok:false 留 pending 重試
-            errors.push(`${p.name}：${oneline(e?.message, 80)}`)
+            errors.push(`${p.name}：${cutAtChar(oneline(e?.message, null), 80)}`)
             continue
         }
         const ins = await ingestFeedItems(items, { source: src, fetcherId: 'probe:rss', ctx, ...(opt.ingest || {}) })
         docsAdded += ins.fresh.length
-        invalid += ins.invalid.length
+        invalid += ins.invalid.length + (ins.unidentified?.length || 0) // 契約不符＋去重層不收(兩者不重複;見 stages/listFetchStage 之 admitPersist)
         filtered += ins.dropped
         sameContent += ins.sameContent || 0
         if (ins.invalid.length) ctx.log.info(`探測[${p.name}] 有 ${ins.invalid.length} 項不符格式而略過：${oneline(ins.invalid.map((x) => x.reason).join('；'), 160)}`)
@@ -388,7 +389,7 @@ export function stageExpand(opt = {}) {
                     return false
                 },
                 onFail: async (m, e) => {
-                    const d = await deferClue(stores.frontier, m.data, { nowIso: clock.iso8(), kind: 'chain', error: `逐線索鏈異常：${oneline(e?.message, 120)}`, backoffHours })
+                    const d = await deferClue(stores.frontier, m.data, { nowIso: clock.iso8(), kind: 'chain', error: `逐線索鏈異常：${cutAtChar(oneline(e?.message, null), 120)}`, backoffHours })
                     ctx.log.warn(`擴充：${m.data.type}[${m.data.value}] 逐線索鏈異常（第 ${d.chainFails} 次；程式或環境問題，不計失敗、不轉 failed，退避至 ${d.retryAt || '-'}）：${oneline(e?.message, 120)}`)
                 },
             })

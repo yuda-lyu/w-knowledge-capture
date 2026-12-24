@@ -15,7 +15,7 @@
 //   執行摘要(core/ops/runSummary)據此落地。
 
 import isobj from 'wsemi/src/isobj.mjs'
-import { stdReport, mergeTaps, stageFields } from './core/kernel.mjs'
+import { stdReport, mergeTaps, stageFields, whenPasses } from './core/kernel.mjs'
 import { stageHygiene } from './stages/hygieneStage.mjs'
 import { stageSeedSync } from './stages/seedSyncStage.mjs'
 import { stageListFetch } from './stages/listFetchStage.mjs'
@@ -67,10 +67,11 @@ export function subOpt(flat, sub, label) {
  * 子階段序列執行:逐段隔離(失敗記報告續跑;onError:'abort' 才外拋)
  *
  * @param {Array} stages 輸入子階段陣列，各項為 { name, run(ctx), when?, enabled?, onError? }(enabled 為 false 者不跑、記 INFO、report 為
- *   { detail:{ disabled:true } }——與各子階段自身停用時之 report 同形;when 不合者略過且不入 report)
+ *   { detail:{ disabled:true } }——與各子階段自身停用時之 report 同形;when(ctx) 可為 async,不合者略過且不入 report,拋錯或結果非布林值者
+ *   為該子階段失敗,同 run 拋錯之處置)
  * @param {Object} ctx 輸入管道脈絡(原樣傳遞給各子階段之 run)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { <子階段名>: report }
- * @throws {Error} 子階段宣告 onError:'abort' 且其 run 拋錯時，原錯誤外拋
+ * @throws {Error} 子階段宣告 onError:'abort' 且其 when 或 run 拋錯、或 when 回非布林值時，原錯誤外拋
  * @example
  * let stages = [
  *     { name: 'a', run: async () => ({ ok: true, stats: { in: 2, out: 2 } }) },
@@ -93,8 +94,8 @@ export async function runSubStages(stages, ctx) {
             reports[st.name] = stdReport({ detail: { disabled: true } })
             continue
         }
-        if (st.when && !st.when(ctx)) continue
         try {
+            if (st.when && !(await whenPasses(st, `subStage[${st.name}]`, ctx))) continue
             reports[st.name] = await st.run(ctx)
             // 回 ok:false 而未拋錯者(維護型子階段之鏈異常只進 report)亦須在日誌可見:管道對任何結果一律記 INFO「完成」,
             //   只掃 WARN／ERROR 之巡檢不記即連續失敗零告警

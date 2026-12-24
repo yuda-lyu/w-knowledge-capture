@@ -43,6 +43,7 @@ import decodeEntities from 'w-dwdata-hub/src/decodeEntities.mjs'
 import { docTextOf, archiveDocText } from '../core/stores/docTexts.mjs'
 import { noteDocIdOf } from '../core/stores/noteFields.mjs'
 import { readJsonlRows, appendJsonlRow } from '../core/util/jsonl.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
 import { STATUS } from '../core/standards/verdict.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
 import { deinvertAbstract } from '../fetchers/defaultFetchers.mjs'
@@ -126,7 +127,7 @@ export function judgeArticleRefetch(doc, got, o) {
     const k = titleKeyOf(doc.title)
     if (tb.status !== STATUS.PASS && !(k.length >= 6 && titleKeyOf(got.title).includes(k))) return { outcome: 'identity-mismatch', why: `無法確認同一篇（${oneline(tb.detail || '標題詞過少', 100)}；頁面標題不含記錄標題）` }
     const dd = dedupeText(content)
-    return { outcome: 'archived', text: dd.text.slice(0, o.maxTextChars), fullLength: content.length, ...(tb.status !== STATUS.PASS ? { why: '以頁面標題確認同一篇' } : {}) }
+    return { outcome: 'archived', text: cutAtChar(dd.text, o.maxTextChars), fullLength: content.length, ...(tb.status !== STATUS.PASS ? { why: '以頁面標題確認同一篇' } : {}) }
 }
 
 /**
@@ -156,7 +157,7 @@ export function judgeAbstractRefetch(doc, rec, o = {}) {
     const abs = String(rec.abstract || '').replace(/\s+/g, ' ').trim()
     const gc = gridAbstractCheck(abs)
     if (!gc.ok) return { outcome: 'gate-failed', why: gc.kind }
-    return { outcome: 'archived', text: abs.slice(0, ABSTRACT_MAX), fullLength: abs.length, ...(sameTitle ? {} : { why: `以編號確認同一記錄（記錄標題與 API 題名不同：${oneline(rec.title, 60)}）` }) }
+    return { outcome: 'archived', text: cutAtChar(abs, ABSTRACT_MAX), fullLength: abs.length, ...(sameTitle ? {} : { why: `以編號確認同一記錄（記錄標題與 API 題名不同：${oneline(rec.title, 60)}）` }) }
 }
 
 /**

@@ -14,7 +14,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { sourceId } from '../core/util/records.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
-import { normalizeConcept } from '../core/util/text.mjs'
+import { normalizeConcept, cutAtChar } from '../core/util/text.mjs'
 import { noteDocIdOf, noteCreatedMsOf, noteTitleOf, notePrimaryConceptOf } from '../core/stores/noteFields.mjs'
 import { gridSourceUrl, checkGridTopics } from '../fetchers/endpoints.mjs'
 import { isLowYield, reprobeDue, freshWindowPatch } from './sourcePolicy.mjs'
@@ -165,7 +165,7 @@ export async function syncAreaSources(sources, areas, opt = {}) {
         if (!src) continue
         const want = a.status !== 'active'
         if (!!src.paused === want) continue
-        await sources.patch(a.id, { paused: want, pauseReason: want ? `領域${a.status}：${a.reason || ''}`.slice(0, 120) : '' })
+        await sources.patch(a.id, { paused: want, pauseReason: want ? cutAtChar(`領域${a.status}：${a.reason || ''}`, 120) : '' })
         if (want) paused++
         else resumed++
     }
@@ -238,7 +238,7 @@ export function pickAreaCandidates(input, cfg) {
         const g = tally.get(key)
         if (t >= nowMs - W) {
             g.recent++
-            if (g.samples.length < 5) g.samples.push({ noteId: n.id, title: noteTitleOf(n).slice(0, 80) })
+            if (g.samples.length < 5) g.samples.push({ noteId: n.id, title: cutAtChar(noteTitleOf(n), 80) })
         }
         else g.prev++
     }
@@ -557,10 +557,10 @@ export async function setAreaStatus(stores, idOrLabel, status, opt = {}) {
     const list = (await stores.areas.select()).filter((a) => a.id !== AREA_META_ID && a.status !== 'rejected')
     const a = list.find((x) => x.id === idOrLabel) || list.find((x) => x.label === idOrLabel)
     if (!a) return { ok: false, error: `找不到領域：${idOrLabel}` }
-    await stores.areas.patch(a.id, { status, statusBy: 'manual', reason: String(opt.reason || (status === 'paused' ? '手動暫停' : '')).slice(0, 120), updatedAt: opt.nowIso || '', ...(status === 'active' ? { windowFrom: opt.nowIso || '' } : {}) })
+    await stores.areas.patch(a.id, { status, statusBy: 'manual', reason: cutAtChar(opt.reason || (status === 'paused' ? '手動暫停' : ''), 120), updatedAt: opt.nowIso || '', ...(status === 'active' ? { windowFrom: opt.nowIso || '' } : {}) })
     const src = await stores.sources.get(a.id)
     if (src) {
-        const patch = { paused: status !== 'active', pauseReason: status !== 'active' ? `領域paused：${opt.reason || '手動暫停'}`.slice(0, 120) : '' }
+        const patch = { paused: status !== 'active', pauseReason: status !== 'active' ? cutAtChar(`領域paused：${opt.reason || '手動暫停'}`, 120) : '' }
         if (status === 'active') Object.assign(patch, { enabled: true, ...freshWindowPatch(opt.nowIso) })
         await stores.sources.patch(a.id, patch)
     }

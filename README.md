@@ -294,6 +294,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | appendProduced | rec, produced, [opt], [opt.max] | 把一筆 produced 追加到記錄之歷史(規格 §2.3):回傳記錄應寫入之三欄,不改輸入 |
 | pkgIdOf | importMetaUrl | 自模組位置往上找最近之 package.json,回傳 `name@version`(規格 §5.3) |
 | MwContractError |  | 定義期錯誤(設定寫錯要在啟動期爆,不是跑到一半) |
+| whenPasses | owner, label, args | 條件函數 when 之判定(供應者候選、鏈之環、子階段共用;與 w-data-pipeline 階段之 when 同一契約):等待其結果,只認布林。 |
 | defineMw | spec, spec.name, spec.handle, [spec.topics], [spec.when], [spec.enforce] | 定義一顆 middleware(洋蔥鏈之基本單元;mw 工廠,opt 省略 @example) |
 | defineFirstMw | spec, spec.name, spec.candidates, [spec.apply], [spec.topics], [spec.when], [spec.enforce] | 定義 first 錨點:候選依序試,第一個回非空值者勝出(同 Rollup resolveId 語意;mw 工廠,省略 @example) |
 | applyTaps | chain, taps, [opt], [opt.chainName] | 認名掛載:對預設鏈套用 taps,回傳新鏈(原鏈不動)。 |
@@ -421,6 +422,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | stageReserveFnOf | opt, stageName | 子階段之保留時間取值器:opt.reserveMs 明給者優先(含 0;建構即檢核,不合法拋出)、未給(undefined／null)則每輪取 ctx.deps.reserveMs |
 | stageReserveGateOf | ctx, keepMs | 本段本輪之守門閘:扣掉保留(keepMs)後之剩餘為本段可用;保留 > 0 時須「可用 ≥ 一次作業之估計」才開工,保留為 0 時只看整輪是否逾期 |
 | stageStepMsOf | candidates | 一次作業之估計(開工門檻):各候選之最大正有限數;皆無(0、負、非數)則為下限 STAGE_STEP_FLOOR_MS(不為 0——見檔頭) |
+| fetchTimeoutMsOf | fetcher, [fallbackTimeoutMs] | 一次抓取之單次逾時(輪抓、補全文交予 attemptFetch 者,皆由此取):抓取器有明給者採其值(含 0＝不設限), |
 | fetchStepMsOf | fetcher, [fallbackTimeoutMs] | 一次抓取之最壞耗時(開工門檻之估計):抓取器之單次逾時(自宣告者優先,否則取 fallbackTimeoutMs;皆無即 0＝無逾時、無從估計)× 嘗試次數(retries＋1) |
 | captureCallMsOf | settings, [seatOrSeats] | 一次 AI 呼叫之時間估計(開工門檻):該席位鏈首家之單次逾時——席位 timeoutMs → ai.providerTimeouts[席位 use] → ai.extraProviders 中該條目自帶之 |
 | reserveNoteOf | gate, stepMs | 因保留而延後之日誌字樣(各段共用):保留、扣保留後之剩餘與一次作業之估計 |
@@ -432,6 +434,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | normalizeClue | s | 正規化待探索線索值作為去重鍵(持久化鍵;見檔頭【線索鍵與分群脫鉤】):NFKC、去空白與括號、英文小寫，再套用線索折疊，不套改名與別名 |
 | slugSuffixOf | slug | slug 之雜湊尾碼(格式之單一解析:「-」＋8 碼小寫十六進位結尾;下游之 slug 抄寫容錯以之比對) |
 | slugify | title, [seed], [opt], [opt.chars] | 由標題產生檔名 slug：保留中英數，其餘轉連字號，尾綴 8 碼雜湊確保唯一。 |
+| cutAtChar | text, max | 截至上限(UTF-16 碼元,同 slice(0, max) 之單位)而不切開字元:切點落在代理對中間者少取一個碼元。 |
 | cutAtBoundary | text, max, [opt] | 文字之長度處置(不靜默截斷之單一實作):去多餘空白;逾上限者截至上限內最後一個界(boundaryRe); |
 | msOfTimeTZ | v | 帶時差之時刻字串 → 毫秒:只收原始字串之秒或毫秒時刻加 Z 或 ±hh:mm(wsemi istimeTZ／istimemsTZ),其餘回 NaN |
 | msOfTimeTZParam | v, name, [opt], [opt.required], [opt.E] | 時刻參數 → 毫秒:給了(非 undefined／null／空字串)而非帶時差之時刻字串即拋 `invalid <名稱>: must be …`(不回顯輸入值); |
@@ -683,7 +686,7 @@ fs.rmSync(workDir, { recursive: true, force: true }) //清掉示範用之目錄
 | `pkgIdOf(import.meta.url)` | 自模組位置往上找最近之 `package.json`,回 `name@version`(行程內快取);非 `file:` URL、祖先皆無、最近之 `package.json` 無法解析時回 `null`;傳入非 URL 字串即拋。**dist(UMD)**:Node 載入之 UMD 內 rollup 把 `import.meta.url` 改寫為該 dist 檔之 file URL,dist 位於套件目錄內,結果與原始碼下相同;瀏覽器載入之 UMD 取不到磁碟位置,回 `null` |
 | `createPromptFpCache({ onFail })` → `{ promptFpOf(role, { vocab, roleOpt }) }` | 提示詞指紋之輪次快取:一個實例＝一輪。指紋即評比機制之 `planBench(role, { vocab, roleOpt }).promptFp`(`benchPromptFpOf` 對該角色內建題組以現行詞彙組出之各頁提示詞),每輪每角色(每組詞彙)只算一次;角色無內建題組者回 `null`;算不出者回 `null` 並經 `onFail(roleId, error)` 告知一次。語意為「角色內建題組＋現行詞彙組出之提示詞」之指紋(提示詞版本),不是該次呼叫實際送出內容之指紋。**角色須與 `promptFpOf` 出自同一份本套件**(已定義之角色只被定義它的那份模組認得;巢狀安裝之兩份互不認得,`promptFpOf` 以 `invalid role` 拒收)。**經 dist(UMD)取用時**內建題組檔不在打包產物旁,內建角色之指紋回 `null`(`onFail` 告知題組檔讀取失敗);要有指紋請由 `src/` 深層路徑取用 |
 
-**輪次 stamp**:輪次執行器(`createRoundRunner`)呼叫各段時,於該段收到之 `ctx` 掛 `ctx.stamp`(14 碼,與該輪 `run.json`、`run.start.json`、日誌檔名之 stamp 同一值;`when(ctx)` 與 `run(ctx)` 皆見;子階段序列傳遞同一 `ctx` 故同見)。`scan.audit({ stores, deps, log, stamp })` 與 `afterRun({ report, summaryFile, log, deps, stamp })` 兩個回呼之引數亦帶同一個 `stamp`。輪次外(手動維運、命令列)之呼叫無 `stamp`,以 `ctx.stamp ?? null` 交給 `makeProduced`。限制:段本身為巢狀管線時其內層段之 `ctx` 不繼承 `stamp`。
+**輪次 stamp**:輪次執行器(`createRoundRunner`)呼叫各段時(其餘引數原樣轉交,含 `run` 之第二引數 `{ signal }`),於該段收到之 `ctx` 掛 `ctx.stamp`(14 碼,與該輪 `run.json`、`run.start.json`、日誌檔名之 stamp 同一值;`when(ctx)` 與 `run(ctx)` 皆見;子階段序列傳遞同一 `ctx` 故同見)。`scan.audit({ stores, deps, log, stamp })` 與 `afterRun({ report, summaryFile, log, deps, stamp })` 兩個回呼之引數亦帶同一個 `stamp`。輪次外(手動維運、命令列)之呼叫無 `stamp`,以 `ctx.stamp ?? null` 交給 `makeProduced`。限制:段本身為巢狀管線時其內層段之 `ctx` 不繼承 `stamp`。
 
 下游寫入記錄時之取用範例:
 
@@ -800,7 +803,7 @@ console.log(report.ok, report.summaryFile)
 | 設定 | `ai`、`capture`(兩段;組逐層合併,見 §5) | `core/settingsDefault.mjs` |
 | 資料 | `data`:`seedSources`、`gridTopics`、`vocab` | 空清單 |
 | 提示詞 | `prompts.area`(見 §7) | 內建通用提示詞 |
-| 子階段 | `stageOpts.<鍵>`(各子階段之 opt,含動作鏈 `tap`;契約欄位 `enabled:false` 停用、`when(ctx)` 條件執行,每個子階段皆收)或 `stages`(整組自訂,與 `stageOpts` 擇一) | 七個內建子階段 |
+| 子階段 | `stageOpts.<鍵>`(各子階段之 opt,含動作鏈 `tap`;契約欄位 `enabled:false` 停用、`when(ctx)` 條件執行〔可為 async,須回布林〕,每個子階段皆收)或 `stages`(整組自訂,與 `stageOpts` 擇一) | 七個內建子階段 |
 | 抓取器 | `fetchers`(同 id 置換、新 id 追加)、`siteAdapters` | rss／grid／article／links／browser |
 | AI | `aiAdapter`(整組置換)、`aiOptions`(內建調度層之建構選項:`providerPick`、`exes`、`persistStore`、`usageCounter`)、`envFile`、`aiWorkspace` | 內建調度層(w-dispatch-ai) |
 | 儲存 | `lmdb`:`WOrm`、`path`、`db`、`cls`(集合名);`notes`;`dedup` | w-orm-lmdb、`<workDir>/db`、`'knowledge'` |
@@ -935,7 +938,7 @@ createKnowledgeCapture({
 - 失敗不作廢窗口:`min(發現間隔, 3 小時)` 後再試;不退回關鍵詞抽取。本機網路不通時不算 AI 之失敗。
 - **整組置換**:`cfg.aiAdapter` 給一個具 `callJson(prompt, check, { spec, budgetMs?, shouldStop? })` 之物件,回傳 `{ ok, data, error, providerId, attempts, skipped, errors }`;`validateSeats`、`drainStats` 選用。下游總組裝另需其他函數者(如工作流入口之 `getWkf`／`seatSpec`)以 `checkAiAdapter(aiAdapter, { need })`／`buildAiAdapter({ …, need })` 宣告(預設只需 `callJson`,字樣不變);宣告了 `need` 時內建調度層亦須具之(如漏開 `workflow` 即於組裝期拋錯)。
 - **安裝端之資產以建構選項給**(`createAiAdapter({ ai, …, providerPick, exes, persistStore, usageCounter })`;不進 `ai` 段之 schema——下游套件恆以席位呼叫,不收供應商池之設定):`providerPick` 為可用池(只展開所列、依序;席位引用未列者啟動期附「未列於 ai.providerPick」)、`exes` 為逐 kind 之 CLI 執行檔路徑、`persistStore`(`{ get, set }`)為游標與冷卻之跨行程持久層、`usageCounter`(`{ onEvent, today }`)為逐日用量——檔名與落點屬安裝端;未給即行程內。`aiUsageToday()` 回今日用量與 `chain`(可用條目依序之「id×金鑰數」)、`providers`(`{ id, kind }`,不帶金鑰)、`skipped`(缺金鑰而停用者);能力預篩後無條目可送之失敗另帶 `oversize: true`。本層為四套件之獨立組裝與下游總組裝共用之唯一實作(下游以 `buildAiAdapter` 建同一實作)。
-- **回覆取最後一段合格之 JSON**:`callJson` 先去除回覆之終端控制序列(色碼、清行、游標移動與顯隱、標題等)與 code fence,再把其中之完整 JSON 片段由後往前交 `check`,取第一段 `check(d) === true` 者(`pickJsonReply`;`check` 回字串＝不合格之原因,記入 `errors`)。模型先回一段、再寫「更正如下」回完整一段時取後者;前言之括號(「依意見 [3]」)與尾隨說明之小片段由 `check` 篩掉——**故 `check` 須驗到項目之形狀**(只驗「是陣列」會取到尾隨之 `[3]`)。全部不合格即換下一家;多段皆不合格時原因註明段數與末段之原因。`jsonFragmentsOf`／`pickJsonReply` 亦具名匯出,自建調度層可用同一判準。輸出契約為「含固定鍵之物件(可能被包一層)」之多棒工作流,各棒之解析用 `pickKeyedJson(text, keys, accept, { looseParse })`:自每個 `{` 起配對(雙／單引號皆為字串)、只收含任一 `keys` 之物件(其內不另列;不含鍵之外包物件往內找)、JSON 不成時以呼叫端注入之寬鬆解析(如 JSON5 之 `parse`;本套件不依賴之)再試,選取規則與 `pickJsonReply` 同一份(由後往前取第一個 `accept(物件) === true` 者;皆不合格取最後一個含鍵者;無則 `null`);不去終端控制序列與 code fence(字串值之內容原樣)。
+- **回覆取最後一段合格之 JSON**:`callJson` 先去除回覆之終端控制序列(色碼、清行、游標移動與顯隱、標題等),略過 JSON 字串以外之圍欄標記(三個反引號,可帶 `json` 字樣;字串值內者屬內容,原樣保留),再把其中之完整 JSON 片段由後往前交 `check`,取第一段 `check(d) === true` 者(`pickJsonReply`;`check` 回字串＝不合格之原因,記入 `errors`)。模型先回一段、再寫「更正如下」回完整一段時取後者;前言之括號(「依意見 [3]」)與尾隨說明之小片段由 `check` 篩掉——**故 `check` 須驗到項目之形狀**(只驗「是陣列」會取到尾隨之 `[3]`)。全部不合格即換下一家;多段皆不合格時原因註明段數與末段之原因。`jsonFragmentsOf`／`pickJsonReply` 亦具名匯出,自建調度層可用同一判準。輸出契約為「含固定鍵之物件(可能被包一層)」之多棒工作流,各棒之解析用 `pickKeyedJson(text, keys, accept, { looseParse })`:自每個 `{` 起配對(雙／單引號皆為字串)、只收含任一 `keys` 之物件(其內不另列;不含鍵之外包物件往內找)、JSON 不成時以呼叫端注入之寬鬆解析(如 JSON5 之 `parse`;本套件不依賴之)再試,選取規則與 `pickJsonReply` 同一份(由後往前取第一個 `accept(物件) === true` 者;皆不合格取最後一個含鍵者;無則 `null`);不去終端控制序列、不略過圍欄標記(字串值之內容原樣;一個物件被切成兩個圍欄者取不到)。
 - **高頻呼叫之機制(預設全關,抓取不用;供下游套件如批次摘要開啟)**:未開時行為、結果形狀與錯誤字樣皆與上述相同。
   | 機制 | 開法 | 效果 |
   |---|---|---|
@@ -965,7 +968,7 @@ createKnowledgeCapture({
 | 改某一環之行為 | `cfg.stageOpts.<子階段>.tap`:對動作鏈之錨點 before／after／replace;錨點名列在各 `stages/*.mjs` 檔頭 |
 | 新的探測端點 | `stageOpts.expand.tap` 在 `capture.expand.probe`(first 錨點)加一顆候選 |
 | 換掉整條管線 | `cfg.stages` 給 `[{ name, run(ctx) }]`(與 `stageOpts` 擇一);可用匯出之子階段工廠自組 |
-| 關掉某子階段／條件執行 | `cfg.stageOpts.<子階段>.enabled:false`(report 為 `{ detail:{ disabled:true } }`、記 INFO)、`when(ctx)`(不合者不跑、不入 report);每個子階段皆收(四套件同) |
+| 關掉某子階段／條件執行 | `cfg.stageOpts.<子階段>.enabled:false`(report 為 `{ detail:{ disabled:true } }`、記 INFO)、`when(ctx)`(可為 async,須回布林;`false` 者不跑、不入 report,非布林或拋錯者該子階段記失敗並續跑其餘);每個子階段皆收(四套件同)。動作鏈之環與供應者候選之 `when(msg, ctx)` 同一契約,錯誤走該鏈之失敗路徑 |
 | 來源沒有網址(自訂抓取器之 API 聚合器) | 種子給 `{ kind, name }` 即可(虛擬來源:身分為 `kind|name:<名稱>`,`url` 為 `''`);`fetchList` 把來源記錄整個交抓取器 |
 | 列表完即知新件 | `stageOpts.listFetch.onAdmitted(fresh, { source, ctx })`(每來源入庫後呼叫;拋錯＝該來源之逐來源鏈異常);`stageOpts.listFetch.collectIds:true` → `report.detail.listFetch.newIds` |
 | 選完才抓(宿主以標題選文) | `stageOpts.detailFetch.pick(candidates, { ctx, quota, queues })` 回本輪要抓之件(候選已依現行排序;回傳截至 quota、只認候選之成員) |
@@ -984,9 +987,9 @@ createKnowledgeCapture({
 - 符合度掃描之框架 `standards/audit.mjs`:累計器 `createStandardsTally`、總覽之形狀 `standardsScanOf`、計數摘要 `standardsCountsOf`、`AI_ROW_KEYS`。
 - 詞彙表解析 `core/vocab/vocabKit.mjs`:`vocabHeadOf`(不認得之鍵與 undefined／null 之政策)、`pickVocabKeys`、`mergeGuideFields`、`renameChainProblems`;抓取共用之鍵與預設 `core/vocab/vocabDefault.mjs`:`CAPTURE_VOCAB_KEYS`(下游以之篩「抓取共用」與「自有」之鍵)、`captureVocabDefaultOf()`(解析後之複本;下游之內建預設詞彙表以此為底,不與本套件之預設共用參照)。
 - 值與命令列之小件:`core/util/values.mjs`(`strOf`、`textValueOf`、`strictTextOf`〔只收字串〕、`textListOf`〔文字值之清單:陣列逐項去空、單值成一項〕、`uniq`〔去重保序〕、`jsonClone`〔JSON 深複本〕、`cmp`〔碼元序比較;各套件之排序同一份,不用 localeCompare〕、`given`、`msOfTimeTZ`／`msOfTimeTZParam`〔帶時差之時刻字串 → 毫秒;見下〕、`checkKeys`、`unknownKeysProblem`——「不認得之鍵」之訊息只此格式;下游之區域 `str`／`strs`／`uniq`／`clone` 一律取此)、總組裝之每輪依賴欄集 `DEPS_COMMON_KEYS`(`core/assemblyKit.mjs`;與 `info()` 之共同欄同處定義,下游之 `buildDeps` 取之組 deps)、`core/util/cli.mjs`(`isDirectRun`:比對實際路徑,經連結執行亦判得到)、席位表 `seatsFrom`／`seatLabelsFrom`(`core/settingsDefault.mjs`)。
-- 子階段扣保留之共用件 `core/util/stageReserve.mjs`:取值器 `stageReserveFnOf`、守門閘 `stageReserveGateOf`(保留為 0 時只守整輪逾期,不探詢剩餘)、一次作業之估計 `stageStepMsOf`／`STAGE_STEP_FLOOR_MS`、一次抓取之最壞耗時 `fetchStepMsOf`、一次 AI 呼叫之估計 `captureCallMsOf`、日誌字樣 `reserveNoteOf`;`src/` 內除守門閘與執行秩序件之單一匯入點外,不直接問整輪預算(`budgetOf`／`ctx.remainingMs`／`ctx.expired`),守門見 `unit-capture-reserve-guard`。另 `fetchers/articleParse.mjs` 匯出 `FEED_PROBE_TIMEOUT_MS`／`FEED_PROBE_MAX_RETRIES`／`FEED_PROBE_MAX_CANDIDATES`(feed 探測之逾時、重試、候選數;擴充子階段據以估計探測最壞耗時,與 `discoverFeed` 同一份)。
-- 核心件之通用函數:`reserveOf`(選配段之子預算)、`fromProblems`、`readJson`／`writeFileAtomic`、`slugify`／`slugSuffixOf`／`SLUG_SUFFIX_CHARS`(slug 尾碼格式之單一來源:產生與下游之尾碼容錯同讀)／`cutAtBoundary`、`mergeTaps`、`mergeSettingsGroup`／`cloneSettingsDefault`(與本套件同一設定合併規則)、`conceptFoldsOf`／`applyConceptFold`／`captureIdentityOf`／`captureNetGuardOf`(與抓取同一折疊、去重身分、網路判斷)、`expandDirs` 之 extra、`textFromLabelOf`(文件內文取得方式之顯示名)、下游筆記欄位之讀取 `core/stores/noteFields.mjs`(`noteConsumedOf` 等)。
-- 日誌契約之核心字樣 `CORE_LOG_KNOWN`／`CORE_LOG_MUST_SEE`(每輪序列、AI 調度層之事件、網路判斷所發;下游之契約以之組成)與報告鍵 `CAPTURE_REPORT_KEYS`(段名與子階段鍵)。
+- 子階段扣保留之共用件 `core/util/stageReserve.mjs`:取值器 `stageReserveFnOf`、守門閘 `stageReserveGateOf`(保留為 0 時只守整輪逾期,不探詢剩餘)、一次作業之估計 `stageStepMsOf`／`STAGE_STEP_FLOOR_MS`、一次抓取之單次逾時 `fetchTimeoutMsOf`(抓取器明給者優先,含 0＝不設限)、一次抓取之最壞耗時 `fetchStepMsOf`、一次 AI 呼叫之估計 `captureCallMsOf`、日誌字樣 `reserveNoteOf`;`src/` 內除守門閘與執行秩序件之單一匯入點外,不直接問整輪預算(`budgetOf`／`ctx.remainingMs`／`ctx.expired`),守門見 `unit-capture-reserve-guard`。另 `fetchers/articleParse.mjs` 匯出 `FEED_PROBE_TIMEOUT_MS`／`FEED_PROBE_MAX_RETRIES`／`FEED_PROBE_MAX_CANDIDATES`(feed 探測之逾時、重試、候選數;擴充子階段據以估計探測最壞耗時,與 `discoverFeed` 同一份)。
+- 核心件之通用函數:`reserveOf`(選配段之子預算)、`fromProblems`、`readJson`／`writeFileAtomic`、`slugify`／`slugSuffixOf`／`SLUG_SUFFIX_CHARS`(slug 尾碼格式之單一來源:產生與下游之尾碼容錯同讀)／`cutAtBoundary`、`cutAtChar`(截斷後要入庫之文字:不切開字元)、`mergeTaps`、`mergeSettingsGroup`／`cloneSettingsDefault`(與本套件同一設定合併規則)、`conceptFoldsOf`／`applyConceptFold`／`captureIdentityOf`／`captureNetGuardOf`(與抓取同一折疊、去重身分、網路判斷)、`expandDirs` 之 extra、`textFromLabelOf`(文件內文取得方式之顯示名)、下游筆記欄位之讀取 `core/stores/noteFields.mjs`(`noteConsumedOf` 等)。
+- 日誌契約之核心字樣 `CORE_LOG_KNOWN`／`CORE_LOG_MUST_SEE`(每輪序列、AI 調度層之事件、網路判斷、執行鎖之系統錯誤與逾時後未落定之階段所發;下游之契約以之組成)與報告鍵 `CAPTURE_REPORT_KEYS`(段名與子階段鍵)。
 - 評分核心 `bench/benchKit.mjs`(見 §13;項編號由核心於分頁後給定——`promptOf`／`check` 之 ctx 帶 `base`〔該頁首案之項編號減一〕、`check` 另帶該頁之 `domain`、`verdictOf` 之 at 帶 `seq`〔跨頁連續、1 起〕與 `base`〔該頁之基數;頁內重起之角色以 seq − base 取頁內序〕,票類角色以之作答與取票;角色作者之共用小件 typeName、chunk、groupBy、vocabKeyOf、`paginateByVocab`〔同詞彙分組後每頁 N 案之分頁骨架〕、inputVocabProblemsOf、domainNeedsOf、noVerdict、benchPintOf、batchOption、缺票之原因 `benchVoteMissingOf`;自訂 `call` 之角色以調度層之 `callJsonShapeOf(r, rejects)`(`core/ai/adapter.mjs`)把工作流入口之結果轉成 `callJson` 之形狀——嘗試數與失敗摘要之規則與 `callJson` 同一份;評比表 `mergeBenchBoard` 原子寫、角色列碼元序,逐回進度檔走 `core/util/jsonl.mjs`)與多角色命令列 `bench/benchRoles.mjs`(`defineBenchRoles` 之 `run(roleId, opt)`／`plan(roleId, opt)`:下游之單角色執行器只委派)。
 - 測試之共用件(`test/tools/`;下游之測試經各自之 `test/tools/captureForTest.mjs` 取用,發布之 tarball 須含之;橋接所轉出之每一名皆須有測試取用——宿主之守門守之):`domainTerms`(領域中立詞表)、`memStore`、`nullLogger`、`testKit`(日誌之替身、暫存根之工廠、子階段 report 與整輪斷言、集合之開關、拋錯之訊息、延遲、可控截止之 ctx、AI 調度層之替身與手寫替身之 check 包裝 `withCheck`、設定覆寫之深層合併 `deepMerge`、CSV 之解析 `parseCsv`…)、`sourceScan`(詞法器與原始檔之走訪 `sourceFilesOf`)、`fakeRest`(假 OpenAI 相容伺服器)、`promptGolden`(提示詞標準檔之比對 `goldenDiffOf` 與重產)、`historyMarks`(舊名、沿革與面向使用者字樣之判準;題組檔之說明文字 `benchCaseNotesOf`——沿革守門只掃題組之 note 與各案 why,材料不掃)。
 
@@ -998,7 +1001,7 @@ createKnowledgeCapture({
 |---|---|
 | `<log>/<日>/<時間戳>-run.start.json` | 開工標記(本輪上限之宣告);被砍的輪次沒有 run.json,外部巡檢靠它判界。**取鎖之前寫入**:上一輪仍持鎖而本輪略過時,同樣只有開工標記、沒有 run.json(`run()` 回傳 `lockSkipped:true`) |
 | `<log>/<日>/<時間戳>-run.log` | 本輪日誌 |
-| `<log>/<日>/<時間戳>-run.json` | 結構化摘要(各子階段報告、AI 實績 `ai.callStats`、`standards` 計數) |
+| `<log>/<日>/<時間戳>-run.json` | 結構化摘要(各子階段報告、AI 實績 `ai.callStats`、`standards` 計數)。`unsettled` 為逾時後仍在執行之階段名(無則 `[]`):執行鎖保留至其落定,其間後續各輪略過。失敗階段之 `stages[].reason` 之值由 w-data-pipeline 定:`timeout`(逾時)、`aborted`(中止)、錯誤自帶之非空字串 `code` 之小寫、其餘 `error`。略過之輪(`lockSkipped: true`)不寫本檔;其中因系統錯誤而略過者(讀不到、建不起鎖檔,或刪不掉殘留之鎖檔)由日誌之 ERROR 行呈現(列於 `CORE_LOG_MUST_SEE`)。取鎖本身拋錯者(如鎖檔不存在而建不起來)仍寫,`ok` 為 `false`、`stages` 為空 |
 | `<knowledge>/areas.md` | 領域清單之投影(狀態、產出率、新件率、已拒候選) |
 | `<state>/refetch-sources.jsonl` | 原文回溯之帳(`refetchSources`) |
 
@@ -1085,6 +1088,7 @@ node <mocha 路徑>/bin/mocha.js --timeout 180000 test/<檔名>      # 單檔
 |---|---|---|
 | 核心 | `unit-core`、`unit-core-text`、`unit-core-layers`、`unit-core-shared` | 管線秩序、執行期生效值、文字正規化、下游筆記欄位之宣告與主標籤、核心件之分層;下游共用之通用函數與共用判準、檔案小工具(readJson、writeFileAtomic、queueAge;鎖、時鐘、日誌、時間預算之行為案在其來源套件) |
 | 設定與組裝 | `unit-settings`、`unit-assembly`、`unit-assembly-kit`、`unit-entry`、`unit-package`、`unit-domain-terms` | 每個設定鍵逐鍵覆寫與拒收、`cfg` 各鍵檢核、總組裝共用件、入口匯出、**套件邊界(不 import 套件外)、發布面(不設 `exports`／`files` 使深層路徑可取用、無 `.npmignore` 而發布範圍依 `.gitignore`、`npm pack --dry-run` 清單含 `sgud/` 與 `test/tools/` 而不含 `CLAUDE*.md`、根目錄範本檔、`LICENSE`)與發布內容不帶宿主之痕跡(磁碟機絕對路徑、使用者目錄)、預設領域中立(詞表 `test/tools/domainTerms` 為四套件同一份,下游之測試經其 `captureForTest` 取用;自檢 `unit-domain-terms`)、舊名、沿革與面向使用者之字樣(判準 `test/tools/historyMarks`,四套件同一份;不以名指下游之工作)、下游筆記欄位只經 `core/stores/noteFields` 讀、覆寫生效** |
+| 截斷後入庫之文字 | `unit-cut-at-char` | 各截斷站點不切開字元、長度欄等於實際存入者 |
 | 待判與存量帳 | `unit-holds`、`unit-stock-ledger`、`unit-cs12fix` | 待判之登錄、期限、重試判定與存量待判件;存量處置帳之讀寫協定(壞行即拒、回退列、逐件錯誤列);CS12 之預演／套用／斷言／回退 |
 | AI 調度 | `unit-ai-adapter`、`unit-ai-adapter-ext` | 遞補、驗證、限流冷卻、逾時三層、金鑰來源、斷網不計(本機假 REST);CLI 子行程之環境本層不干預(node 假 CLI);高頻呼叫之機制(截斷放行、避開、預覽、免費池、健康降序、能力預篩)與預設關閉 |
 | 抓取器與政策 | `unit-fetchers`、`unit-siteAdapters`、`unit-capture-fetch-checks`、`unit-capture-policies`、`unit-capture-browser`、`unit-capture-launch-wiring`、`unit-capture-netguard` | 抓取器契約、站台 adapter、健全閘、分流、瀏覽器階梯(含啟動失敗之環境判定)、本機網路判斷;啟動點接線(子行程內以 w-playwright 之測試替身接住啟動,斷言選項含守門,不啟動瀏覽器) |
@@ -1169,11 +1173,25 @@ const newIds = report.stages[0].result.detail.listFetch.detail.newIds   //本輪
 
 ### 其他
 
+- **依賴下限升至 w-data-pipeline ^1.0.92**(w-dispatch-ai ^1.0.172、w-orm-lmdb ^1.0.123 同步)。以下四條為其帶來而安裝方看得到之改變,完整清單見該套件 README〈Breaking changes〉。
+- **鎖檔存在而讀不到、無法建立,或殘留之鎖檔刪不掉**(權限不足、被其他程式占用):短暫重試後略過本輪並記 ERROR,不接管(修前讀不到者視為毀損而接管,可能刪去仍在執行之一輪之鎖);`run()` 回傳之 report 除 `lockSkipped: true` 外另帶 `lockCode`(系統錯誤碼)。每輪皆如此時,修正該檔之權限或占用它的程式。
+- **階段逾時而仍在執行時,執行鎖保留至其落定**(修前管道一返回即釋放):其間後續各輪略過(`lockSkipped: true`),日誌記 ERROR。以 `createRoundRunner` 自組管線者,其 `stages` 之 `run(ctx, { signal })` 依 `signal` 提早結束即不占鎖。
+- **自訂之 `toRecord`、`toLinkedRecord` 須同步回傳物件**(不可為 async、不可漏寫 `return`):回非物件者於寫入前拋錯,該來源或該篇記失敗(修前存下只有 id 之記錄)。去重層寫入失敗亦改為拋錯(修前計為重複)。
+- **執行摘要之 `stages[].reason`**:中止者為 `aborted`(修前為 `20` 或 `abort_err`),錯誤之 `code` 不是非空字串者為 `error`(修前為該數字);逾時仍為 `timeout`。
+- **執行摘要增 `unsettled`**(階段名陣列,無則 `[]`):逾時後仍在執行之階段。
+- **`when` 須回布林**(子階段〔含 `cfg.stages` 所給者〕、動作鏈之環、供應者候選;皆由 `whenPasses` 判定。以 `createRoundRunner` 自組管線者,其 `stages` 之 `when` 由 w-data-pipeline 判定,契約相同):等待其結果,回非布林值者拋 `invalid return value of <哪一個>.when: must be a boolean`。修前以真假值判斷——async 之 `when` 恆為成立,`undefined`、`null`、`0`、空字串視為不成立、其他值視為成立。子階段之 `when` 回非布林或拋錯者改為該子階段失敗並續跑其餘(`onError: 'abort'` 者照舊外拋;修前拋錯會使整個物件失敗);鏈與供應者走該鏈既有之失敗路徑。
+- **抓取器明給 `timeoutMs: 0` 即不設限**(輪抓、補全文;`fetchTimeoutMsOf`):修前落到 `capture.sources.listTimeoutMs`／`capture.articles.timeoutMs`。要用全域值者不給此欄。`cfg.fetchers` 給純物件者於登錄時即經 `defineFetcher`,故給 0 同為不設限;給無效值(非 0～2147483647 之整數)者於建構抓取物件時即拋錯。內建抓取器皆未給 0,不受影響。
+- **自組管線之階段收到其餘引數**(以 `createRoundRunner` 組裝者之 `stages`:`run(ctx, { signal })`):修前輪次執行器只轉交 `ctx`,階段逾時或整輪中止時無從得知。`cfg.stages` 為抓取物件內之子階段,不在此列:其 `run` 只收到 `ctx`。
+- **`itemsInvalid` 計入去重層不收之項**(輪抓、線索探測、彙整貼文之轉錄;無自然鍵或主鍵無法入庫者;子階段報告之 `detail.invalid` 同步,其中補全文子階段為新增之欄):修前只計正規化時剔除者,其餘不見於任何計數。同一項不重複計。
+- **截斷後入庫之文字不切開字元**(`cutAtChar`;正文、feed 摘要、原文另存、錯誤與原因字樣、slug 等):切點落在代理對中間者少取一個碼元(修前留下孤立代理字元,儲存層因而拒收)。文件之 `textLength` 為實際存入之長度,可能比上限少 1。已存之 slug 不重算。先壓成單行再截斷者(來源之名稱與 `note`、鏈異常之 `lastError`、領域之拒收理由與 `evidence.why`、轉址重複之 `skipReason` 等)亦同,且截斷處不再補 `...`,長度不超過上限。
+- **核心日誌契約 `CORE_LOG_MUST_SEE` 增五項**:`無法讀取鎖檔`、`無法建立鎖檔`、`無法刪除殘留之鎖檔`、`釋放執行鎖失敗`、`仍有逾時而未落定之階段`。行內另含已知常態字樣(「略過本輪」)者亦屬須見。
+- **評比報表與剔除清單之標題、清單列**之值壓成單行(換行與連續空白收成一個空格;修前值含換行時其後文字脫離該列)。評比報表逐案表之應然欄與其餘各欄同一處置(壓成單行並跳脫直線符號)。
 - **連到內網位址之失敗**(w-fetch-web 之 `internal-address`)由一輪即終態(`deadClass` 為 `invalid`)改為重試(類別 `internal-address`,退避、試滿 `capture.articles.maxTries` 才 dead):w-fetch-web 1.0.103 起,公開網址轉到內網、網域被 DNS 或 hosts 擋成本機位址者亦回此值,可能是本機網路環境而非網址無效。計次前另先確認本機網路。
 - **「已收到回應」之判準**:轉址後下一跳失敗者,失敗結果仍帶先前之 3xx;此類不再視為已收到目標之回應——補全文與來源計帳於計次前先確認本機網路,本機網路探測(`netGuard`)亦不視為連得上(修前皆視為網路通)。
 - **瀏覽器環境失敗之判定**另讀 w-fetch-web 之 `launchCode`(有值即環境失敗);Camofox server 起得來而其瀏覽器起不來者(`tab creation failed`)亦判為環境失敗,同一字首而為導航失敗者(目標網站之問題)不是。依賴下限升至 w-fetch-web ^1.0.103。
 - **值之比對**(`canonOf`、`sameValue`)對無 JSON 表示之值改與 `JSON.stringify` 一致:陣列內之 `undefined`、函數、Symbol 與空位記為 `null`(修前記為空白),物件內值為函數、Symbol 之鍵略去(修前記為字樣 `undefined`;值為 `undefined` 之鍵照舊略去)。故 `[undefined]` 與 `[null]` 相同而與 `[]` 不同(修前相反),處置帳之回退防護(`rollbackPlanOf`)不再把「含此類值而存入帳檔後未被改動」者判為衝突。**已存之鍵與指紋**:輸入為 JSON 可表示之值者(自檔案、資料庫讀出或經 JSON 複製者)輸出逐字不變,以之算出並存下者照舊有效、不須重算;只有直接以含上述值之記憶體內物件算出並存下者須重算。
 - **模型回覆之清理**(`callJson`、`pickJsonReply`、`jsonFragmentsOf`)改以 node 內建之 `util.stripVTControlCharacters` 去除 ESC 起頭之終端控制序列(修前只去色碼):回覆夾有清行、游標、標題等序列者,修前其後合格之 JSON 會遺失而判不合格,今可取得;字串值內之原始控制序列一併去除,以跳脫寫出者(`\u001b…`)與單一字元之 `U+009B` 不動。已知限制:該內建函數不認得少數無參數或只帶中介字元之序列(如 `ESC[!p`、`ESC[ q`、`ESC[X`),其後之 JSON 仍會遺失(同修前);未終止之標題序列會一直去到其後第一個 BEL 或 ST,其間之 JSON 一併遺失(修前可取得);ESC 緊接數字陣列(`ESC[1,2]`)時,陣列之開頭會被當成序列去除。`pickKeyedJson` 不變(不去)。
+- **字串值內之圍欄標記不再被刪除**(`callJson`、`pickJsonReply`、`jsonFragmentsOf`):三個反引號之標記(可帶 `json` 字樣)只略過 JSON 字串以外者,字串值與鍵內者原樣保留(修前全文刪除,回覆之值引用程式碼片段時內容被改動而無任何提示)。`jsonFragmentsOf` 之 `text` 因此可含字串值內之標記,`start`、`end`、`truncatedAt` 仍為 `text` 內之位置。一段 JSON 被切成兩個圍欄、截斷之尾段內夾有標記者照舊可取得。前言含括號而其後之引號未配對時,字串外之標記可能留在 `text` 內(不影響片段之值)。字串值內之標記前緊接單一反斜線者(本為不合法之 JSON 跳脫),修前刪去標記後偶可解析而值已損壞,今判為不合格。`pickKeyedJson` 不變。
 - **一般物件之判定**(`makeProduced`、`appendProduced`)改取 wsemi `isPlainObj`:另一執行環境(vm、iframe)之一般物件、帶 `Symbol.toStringTag` 之一般物件、`arguments` 物件,以及原型被改為 `null` 或 `Object.prototype` 之內建物件由拒收改為收(`appendProduced` 之 `opt` 為此類物件時其 `max` 生效;`arguments` 物件放在 `producedHistory` 內者改為外拋複製失敗之錯誤);取原型時即拋錯之 Proxy 由外拋其錯誤改為以固定訊息拒收(`opt` 則視為未給);讀取任一欄位皆拋錯之 Proxy 則相反,由以固定訊息拒收改為外拋其錯誤;只在列舉鍵或讀取個別欄位時拋錯者(拋錯之存取器等)照舊外拋。`promptFpOf` 之快取鍵同改:另一執行環境之物件改為可快取,取原型時即拋錯者改為不快取而照算(修前外拋),其餘不變。
 - **執行期數值鍵**(`scheduleLimitMin`、`deadlineMs`、`lockStaleMs`;`positiveNumber`)之字串只收十進位寫法:十六、八、二進位寫法(`'0x3c'` 等)視同未給並列警告(修前轉為數字)。
 - **評比**(`runBench`、`runAreaBench`)之某一模型拋出未預期之錯誤時,尚未開始之模型不再開始(修前其餘照跑、繼續送出呼叫而結果已不回傳);併發上限、結果之序與一般之呼叫失敗(記入結果、不中斷)不變。

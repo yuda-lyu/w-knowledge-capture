@@ -28,13 +28,36 @@ export class MwContractError extends Error {
 const ENFORCE = new Set(['pre', 'post', ''])
 
 /**
+ * 條件函數 when 之判定(供應者候選、鏈之環、子階段共用;與 w-data-pipeline 階段之 when 同一契約):等待其結果,只認布林。
+ *   以真假值判斷時,async 之 when 回 Promise 恆為真,條件失效而無任何提示
+ *
+ * @param {Object} owner 輸入帶 when 之物件(以其方法呼叫,this 為該物件);未給 when(null／undefined)即無條件
+ * @param {String} label 輸入該物件之稱呼字串(如 'subStage[expand]'),供錯誤訊息指明是哪一個
+ * @param {...*} args 輸入交予 when 之引數
+ * @returns {Promise} 回傳 Promise，resolve 回傳條件是否成立之布林值(無 when 者為 true)
+ * @throws {MwContractError} when 之結果非布林值時拋出(訊息不含所回之值);when 自身拋錯或拒絕時原錯誤外拋
+ * @example
+ * console.log(await whenPasses({ when: async (n) => n > 1 }, 'demo', 2), await whenPasses({}, 'demo'))
+ * // => true true
+ *
+ * try { await whenPasses({ when: () => 1 }, 'demo') } catch (e) { console.log(e.message) }
+ * // => invalid return value of demo.when: must be a boolean
+ */
+export async function whenPasses(owner, label, ...args) {
+    if (owner.when === undefined || owner.when === null) return true
+    const r = await owner.when(...args)
+    if (typeof r !== 'boolean') throw new MwContractError(`invalid return value of ${label}.when: must be a boolean`)
+    return r
+}
+
+/**
  * 定義一顆 middleware(洋蔥鏈之基本單元;mw 工廠,opt 省略 @example)
  *
  * @param {Object} spec 輸入定義物件
  * @param {String} spec.name 輸入 mw 名稱，鏈內須唯一(認名掛載之錨點)
  * @param {Function} spec.handle 輸入處理函數，簽名 async (msg, ctx, next) => any，不呼叫 next 即短路
  * @param {Array} [spec.topics] 輸入僅接受之 topic 字串陣列，未給則不限，不合者原樣放行(transparent pass)
- * @param {Function} [spec.when] 輸入細過濾函數 (msg, ctx) => Boolean，未給則不限，不合者原樣放行
+ * @param {Function} [spec.when] 輸入細過濾函數 (msg, ctx) => Boolean(可為 async；結果非布林值者於執行時拋 MwContractError)，未給則不限，不合者原樣放行
  * @param {String} [spec.enforce=''] 輸入排序帶，'pre'／'post'／''(一般帶)，以 use 追加時據此排序，預設''
  * @returns {Object} 回傳 mw 物件 { __kind:'mw', name, handle, topics, when, enforce, mode, candidates }
  * @throws {MwContractError} spec 缺 name、handle 非函數、topics 非字串陣列、when 非函數、enforce 不合法時拋出
@@ -66,7 +89,8 @@ export function defineMw(spec) {
  *
  * @param {Object} spec 輸入定義物件
  * @param {String} spec.name 輸入錨點名稱，鏈內須唯一(tap add 對此名追加候選)
- * @param {Array} spec.candidates 輸入非空候選陣列，各項為 { name, probe(msg, ctx) => 結果|null, when?, enforce? }
+ * @param {Array} spec.candidates 輸入非空候選陣列，各項為 { name, probe(msg, ctx) => 結果|null, when?(msg, ctx) => Boolean, enforce? }；
+ *   when 可為 async，不合者略過該候選，結果非布林值者於執行時拋 MwContractError
  * @param {Function} [spec.apply] 輸入結果套用函數 (msg, result, ctx, winnerName) => void，未給時預設寫入 msg.data._first[name] 與 msg.data._first[name+'By']
  * @param {Array} [spec.topics] 同 defineMw
  * @param {Function} [spec.when] 同 defineMw
@@ -96,7 +120,7 @@ export function defineFirstMw(spec) {
             let result = null
             let winner = ''
             for (const c of this.candidates) {
-                if (c.when && !c.when(msg, ctx)) continue
+                if (c.when && !(await whenPasses(c, `first[${this.name}].candidate[${c.name}]`, msg, ctx))) continue
                 const r = await c.probe(msg, ctx)
                 if (r !== null && r !== undefined) {
                     result = r; winner = c.name; break
@@ -342,7 +366,7 @@ export function count(msg, key, n = 1) {
  * @param {Object} [opt={}] 輸入設定物件(非物件時以選擇性串連讀取,不拋錯)
  * @param {String} [opt.chainName='(未名鏈)'] 輸入鏈名稱字串，供錯誤訊息使用
  * @returns {Function} 回傳執行器 async (msg, ctx) => {msg, halted}，halted 為短路者 mw 名(未短路為空字串)
- * @throws {MwContractError} chain 非非空陣列、含非 defineMw 產物、mw 名重複、同一環重複呼叫 next 時拋出
+ * @throws {MwContractError} chain 非非空陣列、含非 defineMw 產物、mw 名重複、同一環重複呼叫 next、某環之 when 回非布林值時拋出
  * @example
  * let mwCount = defineMw({ name: 'mwCount', handle: async (m, c, next) => { count(m, 'seen'); return next(m) } })
  * let mwStop = defineMw({ name: 'mwStop', handle: async (m) => m })
@@ -359,8 +383,8 @@ export function composeChain(chain, opt = {}) {
         const dispatch = async (i, m) => {
             if (i >= chain.length) return m
             const mw = chain[i]
-            // topic/when 不合 → 原樣放行(透明):掛載通用 mw 於混合 topic 鏈時不需自防
-            if ((mw.topics && !mw.topics.includes(m.topic)) || (mw.when && !mw.when(m, ctx))) {
+            // topic/when 不合 → 原樣放行(透明):掛載通用 mw 於混合 topic 鏈時不需自防;無 when 者不等待(不多讓出一次微任務)
+            if ((mw.topics && !mw.topics.includes(m.topic)) || (mw.when && !(await whenPasses(mw, `chain[${chainName}].mw[${mw.name}]`, m, ctx)))) {
                 return dispatch(i + 1, m)
             }
             let called = false
@@ -544,4 +568,4 @@ export function stdReport(part = {}) {
     }
 }
 
-export default { defineMw, defineFirstMw, applyTaps, rejectChainOpts, mergeTaps, makeMsg, count, composeChain, runChainOverMsgs, stdReport, MwContractError }
+export default { whenPasses, defineMw, defineFirstMw, applyTaps, rejectChainOpts, mergeTaps, makeMsg, count, composeChain, runChainOverMsgs, stdReport, MwContractError }

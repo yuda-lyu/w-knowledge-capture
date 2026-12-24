@@ -22,7 +22,7 @@
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { toPatterns } from '../core/util/patterns.mjs'
-import { sha1 } from '../core/util/text.mjs'
+import { sha1, cutAtChar } from '../core/util/text.mjs'
 import { gateDetectorProblems } from '../core/util/injectables.mjs'
 
 /** 健全閘之程式版號:判準改變(類別、門檻、內建樣式、各入口之套用、grid 摘要判準)即加一——存量 raw 依新版重判(healthRecheck) */
@@ -245,7 +245,7 @@ export function dedupeText(text, opt = {}) {
  * @type {Array}
  */
 export const GATE_DETECTORS_DEFAULT = Object.freeze([
-    { id: 'soft-404', kind: 'soft-404', adapter: true, builtin: true, test: (c, env) => (isSoft404(env.url, env.finalUrl) ? { hit: `轉址至站台首頁：${String(env.finalUrl).slice(0, 120)}` } : null) },
+    { id: 'soft-404', kind: 'soft-404', adapter: true, builtin: true, test: (c, env) => (isSoft404(env.url, env.finalUrl) ? { hit: `轉址至站台首頁：${cutAtChar(env.finalUrl, 120)}` } : null) },
     { id: 'mojibake', kind: 'mojibake', adapter: true, builtin: true, test: (c, env) => {
         const moji = env.mojibake()
         return moji.count >= env.opt.mojibakeMin && moji.perK >= env.opt.mojibakePerK ? { hit: `亂碼 ${moji.count} 個（每千字 ${moji.perK.toFixed(1)}）` } : null
@@ -260,7 +260,7 @@ export const GATE_DETECTORS_DEFAULT = Object.freeze([
     { id: 'not-found', kind: 'not-found', adapter: false, builtin: true, test: (c, env) => {
         const lead = env.lead(NOT_FOUND_LEAD_CHARS)
         const nf = env.patterns.notFounds.find((r) => r.test(env.title.trim()) || r.test(lead))
-        return nf ? { hit: String(`${env.title}\n${lead}`.match(nf)?.[0] || '').slice(0, 80) } : null
+        return nf ? { hit: cutAtChar(`${env.title}\n${lead}`.match(nf)?.[0] || '', 80) } : null
     } },
     { id: 'too-short', kind: 'too-short', adapter: true, builtin: true, test: (c, env) => (env.len < env.opt.minTextChars ? { hit: `正文 ${env.len} 字，低於 ${env.opt.minTextChars}` } : null) },
     // 同意聲明樣板佔據開頭(不受內容量閘門;以相異標記數判,見 CONSENT_MARKERS_DEFAULT)
@@ -274,12 +274,12 @@ export const GATE_DETECTORS_DEFAULT = Object.freeze([
     { id: 'placeholder', kind: 'placeholder', adapter: false, builtin: true, test: (c, env) => {
         if (env.len >= env.opt.placeholderMaxChars) return null
         const re = env.patterns.placeholders.find((r) => r.test(env.head))
-        return re ? { hit: String(env.head.match(re)?.[0] || '').slice(0, 80) } : null
+        return re ? { hit: cutAtChar(env.head.match(re)?.[0] || '', 80) } : null
     } },
     { id: 'paywall', kind: 'paywall', adapter: false, builtin: true, test: (c, env) => {
         if (env.len >= env.opt.paywallMaxChars) return null
         const re = env.patterns.paywalls.find((r) => r.test(env.head))
-        return re ? { hit: String(env.head.match(re)?.[0] || '').slice(0, 80) } : null
+        return re ? { hit: cutAtChar(env.head.match(re)?.[0] || '', 80) } : null
     } },
 ].map((d) => Object.freeze(d)))
 

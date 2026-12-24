@@ -27,7 +27,7 @@ import fetchWebByCurl from 'w-fetch-web/src/fetchWebByCurl.mjs'
 import { stdReport, rejectChainOpts, stageFields } from '../core/kernel.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
 import { stageReserveFnOf, stageReserveGateOf, captureCallMsOf, reserveNoteOf } from '../core/util/stageReserve.mjs'
-import { sha1 } from '../core/util/text.mjs'
+import { sha1, cutAtChar } from '../core/util/text.mjs'
 import { ensureSeedSources } from '../stores/sourcePolicy.mjs'
 import { AREA_META_ID, areaIdOf, syncAreaSources, pickAreaCandidates, areaQualityCfgOf, reviewAutoAreas, reprobeAutoAreas, reopenArea, activeAreaCount, renderAreasMd } from '../stores/areaPolicy.mjs'
 import { createAreaDomain } from '../domain/areaDomain.mjs'
@@ -247,7 +247,7 @@ export function stageAreas(opt = {}) {
                 }
                 catch (e) {
                     ctx.log.warn(`領域發現失敗（${oneline(e?.message, 160)}），${Math.round(retryMs / 60_000)} 分後再試`)
-                    detail.error = oneline(e?.message, 160)
+                    detail.error = cutAtChar(oneline(e?.message, null), 160)
                 }
                 await stores.areas.insertNew([{ id: AREA_META_ID }])
                 const lastResult = { candidates: detail.candidates, added: detail.added, rejected: detail.rejected, error: detail.error || '' }
@@ -314,7 +314,7 @@ async function discover(ctx, o) {
     const r = await call(prompt, check, { shouldStop: o.gate.expired, budgetMs })
     if (!r?.ok) {
         ctx.log.warn(`領域發現：AI 判定失敗（${oneline(r?.error, 160)}），稍後再試（不作廢窗口）`)
-        out.error = `AI 判定失敗：${oneline(r?.error, 120)}`
+        out.error = `AI 判定失敗：${cutAtChar(oneline(r?.error, null), 120)}`
         return out
     }
     const items = (isarr(r.data) ? r.data : []).filter((it) => domain.isValidItem(it, cands.length)).sort((a, b) => a.index - b.index)
@@ -333,7 +333,7 @@ async function discover(ctx, o) {
     for (const it of items) {
         const cand = cands[it.index - 1]
         if (it.covered) {
-            await reject(`cand:${sha1(cand.label)}`, { label: script.fix(cand.label), candidate: cand.label, query: '', origin: 'auto', status: 'rejected', statusBy: 'auto', reason: `已涵蓋或不宜：${oneline(it.why, 80)}`, cooldownUntil })
+            await reject(`cand:${sha1(cand.label)}`, { label: script.fix(cand.label), candidate: cand.label, query: '', origin: 'auto', status: 'rejected', statusBy: 'auto', reason: `已涵蓋或不宜：${cutAtChar(oneline(it.why, null), 80)}`, cooldownUntil })
             continue
         }
         if (out.added >= o.room) break
@@ -363,7 +363,7 @@ async function discover(ctx, o) {
         }
         const rec = {
             label, query, origin: 'auto', status: 'active', statusBy: 'auto', reason: '',
-            evidence: { candidate: cand.label, kind: cand.kind, support: cand.support, growth: cand.growth, clueDocs: cand.clueDocs, samples: cand.samples, why: oneline(it.why, 160) },
+            evidence: { candidate: cand.label, kind: cand.kind, support: cand.support, growth: cand.growth, clueDocs: cand.clueDocs, samples: cand.samples, why: cutAtChar(oneline(it.why, null), 160) },
             validation: { count: v.count, abstracts: v.abstracts, overlap: v.overlap },
             updatedAt: o.nowIso,
         }

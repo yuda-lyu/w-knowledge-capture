@@ -17,6 +17,7 @@ import isp0int from 'wsemi/src/isp0int.mjs'
 import cdbl from 'wsemi/src/cdbl.mjs'
 import cint from 'wsemi/src/cint.mjs'
 import { msOfTimeTZ, msOfTimeTZParam } from '../core/util/values.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
 
 /**
  * 把種子來源補進集合（已存在者不動統計），並同步宣告欄位。
@@ -239,7 +240,7 @@ export async function recordSourceOutcome(sources, src, outcome, cfg = {}) {
     await sources.patch(src.id, {
         lastFetchAt: nowIso,
         failCount,
-        lastError: String(outcome.error || '').slice(0, 200),
+        lastError: cutAtChar(outcome.error || '', 200),
         ...(reason ? disabledPatch(reason) : { enabled: true }),
     })
     return { disabled: !!reason, reason }
@@ -326,7 +327,7 @@ export async function recordSourceChainFail(sources, src, cfg = {}) {
     if (!isfun(sources?.patch)) throw new Error('recordSourceChainFail 需要 sources 集合（具 patch 方法）')
     if (!isobj(cfg)) cfg = {}
     const chainFails = (Number(src?.chainFails) || 0) + 1
-    await sources.patch(src.id, { lastFetchAt: cfg.nowIso, chainFails, lastError: String(cfg.error || '').slice(0, 200) })
+    await sources.patch(src.id, { lastFetchAt: cfg.nowIso, chainFails, lastError: cutAtChar(cfg.error || '', 200) })
     return { chainFails }
 }
 

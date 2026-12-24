@@ -16,6 +16,7 @@ import decodeEntities from 'w-dwdata-hub/src/decodeEntities.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
 import { DEFAULT_SITE_ADAPTERS } from './siteAdapters.mjs'
 import { httpCodeOf } from '../stores/fetchPolicy.mjs'
 
@@ -90,7 +91,7 @@ export function extractLinks(html, baseUrl) {
             filtered.shortText++ // 樣板連結
             continue
         }
-        out.push({ url: href, text: text.slice(0, 200) })
+        out.push({ url: href, text: cutAtChar(text, 200) })
     }
     return { links: out, filtered }
 }

@@ -1,17 +1,20 @@
 // unit-ai-json-reply.test.mjs — 模型回覆之 JSON 抽取(core/ai/jsonReply):取「最後一段合格」之完整 JSON
 // 規則(出自 core/ai/jsonReply 檔頭):
-//   ①片段:去 ESC 起頭之終端控制字元序列(色碼、清行、游標、標題等,非只色碼;單一字元之 U+009B 保留)與 code fence → 整段可解析即唯一一段 → 否則於頂層以括號配對(字串與跳脫感知)取完整片段;閉合而解析失敗者整段略過、
+//   ①片段:去 ESC 起頭之終端控制字元序列(色碼、清行、游標、標題等,非只色碼;單一字元之 U+009B 保留)與頭尾空白 → 整段可解析即唯一一段 → 否則略過字串外之圍欄標記,於頂層以括號配對(字串與跳脫感知)取完整片段;閉合而解析失敗者整段略過、
 //     自其後續找;未閉合者為截斷之尾段(其後不再找,其內之元素不另當作一段);只收物件與陣列
+//     圍欄標記(``` 與 ```json;其後之語言名稱只認小寫之 json,如 js、JSON 者不屬標記而留在 text)只略過字串外者(一段 JSON 被切成兩個圍欄、截斷之尾段內夾有標記者照取);字串值內者原樣保留;字串之內外只於括號之內追蹤(前言與片段之間之引號不影響)
+//     text 與 start、end、truncatedAt 互相對應:text.slice(start, end + 1) 即該段之 JSON 原文
 //   ②合格:候選由後往前,取第一段 check(d) === true 者——模型先回一段、再「更正如下」回完整一段時取後者;前言之括號與尾隨說明之小片段由 check 篩掉;
 //     check 回字串＝不合格之原因,回其他值或拋錯亦不合格;皆不合格即不合格(原因註明段數與末段之原因)
 //   ③截斷放行(opt.acceptTruncated:true):截斷之尾段以 salvageTruncatedArray 搶救(只收前段完整之頂層物件元素),救得回即為最後一段;未開不搶救
 //   ④取後者之代價:check 只驗「是陣列」時,尾隨說明之小片段(如「見 [3]」)會被取——呼叫端之 check 須驗到項目之形狀
 //   ⑤含鍵物件(pickKeyedJson):自每個「{」起以大括號配對(雙／單引號皆為字串、跳脫感知)取完整物件;JSON.parse 不成即以注入之寬鬆解析
-//     (opt.looseParse)再試;為物件且含任一指定鍵者為一個候選(其內不另列),不含鍵者往其內找;未閉合之「{」不中止掃描;不去終端控制字元序列與 code fence
+//     (opt.looseParse)再試;為物件且含任一指定鍵者為一個候選(其內不另列),不含鍵者往其內找;未閉合之「{」不中止掃描;不去終端控制字元序列、不略過圍欄標記(被切成兩個圍欄之一個物件取不到)
 //   ⑥選取與 pickJsonReply 同一規則:由後往前取第一個 accept(物件) === true 者(拋錯視同不合格);未給 accept 或皆不合格取最後一個含鍵者;無含鍵者回 null
 // 執行:自套件根 npx mocha test/unit-ai-json-reply.test.mjs(純函數;不連網路、不呼叫真 AI、不寫檔)
 
 import assert from 'node:assert/strict'
+import pseudoRandom from 'wsemi/src/pseudoRandom.mjs'
 import jsonReply, { jsonFragmentsOf, pickJsonReply, pickKeyedJson } from '../src/core/ai/jsonReply.mjs'
 
 // 至少一項帶整數 index 才合格(各工作之 check 皆驗到項目之形狀)
@@ -39,7 +42,7 @@ describe('unit-ai-json-reply', function() {
             assert.equal(f.truncatedAt, -1)
         })
 
-        it('code fence 與 ANSI 色碼先剝除;起訖位置對應清理後之文字', () => {
+        it('字串外之圍欄標記與 ANSI 色碼先剝除;起訖位置對應清理後之文字', () => {
             const f = jsonFragmentsOf(`${ESC}[32m前言${ESC}[0m\n\`\`\`json\n[{"index":1}]\n\`\`\`\n說明`)
             assert.deepEqual(f.fragments.map((x) => x.value), [[{ index: 1 }]])
             const { start, end } = f.fragments[0]
@@ -66,6 +69,149 @@ describe('unit-ai-json-reply', function() {
             const f = jsonFragmentsOf('[{"index":1}]\n更正如下：\n[{"index":1},{"index":2},{"index":3,"v":"c')
             assert.deepEqual(f.fragments.map((x) => x.value), [[{ index: 1 }]])
             assert.equal(f.text.slice(f.truncatedAt, f.truncatedAt + 12), '[{"index":1}')
+        })
+    })
+
+    describe('圍欄標記只略過字串外者(規則①)', function() {
+
+        const F = '```'
+
+        // 斷言片段之值、起訖位置與 text 三者互相對應,且 text 已去頭尾空白
+        const checkFragments = (reply, values, label) => {
+            const f = jsonFragmentsOf(reply)
+            assert.deepEqual(f.fragments.map((x) => x.value), values, label)
+            assert.deepEqual(f.fragments.map((x) => JSON.parse(f.text.slice(x.start, x.end + 1))), values, `${label}:起訖位置須對應 text`)
+            assert.equal(f.text, f.text.trim(), `${label}:text 已去頭尾空白`)
+            return f
+        }
+
+        it('字串值與鍵內之標記原樣保留:整段即 JSON、單一圍欄、前後有說明文字,各種標記寫法之值皆與原值相同', () => {
+            const texts = [
+                `用 ${F}js 包起`,
+                `以 ${F}json 起頭`,
+                `範例：\n${F}json\n{"a":[1]}\n${F}\n以上`,
+                F,
+                `${F}${F}json`,
+                `跳脫之引號 " 之後 ${F}json`,
+                `反斜線結尾 \\`,
+                `${F} 含括號 ]}`,
+            ]
+            for (const t of texts) {
+                const value = [{ index: 1, v: t }, { index: 2, [t]: 'k' }]
+                const json = JSON.stringify(value)
+                const replies = { 整段即JSON: json, 排版後之JSON: JSON.stringify(value, null, 2), 單一圍欄: `${F}json\n${json}\n${F}`, 無語言名之圍欄: `${F}\n${json}\n${F}`, 前後說明: `結果如下：\n${F}json\n${json}\n${F}\n以上。` }
+                for (const [name, reply] of Object.entries(replies)) {
+                    checkFragments(reply, [value], `${name}:${t}`)
+                    assert.deepEqual(pickJsonReply(reply, byIndex).data, value, `${name}:${t}:pickJsonReply`)
+                }
+            }
+        })
+
+        it('一段 JSON 被切成兩個圍欄:字串外之標記略過後取得整段(標記帶或不帶 json 皆然),同段之字串值內者仍原樣', () => {
+            const value = [{ index: 1, v: `用 ${F}js 包起` }, { index: 2, v: `${F}json` }]
+            const [a, b] = value.map((x) => JSON.stringify(x))
+            for (const mark of [`${F}json`, F]) {
+                const f = checkFragments(`前言\n${F}json\n[${a},\n${F}\n${mark}\n${b}]\n${F}\n說明`, [value], mark)
+                assert.equal(f.text, `前言\n\n[${a},\n\n\n${b}]\n\n說明`, '略過者恰為字串外之標記')
+            }
+        })
+
+        it('標記在頭尾:略過後 text 再去頭尾空白,起訖位置自 text 之起點算;只有圍欄而無內容者無片段;連續四個反引號只算一個標記(餘一個)', () => {
+            assert.deepEqual(jsonFragmentsOf(`${F}json\n[1]\n${F}`), { text: '[1]', fragments: [{ value: [1], start: 0, end: 2 }], truncatedAt: -1 })
+            assert.deepEqual(jsonFragmentsOf(`${F}json\n${F}`), { text: '', fragments: [], truncatedAt: -1 })
+            assert.deepEqual(jsonFragmentsOf(`甲${F}\`乙 [1,${F}\`2]`), { text: '甲`乙 [1,`2]', fragments: [], truncatedAt: -1 })
+        })
+
+        it('標記後之語言名稱只認小寫之 json:javascript／js／python／JSON 等不屬標記,略過三個反引號後該名稱留在 text;片段之值與起訖位置不受影響', () => {
+            const value = [{ index: 1 }]
+            const json = JSON.stringify(value)
+            // 名稱與內容分列(一般寫法)與緊接內容(同一行)二式
+            for (const name of ['javascript', 'js', 'python', 'JSON']) {
+                for (const sep of ['\n', '']) {
+                    const label = `${name}${sep ? '(分列)' : '(緊接)'}`
+                    const f = checkFragments(`結果：\n${F}${name}${sep}${json}\n${F}`, [value], label)
+                    assert.equal(f.text, `結果：\n${name}${sep}${json}`, `${label}:名稱留在 text`)
+                    assert.deepEqual(pickJsonReply(`${F}${name}${sep}${json}\n${F}`, byIndex).data, value, label)
+                }
+            }
+            // 對照:json 屬標記,一併略過
+            assert.equal(checkFragments(`結果：\n${F}json\n${json}\n${F}`, [value], 'json').text, `結果：\n\n${json}`)
+        })
+
+        it('字串值內之標記前緊接單一反斜線者(不合法之 JSON 跳脫):不刪標記、不湊成可解析之文字,判為不合格;反斜線成對者(合法)原樣保留', () => {
+            for (const mark of [F, `${F}json`]) {
+                const bad = `{"index":1,"v":"用 \\${mark}n 包起"}`
+                assert.throws(() => JSON.parse(bad), SyntaxError, '前提:本為不合法之 JSON')
+                assert.doesNotThrow(() => JSON.parse(bad.split(mark).join('')), '前提:刪去標記後恰可解析(而值已非原文)')
+                const f = jsonFragmentsOf(bad)
+                assert.deepEqual([f.text, f.fragments], [bad, []], mark)
+                assert.equal(pickJsonReply(bad, () => true).ok, false, mark)
+                const good = { index: 1, v: `用 \\${mark} 包起` }
+                assert.deepEqual(pickJsonReply(JSON.stringify(good), () => true).data, good, mark)
+            }
+        })
+
+        it('前言與片段之間未配對之引號不影響字串內外之判定:其後之圍欄標記照略、字串值內者照留', () => {
+            const first = [{ index: 1, v: `甲 ${F}js` }]
+            const second = [{ index: 2, v: `乙 ${F}json` }, { index: 3 }]
+            const [a, b] = second.map((x) => JSON.stringify(x))
+            checkFragments(`規格為 5" 螢幕\n${F}json\n${JSON.stringify(first)}\n${F}\n另有 7" 者：\n${F}json\n[${a},\n${F}\n${F}json\n${b}]\n${F}`, [first, second], '未配對之引號')
+        })
+
+        it('截斷之尾段(規則③):字串外之標記略過後才交搶救,前段完整之項照救;其字串值內之標記原樣;位置對應 text', () => {
+            const items = [{ index: 1, v: `用 ${F}js 包起` }, { index: 2, v: 'b' }]
+            const [a, b] = items.map((x) => JSON.stringify(x))
+            for (const mark of [`${F}json`, F]) {
+                const reply = `${F}json\n[${a},\n${F}\n${mark}\n${b},{"index":3,"v":"c`
+                const r = pickJsonReply(reply, byIndex, { acceptTruncated: true })
+                assert.deepEqual([r.ok, r.data, r.truncated], [true, items, true], mark)
+                const f = jsonFragmentsOf(reply)
+                assert.equal(f.text.slice(f.truncatedAt), `[${a},\n\n\n${b},{"index":3,"v":"c`, mark)
+            }
+        })
+
+        it('截斷之尾段起自前言之孤立「{」而引號錯位:搶救所讀者自第一個「[」起判定字串之內外——字串外者略過、字串值內者原樣,照救;text 一律自「{」判定(其內之「[」在字串值內者亦然)', () => {
+            const items = [{ index: 1, v: `用 ${F}js 包起` }, { index: 2, v: 'b' }]
+            const [a, b] = items.map((x) => JSON.stringify(x))
+            const reply = `前言${F}：形如 {"x 者：\n${F}json\n[${a},\n${F}\n${F}json\n${b},{"index":3,"v":"c`
+            const r = pickJsonReply(reply, byIndex, { acceptTruncated: true })
+            assert.deepEqual([r.ok, r.data, r.truncated], [true, items, true])
+            const f = jsonFragmentsOf(`規格 5" 者 {"note":"見 [ 與 ${F}js 之例",\n${F}\n${F}json\n"ops":[{"a":"用 ${F}js 包`)
+            assert.deepEqual(f, { text: `規格 5" 者 {"note":"見 [ 與 ${F}js 之例",\n\n\n"ops":[{"a":"用 ${F}js 包`, fragments: [], truncatedAt: 8 })
+            // 尾段內無「[」:無從搶救
+            assert.deepEqual(pickJsonReply('{"note":"x', () => true, { acceptTruncated: true }), { ok: false, data: null, reason: '非 JSON（或輸出截斷）', count: 0, truncated: false })
+        })
+
+        it('隨機之值(字串含標記、引號、反斜線、括號、換行)於隨機之結構位置插入圍欄標記:取得之值恆等於原值', () => {
+            const rnd = pseudoRandom('fence', true)
+            const int = (n) => Math.floor(rnd() * n)
+            const pieces = [F, `${F}json`, `${F}js`, '"', '\\', '[', ']', '{', '}', '\n', ',', ':', '`', 'json', '甲', 'a']
+            const text = () => Array.from({ length: int(6) }, () => pieces[int(pieces.length)]).join('')
+            const valueOf = (depth) => {
+                const k = depth > 0 ? int(5) : 2 + int(3)
+                if (k === 0) return Array.from({ length: int(4) }, () => valueOf(depth - 1))
+                if (k === 1) return Object.fromEntries(Array.from({ length: int(4) }, (v, i) => [`k${i}${text()}`, valueOf(depth - 1)]))
+                return k === 2 ? [null, true, -1.5e-7, 42][int(4)] : text()
+            }
+            let gaps = 0
+            // 逐一寫出 JSON 之記號,於記號之間(即字串外)隨機插入圍欄標記;插入處之兩側留空白,標記不與前後之字黏成他字
+            const gap = () => {
+                if (int(4)) return ''
+                gaps++
+                return `\n${F}${int(2) ? 'json' : ''}\n`
+            }
+            const write = (v) => {
+                if (Array.isArray(v)) return `[${gap()}${v.map((x) => write(x)).join(`,${gap()}`)}${gap()}]`
+                if (v && typeof v === 'object') return `{${gap()}${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}${gap()}:${write(x)}`).join(`,${gap()}`)}${gap()}}`
+                return JSON.stringify(v)
+            }
+            let marked = 0
+            for (let i = 0; i < 1000; i++) {
+                const values = Array.from({ length: 1 + int(3) }, () => [valueOf(3)])
+                if (JSON.stringify(values).includes(F)) marked++
+                checkFragments(values.map((v) => `${['', '說明 ', '5" ', `${F}json\n`][int(4)]}${write(v)}\n`).join(''), values, `第 ${i} 組`)
+            }
+            assert.ok(marked > 300 && gaps > 1000, `前提:字串值含標記者 ${marked} 組、字串外插入標記 ${gaps} 處`)
         })
     })
 
@@ -253,9 +399,12 @@ describe('unit-ai-json-reply', function() {
             for (const opt of [undefined, null, 'x', 5]) assert.deepEqual(pickKeyedJson('{"ops":[]}', ['ops'], undefined, opt), { ops: [] }, `opt=${String(opt)}`)
         })
 
-        it('不去 ANSI 與 code fence(大括號配對不受影響;字串值之內容原樣);輸入非字串以 String 轉;keys 非陣列即無候選', () => {
+        it('不去 ANSI 與圍欄標記(大括號配對不受影響;字串值之內容原樣;被切成兩個圍欄之一個物件取不到);輸入非字串以 String 轉;keys 非陣列即無候選', () => {
             assert.deepEqual(pickKeyedJson('```json\n{"ops":[1]}\n```', ['ops']), { ops: [1] })
             assert.deepEqual(pickKeyedJson('{"text":"見 ```json 之例","ops":[]}', ['ops']).text, '見 ```json 之例', '字串值之 fence 字樣原樣')
+            const split = '```json\n{"ops":[1],\n```\n```json\n"note":"x"}\n```'
+            assert.equal(pickKeyedJson(split, ['ops']), null, '標記夾在物件之內:JSON.parse 不成,不成候選')
+            assert.deepEqual(pickJsonReply(split, (d) => Array.isArray(d.ops)).data, { ops: [1], note: 'x' }, '對照:頂層片段略過字串外之標記,可取得')
             assert.deepEqual(pickKeyedJson('\u001b[32m{"ops":[1]}\u001b[0m', ['ops']), { ops: [1] })
             // 規則⑤:pickKeyedJson 不去終端控制字元序列(清行等亦然)——寬鬆解析收到之原文與字串值原樣
             assert.deepEqual(pickKeyedJson(`${ESC}[2K{"ops":[1]}${ESC}[K`, ['ops']), { ops: [1] })

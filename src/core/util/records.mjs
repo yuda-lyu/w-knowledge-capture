@@ -8,7 +8,7 @@
 //   以總組裝之同一身分算 id——下游自算 sha1(網址)者,安裝方給 cfg.dedup 時即與管線之 id 不一致,同一網址日後被抓取再收一次。
 
 import isobj from 'wsemi/src/isobj.mjs'
-import { sha1 } from './text.mjs'
+import { sha1, cutAtChar } from './text.mjs'
 import { normalizeUrl, unwrapNewsUrl } from './web.mjs'
 
 /**
@@ -98,7 +98,7 @@ export function docRecord(fields, src, opt = {}) {
         title: fields.title || '',
         publishedAt: fields.publishedAt || '',
         author: fields.author || '',
-        feedText: feedFull.slice(0, feedMax),
+        feedText: cutAtChar(feedFull, feedMax),
         // 截斷前之 feed 原長(只在被截時記;feed 退路據此寫 fullLength——寫截後長度會讓下游之截斷明示報錯數字)
         ...(feedFull.length > feedMax ? { feedFullLength: feedFull.length } : {}),
         sourceId: src.id,

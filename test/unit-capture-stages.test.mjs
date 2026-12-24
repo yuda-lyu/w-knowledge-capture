@@ -1,4 +1,5 @@
 // unit-capture-stages.test.mjs — 抓取各子階段之動作鏈與落帳(以記憶體集合替身驗證;不發網路、不開瀏覽器):
+//   (擴充之探測入庫一案以本機臨時埠之 RSS 站台代替外部端點)
 //   seedSync(種子同步＋品質淘汰)、listFetch(來源輪抓入庫)、detailFetch(逐篇補全文)、docMaintain(終態瘦身與存量回補)、
 //   expand(待探索線索之探測與消化)
 //   各案例之應然取自各子階段檔頭之契約:逐項隔離(單項拋錯不中斷整段)、例外仍落帳而不計入對象之失敗次數、
@@ -6,20 +7,22 @@
 // 執行:自套件根 npx mocha test/unit-capture-stages.test.mjs
 
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import { memStore } from './tools/memStore.mjs'
 import { nullLogger } from './tools/nullLogger.mjs'
 import { genClockTZ } from '../src/core/runnerPackage.mjs'
-import { defineMw, composeChain, makeMsg, MwContractError } from '../src/core/kernel.mjs'
+import { defineMw, composeChain, makeMsg, whenPasses, MwContractError } from '../src/core/kernel.mjs'
 import { byRetryTierFifo, DOC_TERMINAL_STATUSES } from '../src/core/stores/docPolicy.mjs'
 import { packText } from '../src/core/stores/docTexts.mjs'
 import { settingsOf as S } from './tools/captureTestKit.mjs'
-import { recLog } from './tools/testKit.mjs'
+import { recLog, sleep } from './tools/testKit.mjs'
+import { rss, rssItem } from './tools/fakeSite.mjs'
 import { paraKeysOf } from '../src/stores/contentIndex.mjs'
 import { probeSiteFeed, probeSearchEndpoints, mwProbe, mwSettleClue, stageExpand } from '../src/stages/expandStage.mjs'
 import { mwSyncSeeds, mwCullSources, stageSeedSync } from '../src/stages/seedSyncStage.mjs'
 import { mwFetchList, mwNormalizeItems, mwFilterItems, mwAdmitPersist, mwAccountSource, stageListFetch } from '../src/stages/listFetchStage.mjs'
-import { mwTitleSkip, mwRouteFetcher, mwFetchDetail, mwTranscodeLinks, mwFeedFallback, mwPersistOutcome, stageDetailFetch } from '../src/stages/detailFetchStage.mjs'
+import { mwTitleSkip, mwRouteFetcher, mwFetchDetail, mwBrowserRetry, mwTranscodeLinks, mwFeedFallback, mwPersistOutcome, stageDetailFetch } from '../src/stages/detailFetchStage.mjs'
 import { mwSlim, mwRecheckHealth, mwFillParaKeys, stageDocMaintain } from '../src/stages/docMaintainStage.mjs'
 
 const log = nullLogger()
@@ -257,6 +260,58 @@ describe('unit-capture-stages', function() {
             assert.ok(logger2.lines.some((l) => /^WARN 來源\[S1\] 抓取失敗（timeout）/.test(l)), '以全域 listTimeoutMs 逾時(若以 || 0 即無逾時,整段卡到被砍)')
         })
 
+        it('輪抓逾時:抓取器明給 timeoutMs 0 者不設限(不落到 capture.sources.listTimeoutMs)、明給正數者採其值、未給者取全域值', async () => {
+            // 規則:core/util/stageReserve.fetchTimeoutMsOf 檔頭
+            const runWith = async (given, listTimeoutMs) => {
+                const sources = memStore([{ id: 's1', name: 'S1', kind: 'rss', url: 'https://s1.example/feed', tier: 1, lastFetchAt: '', failCount: 0 }])
+                const docs = memStore()
+                const fetcher = W.defineFetcher({
+                    id: 'rss',
+                    kinds: ['rss'],
+                    retries: 0,
+                    retryDelayMs: 0,
+                    ...given,
+                    fetch: async () => {
+                        await sleep(200)
+                        return [{ url: 'https://e.com/1', title: 'T1' }]
+                    }
+                })
+                const deps = { stores: { sources, docs }, registry: { resolve: () => fetcher, label: () => 'rss' }, seen: W.createSeenStore({ collection: docs, identity: W.createIdentity({ keyOf: 'raw' }), log }), settings: S({ sources: { perRun: 5, minIntervalMs: 0, itemsPerSource: 8, listTimeoutMs, maxConsecFails: 8 }, articles: { maxTextChars: 100 } }), clock }
+                const r = await stageListFetch().run({ deps, log })
+                return [r.detail.newDocs, r.stats.fail]
+            }
+            assert.deepEqual(await runWith({ timeoutMs: 0 }, 40), [1, 0], '明給 0:等到抓取器回來')
+            assert.deepEqual(await runWith({}, 40), [0, 1], '未給:以全域值逾時')
+            assert.deepEqual(await runWith({ timeoutMs: 40 }, 5000), [0, 1], '明給正數:採其值')
+        })
+
+        it('去重層不收之項(業務過濾改寫後已無自然鍵者)計入 report detail 之 invalid,與正規化階段所計者相加而不重複:同一批各項只計一次', async () => {
+            // 規則:stages/listFetchStage.mwAdmitPersist 之 JSDoc;去重層以真實之 createSeenStore
+            const sources = memStore([{ id: 's1', name: 'S1', kind: 'rss', url: 'https://s1.example/feed', tier: 1, lastFetchAt: '', failCount: 0 }])
+            const runWith = async (raw, filter) => {
+                const docs = memStore()
+                const seen = W.createSeenStore({ collection: docs, identity: W.createIdentity({ keyOf: 'raw' }), log })
+                const admitted = []
+                const spy = {
+                    ...seen,
+                    admit: async (...args) => {
+                        const r = await seen.admit(...args)
+                        admitted.push(r.invalid.length)
+                        return r
+                    }
+                }
+                const fetcher = W.defineFetcher({ id: 'rss', kinds: ['rss'], fetch: async () => raw })
+                const deps = { stores: { sources, docs }, registry: { resolve: () => fetcher, label: () => 'rss' }, seen: spy, settings: S({ sources: { perRun: 5, minIntervalMs: 0, itemsPerSource: 8, maxConsecFails: 8 }, articles: { maxTextChars: 100 } }), clock: { iso8: () => NOW } }
+                const r = await stageListFetch({ filter }).run({ deps, log })
+                return { invalid: r.detail.invalid, newDocs: r.detail.newDocs, byAdmit: admitted }
+            }
+            const lone = '𠮷'[0] // 孤立代理字元:以之為鍵者無法入庫
+            const raw = [{ title: '缺網址' }, { url: `https://e.com/${lone}`, key: `k${lone}`, title: '鍵無法入庫' }, { url: 'https://e.com/1', title: 'A' }, { url: 'https://e.com/2', title: 'B' }]
+            assert.deepEqual(await runWith(raw, undefined), { invalid: 2, newDocs: 2, byAdmit: [0] }, '正規化階段已以同一判準剔除,去重層不再見到')
+            const strip = (items) => items.map((x) => (x.title === 'B' ? { ...x, key: '', url: '', canonicalUrl: '' } : x))
+            assert.deepEqual(await runWith(raw, strip), { invalid: 3, newDocs: 1, byAdmit: [1] }, '正規化 2 項＋去重層 1 項')
+        })
+
         it('輪抓名額與間隔取自設定:非 grid 來源取 capture.sources.perRun、grid 來源取 capture.areas.perRun(兩池分開挑),重抓間隔取 capture.sources.minIntervalMs;子階段 opt(sourcesPerRun／gridPerRun／minSourceIntervalMs)優先於設定', async () => {
             const rows = () => [
                 { id: 'r1', name: 'R1', kind: 'rss', url: 'https://r1.example/feed', tier: 1, lastFetchAt: '', failCount: 0 },
@@ -302,6 +357,15 @@ describe('unit-capture-stages', function() {
             assert.equal(typeof mwFetchDetail(), 'object', 'mwFetchDetail 無 opt 參數，工廠呼叫不受影響')
             assert.equal(typeof mwFeedFallback(), 'object', 'mwFeedFallback 無 opt 參數，工廠呼叫不受影響')
             assert.equal(typeof mwPersistOutcome(), 'object', 'mwPersistOutcome 無 opt 參數，工廠呼叫不受影響')
+        })
+
+        it('內建之環之 when 於前環未寫欄位(自訂鏈略去標題預篩或抓取環)時仍回明確之布林,不因欄位為 undefined 而拋錯', async () => {
+            // 規則:規則帳本 CORE-13(內建之 when 一律回明確布林)
+            const of = (mw, datas) => Promise.all(datas.map((data) => whenPasses(mw, mw.name, makeMsg('doc', data), {})))
+            const failed = { _fetched: { ok: false } }
+            assert.deepEqual(await of(mwBrowserRetry(), [{}, failed, { _fetched: { ok: true } }, { _titleSkip: true, ...failed }]), [false, true, false, false])
+            assert.deepEqual(await of(mwTranscodeLinks(), [{}, failed, { _titleSkip: true }, { _titleSkip: true, ...failed }]), [false, false, false, true])
+            assert.deepEqual(await of(mwFeedFallback(), [{}, failed, { _fetched: { ok: true } }, { _titleSkip: true, ...failed }]), [false, true, false, false])
         })
 
         it('mwTitleSkip：opt 非物件回退為 {}，patterns 取自 settings.capture.articles.skipTitlePatterns(RegExp 或 { p, f } 皆可,以 toPatterns 編譯);opt.patterns 優先於設定;ctx.deps.data 內之同名鍵不被讀', async () => {
@@ -440,6 +504,33 @@ describe('unit-capture-stages', function() {
             const plain = mk({})
             await plain.run()
             assert.deepEqual([(await plain.docs.get('a')).status, (await plain.docs.get('b')).status], ['raw', 'raw'], '未給者行為不變')
+        })
+
+        it('補全文逾時:抓取器明給 timeoutMs 0 者不設限(不落到 capture.articles.timeoutMs)、明給正數者採其值、未給者取全域值', async () => {
+            // 規則:core/util/stageReserve.fetchTimeoutMsOf 檔頭
+            const HEALTHY = '這是一段用於測試之正常內容，描述研究方法、實驗設計與結果之分析。'.repeat(20)
+            const runWith = async (given, timeoutMs) => {
+                const docs = memStore([{ id: 'a', status: 'new', title: '文章 a', url: 'https://site.example/a', fetchTries: 0, sourceTier: 2, collectedAt: '2026-06-01' }])
+                const fetcher = W.defineFetcher({
+                    id: 'article',
+                    role: 'detail',
+                    match: () => true,
+                    retries: 0,
+                    retryDelayMs: 0,
+                    ...given,
+                    fetch: async () => {
+                        await sleep(200)
+                        return { ok: true, text: HEALTHY }
+                    }
+                })
+                const deps = { stores: { docs }, registry: { resolve: () => fetcher, label: () => 'article' }, seen: { idOf: () => 'zz-unknown' }, settings: S({ articles: { perRun: 5, maxTries: 3, timeoutMs }, browser: { perRun: 0 } }), clock }
+                await stageDetailFetch().run({ deps, log })
+                const d = await docs.get('a')
+                return [d.status, d.lastReason || '']
+            }
+            assert.deepEqual(await runWith({ timeoutMs: 0 }, 40), ['raw', ''], '明給 0:等到抓取器回來')
+            assert.deepEqual(await runWith({}, 40), ['new', 'timeout'], '未給:以全域值逾時')
+            assert.deepEqual(await runWith({ timeoutMs: 40 }, 5000), ['new', 'timeout'], '明給正數:採其值')
         })
 
         it('補全文落庫：未達上限退回 new（排隊末重試）；達 capture.articles.maxTries 標 dead 並移出待抓清單', async () => {
@@ -754,6 +845,34 @@ describe('unit-capture-stages', function() {
             const deps = { stores: { frontier }, settings: S({ expand: { perRun: 5, maxPending: 0 } }), clock: { iso8: () => NOW } }
             const r = await stageExpand({ chain: [probe, mwSettleClue()] }).run({ deps, log })
             assert.deepEqual([r.detail.picked, r.detail.docsAdded, r.detail.invalid, r.detail.filtered, r.detail.sameContent], [1, 1, 2, 1, 1])
+        })
+
+        it('線索探測入庫:去重層不收之項(業務過濾改寫後已無自然鍵者)與契約不符者合計於 invalid', async () => {
+            // 規則:stages/expandStage.probeSearchEndpoints 之 JSDoc;本機臨時埠之 RSS 站台代替探測端點
+            const srv = http.createServer((req, res) => {
+                res.writeHead(200, { 'content-type': 'application/rss+xml; charset=utf-8' })
+                res.end(rss('查詢', ['甲', '乙', '丙'].map((t, i) => rssItem(t, `https://e.com/${i}`, t))))
+            })
+            await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+            try {
+                const docs = memStore()
+                const deps = {
+                    stores: { docs, sources: memStore() },
+                    clock,
+                    seen: W.createSeenStore({ collection: docs, identity: W.createIdentity({ keyOf: 'raw' }), log }),
+                    settings: S({ services: { bingNews: { base: `http://127.0.0.1:${srv.address().port}` } } }),
+                }
+                const strip = (items) => items.map((x) => (x.title === '乙' ? { ...x, key: '', url: '', canonicalUrl: '' } : x))
+                // 中日韓文字之關鍵詞只探測一個端點
+                const r = await probeSearchEndpoints({ id: 'c', type: 'keyword', value: '恆星光譜' }, { deps, log }, { ingest: { filter: strip } })
+                assert.deepEqual([r.ok, r.yieldDocs, r.invalid], [true, 2, 1])
+                const again = await probeSearchEndpoints({ id: 'c', type: 'keyword', value: '恆星光譜' }, { deps, log }, {})
+                assert.deepEqual([again.ok, again.yieldDocs, again.invalid], [true, 1, 0], '對照:未改寫者照常入庫、不計')
+            }
+            finally {
+                srv.closeAllConnections()
+                await new Promise((resolve) => srv.close(resolve))
+            }
         })
 
         it('擴充逐線索鏈異常:onFail 記 chainFails 並退避(retryAt),不加 tries、不轉 failed;退避中之線索不再被挑', async () => {

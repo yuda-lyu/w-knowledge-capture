@@ -17,6 +17,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import { STATUS } from '../core/standards/verdict.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
 import { createContentGate, gateVersionOf, gridAbstractCheck } from './contentGate.mjs'
 import { classifyFetch, browserQueueFields } from './fetchPolicy.mjs'
 
@@ -101,8 +102,8 @@ export function planHealthRecheck(doc, gates, opt = {}) {
     const nowIso = String(opt.nowIso || '')
     const maxTries = Number.isInteger(opt.maxFetchTries) && opt.maxFetchTries > 0 ? opt.maxFetchTries : 3
     const base = {
-        lastReason: String(g.kind).slice(0, 40),
-        lastError: `健全閘重判（版本 ${version}）：${String(g.hit || '')}`.slice(0, 200),
+        lastReason: cutAtChar(g.kind, 40),
+        lastError: cutAtChar(`健全閘重判（版本 ${version}）：${String(g.hit || '')}`, 200),
         paraKeys: null, // 壞內容之段落雜湊不得留在同一內容索引(重抓成功時落盤另寫)
         healthRecheckedAt: nowIso,
     }
@@ -150,8 +151,8 @@ export function planDeadRecheck(doc, evidence, gates, opt = {}) {
         patch: {
             status: 'new', fetchTries: Math.max(0, maxTries - 1), fetcher: '', retryAt: '',
             deadAt: '', deadClass: '', deadBy: '', httpCode: 0, healthV: null, lastReason: '', lastClass: '', curlReason: '',
-            lastError: `健全閘改版（${gates.version}）後判定依據已合格，重抓（原判 ${doc?.deadClass || '-'}）`.slice(0, 200),
-            revivedAt: nowIso, revivedFrom: String(doc?.lastError || '').slice(0, 120), revivedFromClass: String(doc?.deadClass || ''),
+            lastError: cutAtChar(`健全閘改版（${gates.version}）後判定依據已合格，重抓（原判 ${doc?.deadClass || '-'}）`, 200),
+            revivedAt: nowIso, revivedFrom: cutAtChar(doc?.lastError || '', 120), revivedFromClass: String(doc?.deadClass || ''),
             revives: (Number(doc?.revives) || 0) + 1, healthRecheckedAt: nowIso,
         },
     }

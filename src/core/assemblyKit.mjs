@@ -982,7 +982,7 @@ export function createRoundRunner(p) {
     /**
      * 本輪各段:於各段之 when 與 run 被呼叫時,先把本輪 stamp 掛到該段收到之 ctx(ctx.stamp;與 run.json 之 stamp 同一值)——
      *   產出鏈(core/ops/provenance 之 makeProduced)取之。不改原階段物件(跨輪重用)、不改各段之簽名與回報;
-     *   this 照原階段呼叫方式傳入;非物件或無 run 函數者原樣交給管線(由管線的契約檢查照舊報錯)。
+     *   this 與管線傳入之其餘引數(如 run 之 { signal },逾時即中止)照原階段呼叫方式傳入;非物件或無 run 函數者原樣交給管線(由管線的契約檢查照舊報錯)。
      *   只掛在管線頂層之 ctx(子階段序列 runSubStages 傳遞同一 ctx 故同見);段本身若為巢狀管線(definePipeline 產物),
      *   其內層段另有自己的 ctx,不繼承此欄
      *
@@ -995,13 +995,13 @@ export function createRoundRunner(p) {
         const { run, when } = st
         return {
             ...st,
-            when: function(ctx) {
+            when: function(ctx, ...rest) {
                 ctx.stamp = stamp
-                return isfun(when) ? when.call(this, ctx) : true
+                return isfun(when) ? when.call(this, ctx, ...rest) : true
             },
-            run: function(ctx) {
+            run: function(ctx, ...rest) {
                 ctx.stamp = stamp
-                return run.call(this, ctx)
+                return run.call(this, ctx, ...rest)
             },
         }
     })
@@ -1036,7 +1036,8 @@ export function createRoundRunner(p) {
                 const startedAt = clock.iso8()
                 const t0Run = Date.now()
                 const report = await W.runPipeline(root, { log })
-                // 未取得鎖＝本輪未執行(上一輪仍在跑):不掃描、不寫摘要、不收尾——寫了會被當成一輪早夭的執行
+                // 未取得鎖＝本輪未執行(上一輪仍在跑):不掃描、不寫摘要、不收尾——寫了會被當成一輪早夭的執行。
+                //   因系統錯誤(讀不到或建不起鎖檔)而未取得鎖者亦走此路,不入摘要,由日誌之須見字樣呈現(logContract 之 CORE_LOG_MUST_SEE)
                 if (report.lockSkipped) return report
 
                 // ① 符合度掃描(回呼):計數入執行摘要;本輪已逾時間預算者略過(不延長本輪);失敗只留 warn,不影響本輪成敗

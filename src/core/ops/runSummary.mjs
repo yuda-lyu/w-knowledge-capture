@@ -89,7 +89,7 @@ function tryCall(fn) {
  *   缺或非函數即略過、呼叫拋錯視為無資料，不因調度層介面不同而拋。drainStats 為「取走並歸零」語意，僅於此處(輪末)呼叫一次，落於 ai.callStats
  * @param {String} [p.stamp] 輸入本輪時間戳(與日誌檔同一時間戳)
  * @param {Object} [p.standards] 輸入檢定標準符合度掃描之計數(掃描開啟且有執行時才有)
- * @returns {Object} 回傳摘要物件(RUN_SUMMARY_VERSION 形狀)
+ * @returns {Object} 回傳摘要物件(RUN_SUMMARY_VERSION 形狀;stages[].reason 之值由 w-data-pipeline 定;unsettled 為逾時後仍在執行之階段名陣列,無則為 [])
  * @example
  * need test in nodejs.
  *
@@ -131,6 +131,8 @@ export function buildRunSummary(p) {
         stopReason: rep.stopReason || '',
         aborted: !!rep.aborted,
         lockSkipped: !!rep.lockSkipped,
+        // 逾時後仍在執行之階段(階段名;子管道內者為「子管道名/階段名」):執行鎖保留至其落定,其間後續各輪會略過
+        unsettled: isarr(rep.unsettled) ? sanitize(rep.unsettled) : [],
         deadlineMs: p.deadlineMs ?? null,
         stages,
         ai: ai

@@ -11,7 +11,8 @@
 //   ⑧高頻呼叫之機制(acceptTruncated、preview、capability、ai.pools、ai.healthStreak、ai.providerLimits)預設全關:未給或預設值時結果形狀、
 //     截斷判定、鏈序、席位警告與實績彙總同上列各條(開啟後之行為見 unit-ai-adapter-ext)
 //   ⑨回覆取最後一段合格之 JSON(core/ai/jsonReply 之 pickJsonReply):完整片段由後往前,取第一段 check === true 者——自我更正取後者、
-//     前言之括號不被取、尾隨之小片段由 check 篩掉;皆不合格者 errors 附段數與末段之原因;check 每次嘗試只呼叫一輪(成交後不再呼叫)
+//     前言之括號不被取、尾隨之小片段由 check 篩掉;皆不合格者 errors 附段數與末段之原因;check 每次嘗試只呼叫一輪(成交後不再呼叫);
+//     字串值內之圍欄標記原樣(只略過字串外者)
 // 執行:自套件根 npx mocha test/unit-ai-adapter.test.mjs(暫存 test/_tmp/ai-adapter-<pid>,測完即刪;埠 8828 為假 REST、8830 為無人監聽之死埠)
 
 import assert from 'node:assert/strict'
@@ -55,6 +56,8 @@ const SCENES = {
     pre: { fr: 'stop', content: '依意見 [3] 整理如下：\n[{"index":1,"covered":true,"why":"x"}]' },
     tail: { fr: 'stop', content: '[{"index":1,"covered":true,"why":"x"}]\n註：第 1 項見原文 [3]' },
     twobad: { fr: 'stop', content: '[3]\n{"a":1}' },
+    // 字串值內引用圍欄標記,而整份以圍欄包起(規則⑨)
+    fence: { fr: 'stop', content: '前言\n```json\n[{"index":1,"covered":true,"why":"以 ```js 起頭、```json 亦同"}]\n```' },
 }
 const hits = [] // 每次請求 { model, scene, key, content }
 
@@ -135,6 +138,7 @@ const CAT = [
     rest('fake:pre', 'pre'),
     rest('fake:tail', 'tail'),
     rest('fake:twobad', 'twobad'),
+    rest('fake:fence', 'fence'),
 ]
 const arrCheck = (d) => (Array.isArray(d) ? true : '須為 JSON 陣列')
 // 驗到項目之形狀(至少一項帶整數 index;規則⑨:取最後一段時 check 是唯一之篩選)
@@ -380,6 +384,16 @@ describe('unit-ai-adapter', function() {
             assert.deepEqual(t.data, [{ index: 1, covered: true, why: 'x' }], '尾隨之 [3] 不過 check,往前取')
             const t2 = await ad.callJson('q', arrCheck, { spec: { use: 'fake:tail' } })
             assert.deepEqual(t2.data, [3], '對照:check 只驗「是陣列」時取到尾隨之小片段——check 須驗到項目之形狀')
+        })
+
+        it('回覆之字串值含圍欄標記(規則⑨):check 所驗與 data 皆為原樣,不刪標記', async () => {
+            const why = '以 ```js 起頭、```json 亦同'
+            const seen = []
+            const r = await mk().callJson('q', (d) => {
+                seen.push(d[0].why)
+                return true
+            }, { spec: { use: 'fake:fence' } })
+            assert.deepEqual([r.ok, r.data, seen], [true, [{ index: 1, covered: true, why }], [why]])
         })
 
         it('回覆含多段 JSON 而皆不合格(規則⑨):換家;errors 附段數與末段之原因', async () => {

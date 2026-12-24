@@ -214,6 +214,40 @@ describe('unit-capture-object', function() {
             assert.deepEqual(infos, ['子階段[off] 已停用（enabled:false），略過'])
         })
 
+        it('runSubStages:when 可為 async(等待其結果):為 false 者不跑且不入 report、為 true 者照跑;when 拋錯、拒絕或結果非布林值者為該子階段失敗(run 不執行、記 WARN、續跑其餘),onError:abort 者外拋;訊息指明子階段而不含所回之值', async () => {
+            const warns = []
+            const ctx = { deps: {}, log: { ...nullLogger(), warn: (m) => warns.push(m) } }
+            const ran = []
+            const st = (name, when, extra = {}) => ({
+                name,
+                when,
+                run: async () => {
+                    ran.push(name)
+                    return stdReport({ stats: { in: 1 } })
+                },
+                ...extra
+            })
+            const reports = await runSubStages([
+                st('asyncNo', async () => false),
+                st('asyncYes', async (c) => c === ctx),
+                st('notBoolean', async () => 'secret-value'),
+                st('noReturn', () => {}),
+                st('throws', () => {
+                    throw new Error('判定壞了')
+                }),
+                st('last', () => true),
+            ], ctx)
+            assert.deepEqual(ran, ['asyncYes', 'last'], 'async 而結果為 false 者不跑(以真假值判斷時恆跑)')
+            assert.deepEqual(Object.keys(reports), ['asyncYes', 'notBoolean', 'noReturn', 'throws', 'last'])
+            assert.deepEqual(failedNames(reports), ['notBoolean', 'noReturn', 'throws'])
+            assert.deepEqual(['notBoolean', 'noReturn', 'throws'].map((k) => reports[k].summary), [
+                '失敗：invalid return value of subStage[notBoolean].when: must be a boolean', '失敗：invalid return value of subStage[noReturn].when: must be a boolean', '失敗：判定壞了',
+            ])
+            assert.deepEqual([warns.length, warns.some((m) => m.includes('secret-value'))], [3, false])
+            await assert.rejects(() => runSubStages([st('hard', () => 1, { onError: 'abort' })], ctx), /^MwContractError: invalid return value of subStage\[hard\]\.when: must be a boolean$/)
+            assert.deepEqual(ran, ['asyncYes', 'last'])
+        })
+
         it('每個內建子階段皆收 opt.<子階段名>.enabled:false 與 when(ctx)(工廠以 stageFields 組契約欄位):停用者 report 為 { disabled:true }、不執行;when 不合者不入 report;輪抓停用時摘要退用通用格式(不印 undefined)', async () => {
             // 規則:captureObject 檔頭與 core/kernel.stageFields——cfg.stageOpts.<子階段>.enabled:false／when 對每個子階段一體適用
             for (const k of CAPTURE_STAGE_KEYS) {

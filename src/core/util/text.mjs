@@ -213,15 +213,35 @@ export function slugSuffixOf(slug) {
 export function slugify(title, seed = '', opt = {}) {
     const chars = opt !== null && typeof opt === 'object' && opt.chars !== undefined ? opt.chars : 'han-latin'
     if (chars !== 'han-latin' && chars !== 'unicode') throw new Error(`slugify 之 opt.chars 須為 'han-latin' 或 'unicode'，收到：${String(chars)}`)
-    const base = String(title || '')
+    const kept = String(title || '')
         .toLowerCase()
         .replace(/[\s　]+/g, '-')
         .replace(chars === 'unicode' ? /[^\p{L}\p{N}\p{M}-]+/gu : /[^\p{Script=Han}a-z0-9-]+/gu, '')
         .replace(/-{2,}/g, '-')
         .replace(/^-|-$/g, '')
-        .slice(0, 48)
+    const base = cutAtChar(kept, 48)
     const suffix = sha1(seed || title || String(Math.random())).slice(0, SLUG_SUFFIX_CHARS)
     return `${base || 'note'}-${suffix}`
+}
+
+/**
+ * 截至上限(UTF-16 碼元,同 slice(0, max) 之單位)而不切開字元:切點落在代理對中間者少取一個碼元。
+ *   截斷後要入庫之文字一律經此函數——直接 slice 留下之孤立代理字元會使儲存層拒收整筆,另存(UTF-8)之回讀亦與原文不符。
+ *   須壓成單行者先壓行、不給上限,再經此函數(cutAtChar(oneline(值, null), 上限)):壓行函數自行截斷時會切開代理對。
+ *   回傳之長度可能為 max−1:記長度者取回傳值之長度,不以 Math.min(原長, max) 推算
+ *
+ * @param {*} text 輸入文字，null／undefined 視為空字串，其餘轉字串
+ * @param {Integer} max 輸入上限(碼元數；未給則不截)
+ * @returns {String} 回傳截後字串
+ * @example
+ * console.log(cutAtChar('ab𠮷cd', 4), cutAtChar('ab𠮷cd', 3), cutAtChar('ab𠮷cd', 3).length, cutAtChar('ab', 9))
+ * // => ab𠮷 ab 2 ab
+ */
+export function cutAtChar(text, max) {
+    const s = String(text ?? '')
+    const head = s.slice(0, max)
+    const last = head.charCodeAt(head.length - 1)
+    return head.length < s.length && last >= 0xD800 && last <= 0xDBFF ? head.slice(0, -1) : head
 }
 
 /** 有效字數(去空白、標點與符號後之字元數;NFKC) */
@@ -256,4 +276,4 @@ export function cutAtBoundary(text, max, opt = {}) {
     return { text: cut, cut: true, from: chars.length }
 }
 
-export default { sha1, normalizeConcept, normalizeClue, checkNameMap, setConceptFold, SLUG_SUFFIX_CHARS, slugSuffixOf, slugify, cutAtBoundary }
+export default { sha1, normalizeConcept, normalizeClue, checkNameMap, setConceptFold, SLUG_SUFFIX_CHARS, slugSuffixOf, slugify, cutAtChar, cutAtBoundary }

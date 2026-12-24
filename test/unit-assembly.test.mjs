@@ -18,6 +18,7 @@ import {
     stdReport, acquireLock, createLogger, expandDirs, AREA_CONTRACT, SKIP_TITLE_PATTERNS_DEFAULT,
     createCaptureRuntime, resolveCaptureData, CAPTURE_STORE_KEYS, CAPTURE_DATA_KEYS, captureSeatsOf, CAPTURE_SEAT_LABELS, captureAiNoteOf, resolveSettings,
 } from '../src/WKnowledgeCapture.mjs'
+import { fetchTimeoutMsOf } from '../src/core/util/stageReserve.mjs'
 import { setConceptFold, normalizeConcept } from '../src/core/util/text.mjs'
 import { tmpRoot, noAiAdapter } from './tools/captureTestKit.mjs'
 import { removeRoots, recLog, silentLog, sleep, FIXED_CLOCK, findFiles, readJsonFile, msgOf } from './tools/testKit.mjs'
@@ -370,6 +371,16 @@ describe('unit-assembly', function() {
             assert.throws(() => createCaptureRuntime({ netGuard: 'x' }, S0), /cfg\.netGuard 須為網路判斷器物件/)
         })
 
+        it('cfg.fetchers 之純物件於建構期即登錄(defineFetcher):給 timeoutMs 0 同為不設限、未給取全域值;給無效值即拋(指名該抓取器,不含所給之值)', () => {
+            // 規則:README〈Breaking changes〉之抓取器明給逾時一條;單次逾時之取值 core/util/stageReserve.fetchTimeoutMsOf(sgud/rule CAP-17)
+            const plain = (o) => ({ id: 'mine', role: 'list', kinds: ['mine'], fetch: async () => [], ...o })
+            const timeoutOf = (o) => fetchTimeoutMsOf(build({ fetchers: [plain(o)] }).info().registry.resolve('list', { kind: 'mine' }), 30_000)
+            assert.deepEqual([{ timeoutMs: 0 }, { timeoutMs: '0' }, { timeoutMs: 500 }, {}, { timeoutMs: null }].map(timeoutOf), [0, 0, 500, 30_000, 30_000])
+            for (const bad of [-1, 1.5, NaN, Infinity, 'zz9', 2 ** 31]) {
+                assert.throws(() => build({ fetchers: [plain({ timeoutMs: bad })] }), (e) => /^invalid fetcher\[mine\]\.timeoutMs: must be /.test(e.message) && !e.message.includes('zz9'), String(bad))
+            }
+        })
+
         it('文字折疊之決定隨回傳(folds):未給／true 為內建(分群 tw→cn、線索 cn→tw)、false 皆為 null、函數兩者同用;型別錯即拋', () => {
             const d = createCaptureRuntime({ netGuard: null }, S0).folds
             assert.deepEqual([d.fold('學習'), d.clueFold('学习')], ['学习', '學習'])
@@ -660,6 +671,28 @@ describe('unit-assembly', function() {
             assert.deepEqual(Object.keys(desc).sort(), ['ai', 'clock', 'data', 'dirs', 'domains', 'locale', 'netGuard', 'registry', 'seen', 'settings', 'siteAdapterSpecs', 'stores', 'vocab'])
             for (const [k, dd] of Object.entries(desc)) assert.ok(dd.enumerable && 'value' in dd && !dd.get, `deps.${k} 須為可列舉之普通屬性`)
             assert.deepEqual(Object.keys(seen.stores), ['docs', 'docTexts', 'sources', 'frontier', 'areas', 'notes'])
+        })
+
+        it('cfg.stages 之子階段:run 與 when 只收到 ctx(無第二引數);when 可為 async、回 false 即略過而不入 report,回非布林值者為該子階段失敗(訊息指名 subStage)並續跑其餘', async () => {
+            // 規則:README〈Breaking changes〉之 when 與自組管線兩條——cfg.stages 是抓取物件內之子階段,不是管線之階段
+            const args = {}
+            const st = (name, when) => ({
+                name,
+                when: (...a) => {
+                    args[`${name}.when`] = a.map((x) => typeof x?.deps)
+                    return when()
+                },
+                run: async (...a) => {
+                    args[`${name}.run`] = a.map((x) => typeof x?.deps)
+                    return stdReport({ stats: { in: 1, out: 1 } })
+                },
+            })
+            const lg = logs()
+            const rep = await build({ stages: [st('yes', async () => true), st('no', async () => false), st('bad', () => 'yes'), st('last', () => true)], logFactory: lg.factory }).run()
+            const sub = rep.stages[0].result.detail
+            assert.deepEqual(Object.keys(sub), ['yes', 'bad', 'last'], `略過者不入 report:${JSON.stringify(sub)}`)
+            assert.deepEqual([sub.yes.ok, sub.bad.ok, sub.bad.summary, sub.last.ok], [true, false, '失敗：invalid return value of subStage[bad].when: must be a boolean', true])
+            assert.deepEqual(args, Object.fromEntries(['yes.when', 'yes.run', 'no.when', 'bad.when', 'last.when', 'last.run'].map((k) => [k, ['object']])))
         })
 
         it('開工標記:run.start.json 於子階段執行之前已落地(被砍之輪次沒有 run.json,外部巡檢逐輪判界靠它);內容為本輪上限之宣告;時間戳與日誌、摘要同一個', async () => {

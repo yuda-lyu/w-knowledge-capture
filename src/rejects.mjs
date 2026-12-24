@@ -19,6 +19,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import strOneline from 'wsemi/src/strOneline.mjs'
 import { queueAge } from './core/util/queueAge.mjs'
 import { strOf as str, cmp, msOfTimeTZ, msOfTimeTZParam } from './core/util/values.mjs'
 import { readJsonlRows } from './core/util/jsonl.mjs'
@@ -527,7 +528,7 @@ function pendingLinesOf(p) {
  * @param {Object} [opt={}] 輸入設定
  * @param {Object} [opt.counts] 輸入 rejectListOf 之 counts(未給則由 rows 計——此時為 rows 內之計數,非全部符合者)
  * @param {Object} [opt.pending] 輸入 rejectListOf 之 pending(未給則不列待辦總表)
- * @param {String} [opt.title] 輸入標題(預設「剔除清單與待辦總表」)
+ * @param {String} [opt.title] 輸入標題(預設「剔除清單與待辦總表」;含換行者壓成單行)
  * @param {String} [opt.note] 輸入標題下之說明文字(如產出時刻與篩選條件)
  * @param {Boolean} [opt.list=true] 輸入是否列逐列表;false 只出待辦總表與計數表
  * @returns {String} 回傳 Markdown 字串
@@ -545,7 +546,7 @@ export function rowsToMd(rows, opt = {}) {
 
     const list = isarr(rows) ? rows : []
     const counts = isobj(opt.counts) ? opt.counts : countBy(list, countKeyOf)
-    const out = [`# ${str(opt.title) || '剔除清單與待辦總表'}`]
+    const out = [`# ${strOneline(str(opt.title)) || '剔除清單與待辦總表'}`]
     if (isestr(opt.note)) out.push(opt.note)
     if (isobj(opt.pending)) {
         out.push('## 待辦總表', mdTable(['物件', '項目', '數量', '最舊（天）'], ['l', 'l', 'r', 'r'], pendingLinesOf(opt.pending)))

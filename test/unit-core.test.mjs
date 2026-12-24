@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { defineMw, defineFirstMw, applyTaps, makeMsg, count, composeChain, runChainOverMsgs, stdReport, MwContractError } from '../src/core/kernel.mjs'
+import { defineMw, defineFirstMw, applyTaps, makeMsg, count, composeChain, runChainOverMsgs, stdReport, whenPasses, MwContractError } from '../src/core/kernel.mjs'
 import { resolveRuntime, positiveNumber, limitMinOfDeadline } from '../src/core/runtime.mjs'
 import { normalizeWorkDir, expandDirs } from '../src/core/dirs.mjs'
 import { genClockTZ } from '../src/core/runnerPackage.mjs'
@@ -96,6 +96,68 @@ describe('unit-core', function() {
             const { halted } = await run(makeMsg('doc', { i: 2 }), {})
             assert.equal(halted, '')
             assert.deepEqual(trace, ['z↓', 'z↑'], '兩顆都透明放行')
+        })
+
+        // 規則:kernel.whenPasses 檔頭——等待 when 之結果、只認布林(與 w-data-pipeline 階段之 when 同一契約);訊息指明是哪一個、不含所回之值
+        const NOT_BOOLEAN = [undefined, null, 0, 1, '', 'secret-value', {}, [], async () => true]
+
+        it('whenPasses:未給 when 為 true;同步或 async 之布林照用(this 為擁有者、引數原樣);結果非布林值即拋 MwContractError 且訊息不含該值;when 自身拋錯或拒絕者原錯誤外拋', async () => {
+            for (const o of [{}, { when: undefined }, { when: null }]) assert.equal(await whenPasses(o, 'x'), true)
+            const seen = []
+            const owner = {
+                k: 7,
+                when: function(...args) {
+                    seen.push([this.k, ...args]); return args[0] > 1
+                }
+            }
+            assert.deepEqual([await whenPasses(owner, 'x', 2, 'b'), await whenPasses(owner, 'x', 1)], [true, false])
+            assert.deepEqual(seen, [[7, 2, 'b'], [7, 1]])
+            assert.deepEqual([await whenPasses({ when: async () => true }, 'x'), await whenPasses({ when: async () => false }, 'x')], [true, false])
+            for (const v of NOT_BOOLEAN) {
+                for (const when of [() => v, async () => v]) {
+                    await assert.rejects(() => whenPasses({ when }, 'some.owner'), (e) => e instanceof MwContractError && e.message === 'invalid return value of some.owner.when: must be a boolean')
+                }
+            }
+            const err = new Error('判定壞了')
+            for (const when of [() => {
+                throw err
+            }, async () => {
+                throw err
+            }]) await assert.rejects(() => whenPasses({ when }, 'x'), (e) => e === err)
+        })
+
+        it('鏈之環之 when:async 而結果為 false 者放行不執行、為 true 者執行;結果非布林值即拋錯並指明鏈名與環名;逐項執行時該筆計失敗、onFail 落帳、其餘續跑', async () => {
+            const trace = []
+            const gateOf = (when) => defineMw({
+                name: 'gate',
+                when,
+                handle: async (msg, ctx, next) => {
+                    trace.push(`gate${msg.data.i}`); return next(msg)
+                }
+            })
+            const runAll = async (when) => {
+                trace.length = 0
+                const failed = []
+                const r = await runChainOverMsgs({ chain: [gateOf(when), tag('z', trace)], ctx: {}, chainName: 'demo', msgs: [1, 2, 3].map((i) => makeMsg('doc', { i })), onFail: async (m, e) => failed.push([m.data.i, e.message]) })
+                return { r, failed }
+            }
+            const odd = await runAll(async (m) => m.data.i % 2 === 1)
+            assert.deepEqual([trace.filter((x) => x.startsWith('gate')), trace.filter((x) => x === 'z↓').length, odd.r.fails], [['gate1', 'gate3'], 3, 0], 'async 之條件生效(以真假值判斷者三筆皆執行)')
+            const want = 'invalid return value of chain[demo].mw[gate].when: must be a boolean'
+            const bad = await runAll(async (m) => (m.data.i === 2 ? 'secret-value' : true))
+            assert.deepEqual([bad.failed, bad.r.fails, trace.filter((x) => x.startsWith('gate'))], [[[2, want]], 1, ['gate1', 'gate3']])
+            for (const v of NOT_BOOLEAN) await assert.rejects(() => composeChain([gateOf(() => v)], { chainName: 'demo' })(makeMsg('doc', {}), {}), (e) => e instanceof MwContractError && e.message === want)
+        })
+
+        it('供應者候選之 when:async 而結果為 false 者略過該候選;結果非布林值即拋錯並指明錨點與候選名(不當成略過)', async () => {
+            const firstOf = (when) => defineFirstMw({ name: 'route', candidates: [{ name: 'c1', when, probe: () => 'hit1' }, { name: 'c2', probe: () => 'hit2' }] })
+            const winner = async (when) => {
+                const msg = makeMsg('doc', { i: 1 })
+                await composeChain([firstOf(when)])(msg, {})
+                return msg.data._first.routeBy
+            }
+            assert.deepEqual([await winner(async () => false), await winner(async (m) => m.data.i === 1), await winner(() => false), await winner(() => true)], ['c2', 'c1', 'c2', 'c1'])
+            for (const v of NOT_BOOLEAN) await assert.rejects(() => winner(() => v), (e) => e instanceof MwContractError && e.message === 'invalid return value of first[route].candidate[c1].when: must be a boolean')
         })
 
         it('msg 沿鏈傳遞:next(m2) 換信封後,下游收到 m2', async () => {
@@ -1034,6 +1096,14 @@ describe('unit-core', function() {
             } } }
             assert.deepEqual(buildRunSummary({ report, ai: ai2 }).ai.health, { counts: { p1: { ok: 1, truncated: 1 } } })
             assert.deepEqual(asked, [false])
+        })
+
+        it('buildRunSummary:unsettled 取自管道報告(逾時後仍在執行之階段名);報告無此欄或非陣列者為 [];不列未取得鎖之系統錯誤碼(該輪本不寫摘要)', () => {
+            const base = { name: 'x', stages: [], lockSkipped: false }
+            assert.deepEqual(buildRunSummary({ report: { ...base, unsettled: ['抓取', '子管道/內段'] } }).unsettled, ['抓取', '子管道/內段'])
+            for (const v of [undefined, null, 'x', 5, {}]) assert.deepEqual(buildRunSummary({ report: { ...base, unsettled: v } }).unsettled, [], JSON.stringify(v))
+            assert.deepEqual(buildRunSummary(undefined).unsettled, [])
+            assert.equal('lockCode' in buildRunSummary({ report: { ...base, lockCode: 'EBUSY' } }), false)
         })
 
         it('sanitize 剔除函數、截長字串、限深度;write/read 往返;版本不符回 null', () => {

@@ -8,8 +8,10 @@
 
 import assert from 'node:assert/strict'
 import {
-    STAGE_STEP_FLOOR_MS, stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchStepMsOf, captureCallMsOf, reserveNoteOf
+    STAGE_STEP_FLOOR_MS, stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchTimeoutMsOf, fetchStepMsOf, captureCallMsOf, reserveNoteOf
 } from '../src/core/util/stageReserve.mjs'
+import W from 'w-data-pipeline/src/WDataPipeline.mjs'
+import { createDefaultFetchers } from '../src/fetchers/defaultFetchers.mjs'
 import * as WKnowledgeCapture from '../src/WKnowledgeCapture.mjs'
 
 const MIN = 60_000
@@ -115,6 +117,31 @@ describe('unit-capture-reserve-gate', function() {
         })
     })
 
+    describe('fetchTimeoutMsOf(一次抓取之單次逾時)', () => {
+        const fetcherOf = (o) => W.defineFetcher({ id: 'f', fetch: async () => [], ...o })
+
+        it('抓取器有明給者採其值(含 0＝不設限),未給或 null 才取設定之全域值;皆無為 0', () => {
+            assert.equal(fetchTimeoutMsOf(fetcherOf({ timeoutMs: 90000 }), 30000), 90000)
+            assert.equal(fetchTimeoutMsOf(fetcherOf({ timeoutMs: 0 }), 30000), 0, '明給 0 不落到全域值')
+            assert.equal(fetchTimeoutMsOf(fetcherOf({}), 30000), 30000)
+            assert.equal(fetchTimeoutMsOf(fetcherOf({ timeoutMs: null }), 30000), 30000, 'null 視為未給')
+            for (const g of [undefined, null, 0]) assert.equal(fetchTimeoutMsOf(fetcherOf({}), g), 0)
+        })
+
+        it('未經 defineFetcher 之物件:有效正整數(含數字字串)照用;0、無效值、非物件皆視為未給', () => {
+            assert.deepEqual([{ timeoutMs: 500 }, { timeoutMs: '500' }].map((f) => fetchTimeoutMsOf(f, 30000)), [500, 500])
+            for (const f of [{ timeoutMs: 0 }, {}, { timeoutMs: -1 }, { timeoutMs: NaN }, { timeoutMs: Infinity }, { timeoutMs: 1.5 }, { timeoutMs: 2 ** 31 }, { timeoutMs: 'abc' }, { timeoutMs: true }, null, undefined, 'x']) {
+                assert.equal(fetchTimeoutMsOf(f, 30000), 30000, JSON.stringify(f))
+            }
+        })
+
+        it('內建抓取器無一明給 0(改取明給值後,時限皆不變成不設限)', () => {
+            const fetchers = createDefaultFetchers()
+            assert.ok(fetchers.length > 0)
+            for (const f of fetchers) assert.ok(fetchTimeoutMsOf(f, 30000) > 0, f.id)
+        })
+    })
+
     describe('fetchStepMsOf(一次抓取之最壞耗時)', () => {
         it('抓取器自宣告之逾時優先於設定之逾時;× (retries＋1) ＋ retryDelayMs × retries;皆無逾時 → 0(交 stageStepMsOf 補下限)', () => {
             assert.equal(fetchStepMsOf({ timeoutMs: 90000, retries: 0 }, 30000), 90000, '自宣告優先')
@@ -127,6 +154,7 @@ describe('unit-capture-reserve-gate', function() {
             assert.equal(fetchStepMsOf({ timeoutMs: 1000, retries: -2, retryDelayMs: 500 }), 1000, '非法 retries 視為 0')
             assert.equal(fetchStepMsOf({ timeoutMs: 1000, retries: 1.5 }), 1000, '非整數 retries 視為 0')
             assert.equal(fetchStepMsOf({ timeoutMs: '1000', retries: 1 }), 0, '非數字逾時視為未給')
+            assert.equal(fetchStepMsOf(W.defineFetcher({ id: 'f', timeoutMs: 0, fetch: async () => [] }), 30000), 30000, '明給 0(不設限)無最壞耗時可言,仍以設定之逾時估(估為 0 則保留形同虛設)')
         })
     })
 
@@ -154,7 +182,7 @@ describe('unit-capture-reserve-gate', function() {
     })
 
     it('共用件已掛入套件主入口(具名匯出與模組同一實體)', () => {
-        for (const [k, v] of Object.entries({ STAGE_STEP_FLOOR_MS, stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchStepMsOf, captureCallMsOf, reserveNoteOf })) {
+        for (const [k, v] of Object.entries({ STAGE_STEP_FLOOR_MS, stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchTimeoutMsOf, fetchStepMsOf, captureCallMsOf, reserveNoteOf })) {
             assert.equal(WKnowledgeCapture[k], v, k)
         }
     })

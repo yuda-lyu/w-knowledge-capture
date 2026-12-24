@@ -19,10 +19,11 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import strOneline from 'wsemi/src/strOneline.mjs'
 // CSV 與 Markdown 儲存格之跳脫取核心之一份(與剔除清單同一規則;評分核心不依賴剔除清單之模組)
 import { toCsv, mdCell } from '../core/util/table.mjs'
 // 評比表之排序取核心之碼元序比較(跨機一致;不用 localeCompare——隨 ICU 版本而異)、寫檔取原子寫(累積之總表中途中斷不留半份)
-import { cmp } from '../core/util/values.mjs'
+import { cmp, strOf } from '../core/util/values.mjs'
 import { writeFileAtomic } from '../core/util/fileIo.mjs'
 
 /**
@@ -47,6 +48,14 @@ const pct = (r) => (Number.isFinite(r) ? `${(r * 100).toFixed(1)}%` : '-')
  * @returns {String} 回傳秒數字串
  */
 const sec = (ms) => (Number.isFinite(ms) ? (ms / 1000).toFixed(1) : '')
+
+/**
+ * Markdown 標題與清單列之值(壓成單行:值含換行時其後之文字會脫離該標題或清單列;儲存格另取 mdCell)
+ *
+ * @param {*} v 輸入任意值(非字串先轉文字;null／undefined 為空字串)
+ * @returns {String} 回傳單行文字(連續空白收成一個空格並去頭尾空白)
+ */
+const mdLine = (v) => strOneline(strOf(v))
 
 /**
  * 報表所用之角色欄位之檢核(角色須為 defineBenchRole 之產物;本檔不 import 角色定義之模組,只驗所用之欄位)
@@ -240,11 +249,11 @@ export function benchMarkdown(result, role) {
     const runs = Number.isInteger(m.runs) && m.runs > 0 ? m.runs : 0
     const mdCols = role.report.caseColumns.filter((col) => col.md === true)
     const lines = []
-    lines.push(`# ${role.title}`, '')
-    lines.push(`- 評比時間：${m.startedAt || '-'} ～ ${m.endedAt || '-'}`)
-    lines.push(`- 題組：${m.std || '-'} v${m.v ?? '-'}，${m.cases} 案（一般 ${m.cases - m.holdout}、保留 ${m.holdout}）；每案 ${runs} 回；提示詞指紋 ${m.promptFp}`)
-    lines.push(`- 受測模型：${(m.models || []).join('、')}${m.timeoutMs ? `；單回逾時 ${m.timeoutMs} ms` : ''}；同時受測至多 ${m.concurrency} 個模型；同一模型連續 ${m.stopAfterFails} 回服務面失敗(逾時、執行錯誤)或判為限流即停測`)
-    for (const line of role.report.criteria) lines.push(`- ${line}`)
+    lines.push(`# ${mdLine(role.title)}`, '')
+    lines.push(`- 評比時間：${mdLine(m.startedAt || '-')} ～ ${mdLine(m.endedAt || '-')}`)
+    lines.push(`- 題組：${mdLine(m.std || '-')} v${mdLine(m.v ?? '-')}，${m.cases} 案（一般 ${m.cases - m.holdout}、保留 ${m.holdout}）；每案 ${runs} 回；提示詞指紋 ${mdLine(m.promptFp)}`)
+    lines.push(`- 受測模型：${(m.models || []).map(mdLine).join('、')}${m.timeoutMs ? `；單回逾時 ${m.timeoutMs} ms` : ''}；同時受測至多 ${m.concurrency} 個模型；同一模型連續 ${m.stopAfterFails} 回服務面失敗(逾時、執行錯誤)或判為限流即停測`)
+    for (const line of role.report.criteria) lines.push(`- ${mdLine(line)}`)
     lines.push('')
 
     lines.push('## 逐模型分數', '')
@@ -259,12 +268,12 @@ export function benchMarkdown(result, role) {
     lines.push('## 逐案明細', '')
     const runHead = Array.from({ length: runs }, (_, k) => `第 ${k + 1} 回`)
     for (const x of result.models) {
-        lines.push(`### ${x.model}`, '')
+        lines.push(`### ${mdLine(x.model)}`, '')
         lines.push(`| 案 | 題型 | 保留 | ${mdCols.map((col) => `${mdCell(col.name)} | `).join('')}應然 | ${runHead.join(' | ')} | 通過 |`)
         lines.push(`|---|---|---|${mdCols.map(() => '---|').join('')}---|${runHead.map(() => '---|').join('')}---|`)
         for (const c of x.cases) {
             const cells = Array.from({ length: runs }, (_, k) => mdCell(runText(role, c.runs[k])))
-            lines.push(`| ${mdCell(c.id)} | ${mdCell(c.type || '-')} | ${c.holdout ? '是' : ''} | ${mdCols.map((col) => `${mdCell(c[col.key])} | `).join('')}${c.expect} | ${cells.join(' | ')} | ${c.pass ? '✓' : '✗'} |`)
+            lines.push(`| ${mdCell(c.id)} | ${mdCell(c.type || '-')} | ${c.holdout ? '是' : ''} | ${mdCols.map((col) => `${mdCell(c[col.key])} | `).join('')}${mdCell(c.expect)} | ${cells.join(' | ')} | ${c.pass ? '✓' : '✗'} |`)
         }
         lines.push('')
     }
@@ -275,8 +284,8 @@ export function benchMarkdown(result, role) {
         const bad = x.cases.filter((c) => !c.pass)
         if (!bad.length) continue
         any = true
-        lines.push(`### ${x.model}`, '')
-        for (const c of bad) lines.push(`- ${c.id}${c.holdout ? '（保留）' : ''}〔應然 ${c.expect}；依據：${String(c.why || '').replace(/\r?\n/g, ' ')}〕：${String(c.note || '').replace(/\r?\n/g, ' ')}`)
+        lines.push(`### ${mdLine(x.model)}`, '')
+        for (const c of bad) lines.push(`- ${mdLine(c.id)}${c.holdout ? '（保留）' : ''}〔應然 ${mdLine(c.expect)}；依據：${mdLine(c.why)}〕：${mdLine(c.note)}`)
         lines.push('')
     }
     if (!any) lines.push('（全數通過）', '')

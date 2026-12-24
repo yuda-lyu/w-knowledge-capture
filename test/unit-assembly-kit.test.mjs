@@ -727,6 +727,29 @@ describe('unit-assembly-kit', function() {
             })
         })
 
+        it('階段之 run 收到管線傳入之全部引數:逾時時第二引數之 signal 中止(照 signal 收工者不列為未落定);執行摘要之 stages[].reason 為 timeout、unsettled 為空', async () => {
+            // 規則:assemblyKit.stampedStagesOf 檔頭——只加掛 stamp,其餘引數與 this 照原階段之呼叫方式傳入
+            const seen = {}
+            const stage = {
+                name: 'slow',
+                timeoutMs: 30,
+                onError: 'continue',
+                run: function(ctx, o) {
+                    seen.self = this?.name
+                    seen.stamp = ctx.stamp
+                    seen.signal = o?.signal
+                    seen.abortedAtStart = o?.signal?.aborted
+                    return new Promise((resolve, reject) => o.signal.addEventListener('abort', () => reject(new Error('已收工')), { once: true }))
+                }
+            }
+            const rep = await assemble(dirOf('signal'), { stages: [stage, { name: 'next', run: async () => stdReport() }] }).run()
+            assert.deepEqual([seen.self, seen.stamp, seen.abortedAtStart], ['slow', FIXED_CLOCK.stamp8(), false])
+            assert.ok(seen.signal instanceof AbortSignal && seen.signal.aborted, '逾時即中止')
+            assert.deepEqual([rep.stages.map((s) => [s.name, s.status, s.reason]), rep.unsettled], [[['slow', 'fail', 'timeout'], ['next', 'ok', '']], []])
+            const sum = readJsonFile(rep.summaryFile)
+            assert.deepEqual([sum.stages.map((s) => s.reason), sum.unsettled], [['timeout', ''], []])
+        })
+
         it('stamp 取自日誌之 now(自訂日誌工廠有 now 者)或時鐘 stamp8(無 now 者),與 run.json 同值;停止後之 always 段、巢狀管線作為段亦照常執行', async () => {
             const seen = []
             const sub = W.definePipeline({ name: 'nested', stages: [{ name: 'inner', run: async () => { seen.push('inner'); return stdReport() } }] })
@@ -860,12 +883,152 @@ describe('unit-assembly-kit', function() {
             const warns = lines.filter((l) => l.startsWith('WARN '))
             assert.ok(warns.some((l) => /^WARN 管道\[共用件測試\] 階段\[next\] 略過：逾時間預算$/.test(l)), warns.join('\n'))
             assert.deepEqual([...CORE_LOG_KNOWN], ['略過本輪', '逾時間預算', '啟動期檢核：', '供應商健康：', '供應商額度：'])
-            assert.deepEqual([...CORE_LOG_MUST_SEE], ['本機網路不通'])
+            assert.deepEqual([...CORE_LOG_MUST_SEE], ['本機網路不通', '無法讀取鎖檔', '無法建立鎖檔', '無法刪除殘留之鎖檔', '釋放執行鎖失敗', '仍有逾時而未落定之階段'])
             assert.ok([CORE_LOG_KNOWN, CORE_LOG_MUST_SEE].every(Object.isFrozen))
             assert.deepEqual(CORE_LOG_KNOWN.filter((p) => !warns.some((l) => new RegExp(p).test(l))), [], `未在真實發出者之行出現之已知字樣:\n${warns.join('\n')}`)
-            assert.deepEqual(CORE_LOG_MUST_SEE.filter((p) => !warns.some((l) => l.includes(p))), [], `未在真實發出者之行出現之須見字樣:\n${warns.join('\n')}`)
+            // 執行鎖之系統錯誤與逾時而未落定者:另由下一案以真實之管道行驗證
+            const lockWords = ['無法讀取鎖檔', '無法建立鎖檔', '無法刪除殘留之鎖檔', '釋放執行鎖失敗', '仍有逾時而未落定之階段']
+            assert.deepEqual(CORE_LOG_MUST_SEE.filter((p) => !lockWords.includes(p) && !warns.some((l) => l.includes(p))), [], `未在真實發出者之行出現之須見字樣:\n${warns.join('\n')}`)
             assert.deepEqual(CORE_LOG_KNOWN.filter((p) => !CAPTURE_LOG_KNOWN.includes(p)), [], '抓取之契約含核心件之已知字樣')
             assert.deepEqual(CORE_LOG_MUST_SEE.filter((p) => !CAPTURE_LOG_MUST_SEE.includes(p)), [], '抓取之契約含核心件之須見字樣')
+        })
+
+        it('執行鎖之系統錯誤與逾時而未落定之階段:管道實際發出之行命中 CORE_LOG_MUST_SEE 之各字樣;同一行另含已知字樣「略過本輪」者依契約(須見優先)判為須見;因系統錯誤未取得鎖之輪不寫執行摘要,未落定者列於執行摘要之 unsettled', async () => {
+            // 規則:logContract 檔頭——MUST_SEE 者行內即使含已知字樣亦須列出
+            const hit = (words, l) => new RegExp(words.join('|')).test(l)
+            const classOf = (l) => (hit(CORE_LOG_MUST_SEE, l) ? 'must-see' : (hit(CORE_LOG_KNOWN, l) ? 'known' : 'unknown'))
+            const lineOf = (a, word) => {
+                const got = a.logs.flatMap((l) => l.lines).filter((l) => l.includes(word))
+                assert.equal(got.length, 1, `「${word}」應恰一行:\n${a.logs.flatMap((l) => l.lines).join('\n')}`)
+                assert.ok(CORE_LOG_MUST_SEE.includes(word), word)
+                return got[0]
+            }
+            /** 令 fs 之某方法對指定檔拋系統錯誤碼(其他路徑照常),執行 fn 後還原 */
+            const withBroken = async (method, file, code, fn) => {
+                const org = fs[method]
+                const target = path.resolve(file)
+                fs[method] = (p, ...rest) => {
+                    if (typeof p === 'string' && path.resolve(p) === target) throw Object.assign(new Error(`${code}: 測試注入`), { code })
+                    return org.call(fs, p, ...rest)
+                }
+                try {
+                    return await fn()
+                }
+                finally {
+                    fs[method] = org
+                }
+            }
+            const lockedOne = (name) => {
+                let ran = 0
+                const wd = dirOf(name)
+                const a = assemble(wd, {
+                    lock: true,
+                    stages: [{
+                        name: 's',
+                        run: async () => {
+                            ran++
+                            return stdReport()
+                        }
+                    }]
+                })
+                fs.mkdirSync(path.dirname(a.runtime.lockFile), { recursive: true })
+                return { ...a, wd, ran: () => ran }
+            }
+
+            // ①鎖檔存在而讀不到:該路徑為資料夾(讀取得系統錯誤),不接管
+            const unreadable = lockedOne('lock-read')
+            fs.mkdirSync(unreadable.runtime.lockFile)
+            const r1 = await unreadable.run()
+            const l1 = lineOf(unreadable, '無法讀取鎖檔')
+            assert.match(l1, /^ERROR 管道\[共用件測試\] 略過本輪：.*系統錯誤碼 [A-Z]+/)
+            // ②鎖檔建不起來(占用)
+            const uncreatable = lockedOne('lock-create')
+            fs.writeFileSync(uncreatable.runtime.lockFile, '', 'utf8')
+            const r2 = await withBroken('openSync', uncreatable.runtime.lockFile, 'EBUSY', () => uncreatable.run())
+            const l2 = lineOf(uncreatable, '無法建立鎖檔')
+            assert.match(l2, /^ERROR 管道\[共用件測試\] 略過本輪：.*系統錯誤碼 EBUSY/)
+            // ③殘留之鎖檔(前次異常中止所留,已逾其宣告之陳舊期限)刪不掉
+            const residual = lockedOne('lock-residual')
+            fs.writeFileSync(residual.runtime.lockFile, JSON.stringify({ pid: process.pid, at: Date.now() - 7_200_000, staleMs: 3_600_000, nonce: 'left' }), 'utf8')
+            const r5 = await withBroken('unlinkSync', residual.runtime.lockFile, 'EBUSY', () => residual.run())
+            const l5 = lineOf(residual, '無法刪除殘留之鎖檔')
+            assert.match(l5, /^ERROR 管道\[共用件測試\] 略過本輪：.*系統錯誤碼 EBUSY/)
+            for (const [a, r, l] of [[unreadable, r1, l1], [uncreatable, r2, l2], [residual, r5, l5]]) {
+                assert.deepEqual([r.lockSkipped, a.ran(), findFiles(`${a.wd}/log`, '-run.json').length], [true, 0, 0], '本輪未執行、不寫執行摘要')
+                assert.ok(hit(CORE_LOG_KNOWN, l), '前提:同一行亦含已知字樣')
+                assert.equal(classOf(l), 'must-see', l)
+            }
+            // 對照:占用解除後,下一輪清除殘留而照常執行
+            const again = await residual.run()
+            assert.deepEqual([again.lockSkipped, residual.ran(), fs.existsSync(residual.runtime.lockFile)], [false, 1, false])
+            // 對照:他輪持有中之略過仍為已知常態
+            const busy = lockedOne('lock-busy')
+            const held = acquireLock(busy.runtime.lockFile, { staleMs: 3_600_000 })
+            await busy.run()
+            held.release()
+            assert.equal(classOf(busy.logs[0].lines.find((l) => l.includes('略過本輪'))), 'known')
+
+            // ④持有之鎖檔釋放時刪不掉
+            const unreleasable = lockedOne('lock-release')
+            const r3 = await withBroken('unlinkSync', unreleasable.runtime.lockFile, 'EBUSY', () => unreleasable.run())
+            const l3 = lineOf(unreleasable, '釋放執行鎖失敗')
+            assert.match(l3, /^WARN 管道\[共用件測試\] 釋放執行鎖失敗：/)
+            assert.deepEqual([r3.lockSkipped, unreleasable.ran(), classOf(l3)], [false, 1, 'must-see'])
+
+            // ⑤逾時而不理會 signal 之階段
+            let letGo
+            const gate = new Promise((resolve) => {
+                letGo = resolve
+            })
+            const stuck = assemble(dirOf('lock-unsettled'), { lock: true, stages: [{ name: 'stuck', timeoutMs: 30, onError: 'continue', run: () => gate }, { name: 'after', run: async () => stdReport() }] })
+            try {
+                const r4 = await stuck.run()
+                const l4 = lineOf(stuck, '仍有逾時而未落定之階段')
+                assert.match(l4, /^ERROR 管道\[共用件測試\] 仍有逾時而未落定之階段（stuck）/)
+                assert.equal(classOf(l4), 'must-see')
+                assert.deepEqual([r4.unsettled, readJsonFile(r4.summaryFile).unsettled], [['stuck'], ['stuck']])
+                assert.ok(fs.existsSync(stuck.runtime.lockFile), '執行鎖保留至其落定')
+            }
+            finally {
+                letGo(stdReport())
+            }
+            for (let i = 0; i < 200 && fs.existsSync(stuck.runtime.lockFile); i++) await sleep(10)
+            assert.equal(fs.existsSync(stuck.runtime.lockFile), false, '落定後釋放')
+        })
+
+        it('取鎖本身拋錯(鎖檔不存在而建不起來)非略過:執行摘要照寫,ok 為 false、stages 為空、lockSkipped 為 false,各階段皆不執行', async () => {
+            // 規則:README〈執行輸出〉之 run.json 一列;略過之輪(lockSkipped 為 true)不寫者見上一案
+            let ran = 0
+            const wd = dirOf('lock-throw')
+            const a = assemble(wd, {
+                lock: true,
+                stages: [{
+                    name: 's',
+                    run: async () => {
+                        ran++
+                        return stdReport()
+                    }
+                }]
+            })
+            const org = fs.openSync
+            const target = path.resolve(a.runtime.lockFile)
+            fs.openSync = (p, ...rest) => {
+                if (typeof p === 'string' && path.resolve(p) === target) throw Object.assign(new Error('EACCES: 測試注入'), { code: 'EACCES' })
+                return org.call(fs, p, ...rest)
+            }
+            let r = null
+            try {
+                r = await a.run()
+            }
+            finally {
+                fs.openSync = org
+            }
+            assert.deepEqual([r.ok, r.lockSkipped, r.stages, ran, fs.existsSync(a.runtime.lockFile)], [false, false, [], 0, false])
+            assert.equal(a.logs[0].lines.filter((l) => /^ERROR .*取得執行鎖失敗：EACCES/.test(l)).length, 1, a.logs[0].lines.join('\n'))
+            const files = findFiles(`${wd}/log`, '-run.json')
+            assert.equal(files.length, 1)
+            const sum = readJsonFile(files[0])
+            assert.deepEqual([sum.ok, sum.stages], [false, []])
         })
 
         it('符合度掃描:enabled 為 false／回傳 false 不掃;逾時間預算者略過(日誌註明下輪補掃);audit 拋錯或 enabled 拋錯只留 warn(本輪不列違反數),run.json 與收尾照常', async () => {

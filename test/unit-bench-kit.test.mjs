@@ -898,6 +898,52 @@ describe('unit-bench-kit', function() {
         assert.deepEqual(Object.keys(BENCH_FAIL_KINDS), BENCH_FAIL_COLUMNS.map(([k]) => k))
     })
 
+    it('Markdown 之標題與清單列:值含換行者壓成單行(標題、評比時間、題組、指紋、模型名、判準、案號、應然、依據、說明),版面與值內本為空格者逐字相同', async () => {
+        const wrong = (texts) => reply(texts, (t) => (t === '海浪週期' ? 'yes' : TRUTH[t]), '理由')
+        const r = await runBench(topicRole, { models: ['good', 'bad'], cases: TOPIC, aiAdapter: pageStub({ good: right, bad: wrong }), clock: FIXED })
+        /** 結果與角色之文字值皆以 sep 隔成兩段 */
+        const mdOf = (sep) => {
+            const x = structuredClone(r)
+            Object.assign(x.meta, { std: `T${sep}S`, v: `2${sep}a`, startedAt: `2031${sep}03`, endedAt: `2031${sep}04`, promptFp: `ab${sep}cd`, models: ['good', `ba${sep}d`] })
+            x.models[1].model = `ba${sep}d`
+            for (const c of x.models[1].cases) Object.assign(c, { id: `${c.id}${sep}號`, why: `海${sep}洋`, note: `說${sep}明` })
+            return benchMarkdown(x, variant({ title: `題目${sep}分類`, report: { ...TOPIC_DEF.report, criteria: [`判準${sep}甲`, '判準乙'] } }))
+        }
+        const plain = mdOf(' ')
+        for (const p of [/^# 題目 分類$/m, /^- 評比時間：2031 03 ～ 2031 04$/m, /^- 題組：T S v2 a，/m, /；提示詞指紋 ab cd$/m, /^- 受測模型：good、ba d/m, /^- 判準 甲$/m, /^### ba d$/m, /^- t4 號（保留）〔應然 no；依據：海 洋〕：說 明$/m]) assert.match(plain, p)
+        for (const sep of ['\n', '\r\n', '\r', '\n\n# ']) {
+            const md = mdOf(sep)
+            if (sep.trim() === '') assert.equal(md, plain, JSON.stringify(sep))
+            else assert.equal(md.split('\n').length, plain.split('\n').length, '值內之「#」不成為標題列')
+        }
+        // 應然另驗清單列(逐案表之儲存格另屬表格之處置)
+        const x = structuredClone(r)
+        for (const c of x.models[1].cases) c.expect = 'n\no'
+        assert.match(benchMarkdown(x, topicRole), /^- t4（保留）〔應然 n o；依據：海洋〕：/m)
+    })
+
+    it('Markdown 逐案表之應然欄:值含換行、直線符號與其前之反斜線者照儲存格跳脫,各列仍為一行且欄數與表頭相同', async () => {
+        // 規則:sgud/rule CAP-13——Markdown 之跳脫取 core/util/table(「|」前反斜線連續段加倍再加一、換行壓成空白)
+        const r = await runBench(topicRole, { models: ['good'], cases: TOPIC, aiAdapter: pageStub({ good: right }), clock: FIXED })
+        const tableOf = (expect) => {
+            const x = structuredClone(r)
+            for (const c of x.models[0].cases) c.expect = expect
+            const list = benchMarkdown(x, topicRole).split('\n')
+            const at = list.findIndex((l) => l.startsWith('| 案 |'))
+            return list.slice(at, list.indexOf('', at))
+        }
+        /** 列內作為欄界之「|」數(前為偶數個反斜線者) */
+        const bars = (l) => [...l.matchAll(/(\\*)\|/g)].filter((m) => m[1].length % 2 === 0).length
+        const plain = tableOf('no')
+        assert.equal(plain.length, 2 + r.meta.cases, '前提:表頭、分隔列與逐案各一列')
+        for (const [raw, cell] of [['甲\n乙', '甲 乙'], ['甲\r\n乙', '甲 乙'], ['甲\r乙', '甲 乙'], ['甲|乙', '甲\\|乙'], ['甲\\|乙\n丙', '甲\\\\\\|乙 丙']]) {
+            const got = tableOf(raw)
+            assert.equal(got.length, plain.length, JSON.stringify(raw))
+            assert.ok(got.every((l) => bars(l) === bars(plain[0])), `欄數:${got.join('\n')}`)
+            assert.ok(got.slice(2).every((l) => l.includes(` | ${cell} | `)), got.join('\n'))
+        }
+    })
+
     it('提示詞指紋:一案一頁時＝各案「id＋提示詞」之 sha1 前 16 碼(與既有領域發現評分同式);分頁、題組或詞彙一改即不同;planBench 與 runBench 同一指紋', async () => {
         assert.equal(benchPromptFpOf([{ ids: ['a1'], prompt: 'P1' }, { ids: ['a2'], prompt: 'P2' }]), sha1('a1\u0002P1\u0001a2\u0002P2').slice(0, 16))
         assert.equal(benchPromptFpOf([]), '', '無頁時為空字串')

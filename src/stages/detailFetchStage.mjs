@@ -34,11 +34,12 @@ import { normalizeContent } from 'w-data-pipeline/src/fetch/itemContract.mjs'
 import { isTimeoutError } from 'w-data-pipeline/src/core/errors.mjs'
 import { defineMw, defineFirstMw, applyTaps, makeMsg, count, runChainOverMsgs, stdReport, stageFields } from '../core/kernel.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
-import { stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchStepMsOf, reserveNoteOf } from '../core/util/stageReserve.mjs'
+import { stageReserveFnOf, stageReserveGateOf, stageStepMsOf, fetchTimeoutMsOf, fetchStepMsOf, reserveNoteOf } from '../core/util/stageReserve.mjs'
 import { byRetryTierFifo, backoffUntil, docQueuesOf, docQueueStatsOf } from '../core/stores/docPolicy.mjs'
 import { archiveDocText } from '../core/stores/docTexts.mjs'
 import { defaultToLinkedRecord } from '../core/util/records.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
 import { toPatterns } from '../core/util/patterns.mjs'
 import { netDownAtStart, netDownNow } from '../core/util/netGuard.mjs'
 import { createContentGate, dedupeText, gateVersionOf } from '../stores/contentGate.mjs'
@@ -205,7 +206,7 @@ export const mwFetchDetail = (opt = {}) => defineMw({
             return next(msg)
         }
         try {
-            let timeoutMs = fetcher.timeoutMs || settings.capture.articles.timeoutMs || 0
+            let timeoutMs = fetchTimeoutMsOf(fetcher, settings.capture.articles.timeoutMs)
             if (timeoutOf) {
                 // 剩餘時間:本段(扣保留後;由 stageDetailFetch 以 _stageRemainingMs 注入);獨立呼叫本環而無注入者為整輪剩餘(保留 0 之閘,不扣)
                 const remainingMs = typeof doc._stageRemainingMs === 'function' ? doc._stageRemainingMs() : stageReserveGateOf(ctx, 0).remainingMs()
@@ -349,8 +350,8 @@ async function deferToBrowser(ctx, msg, cls, why) {
     const doc = msg.data
     await ctx.deps.stores.docs.patch(doc.id, {
         ...browserQueueFields(doc, cls, ctx.deps.clock.iso8()),
-        lastReason: String(doc._fetched?.reason || '').slice(0, 40),
-        lastError: String(doc._fetched?.message || '').slice(0, 200),
+        lastReason: cutAtChar(doc._fetched?.reason || '', 40),
+        lastError: cutAtChar(doc._fetched?.message || '', 200),
         deferrals: (doc.deferrals || 0) + 1,
     })
     count(msg, 'browserDeferred')
@@ -387,7 +388,7 @@ export const mwBrowserRetry = (opt = {}) => {
 
     return defineMw({
         name: 'browserRetry',
-        when: (m) => !m.data._titleSkip && m.data._fetched && m.data._fetched.ok !== true,
+        when: (m) => !m.data._titleSkip && !!m.data._fetched && m.data._fetched.ok !== true,
         handle: async (msg, ctx, next) => {
             const doc = msg.data
             const f = doc._fetched
@@ -478,7 +479,8 @@ export const mwBrowserRetry = (opt = {}) => {
  * (when 因而不要求 _fetched.ok:否則內建抓取器下零連結走不到 skip 分支,會改送 feed 退路進 AI,或重試 3 輪後誤標 dead);
  * 其餘失敗(逾時、網路):呼叫 next 交落庫環退回 new 重試(達上限才 dead),不走 feed 退路。
  * 例行貼文之 skip 帶 skipKind 'routine'(依標題樣式,不是對內容之判定;來源產出統計不計——collectHelpers.judgeFromDocs,檢定標準 CS5)。
- * 濾除之連結(抓取器 extra.linkFiltered 逐因計數)與逾每篇上限而未轉錄者計入鏈統計(linkFiltered_<類別>)並見於日誌。
+ * 濾除之連結(抓取器 extra.linkFiltered 逐因計數)與逾每篇上限而未轉錄者計入鏈統計(linkFiltered_<類別>)並見於日誌;
+ * 去重層不收者(無自然鍵或主鍵無法入庫)計入 itemsInvalid(同輪抓與線索探測),見於子階段報告之 detail.invalid。
  *
  * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
  * @param {Function} [opt.toLinkedRecord] 輸入連結→doc 記錄轉換函數,未給用預設 toLinkedRecord
@@ -506,7 +508,7 @@ export const mwTranscodeLinks = (opt = {}) => {
 
     return defineMw({
         name: 'transcodeLinks',
-        when: (m) => m.data._titleSkip && !!m.data._fetched,
+        when: (m) => !!m.data._titleSkip && !!m.data._fetched,
         handle: async (msg, ctx, next) => {
             const doc = msg.data
             const { stores, seen, clock, settings } = ctx.deps
@@ -520,6 +522,7 @@ export const mwTranscodeLinks = (opt = {}) => {
                 const same = await markSameContent(ctx, ins.fresh || []) // 檢定標準 CS10:轉錄亦為入庫入口
                 await stores.docs.patch(doc.id, { status: 'aggregated', fetchTries: doc._tries, linkCount: links.length })
                 count(msg, 'aggregated', ins.fresh.length)
+                if (ins.invalid?.length) count(msg, 'itemsInvalid', ins.invalid.length) // 同輪抓與線索探測:無自然鍵或主鍵無法入庫者
                 if (same) count(msg, 'sameContent', same)
                 const filtered = noteLinkFiltered(msg, { ...(f.extra?.linkFiltered || {}), capped: links.length - take.length })
                 ctx.log.info(`彙整[${oneline(doc.title, 40)}] 連結 ${links.length} 條，轉錄 ${take.length} 條，新增 ${ins.fresh.length} 篇${same ? `（其中 ${same} 篇與既有文件同一內容，記 skip）` : ''}${filtered}`)
@@ -567,7 +570,7 @@ export const mwTranscodeLinks = (opt = {}) => {
  */
 export const mwFeedFallback = () => defineMw({
     name: 'feedFallback',
-    when: (m) => m.data._fetched && !m.data._fetched.ok && !m.data._titleSkip,
+    when: (m) => !!m.data._fetched && !m.data._fetched.ok && !m.data._titleSkip,
     handle: async (msg, ctx, next) => {
         const doc = msg.data
         const { stores, settings, clock } = ctx.deps
@@ -610,7 +613,7 @@ export const mwFeedFallback = () => defineMw({
             fetcher: '',
             refetchSkip: null,
             textFrom: 'feed',
-            lastReason: String(doc._fetched.reason || '').slice(0, 40),
+            lastReason: cutAtChar(doc._fetched.reason || '', 40),
             rawAt: clock.iso8(),
             ...(doc.retryAt ? { retryAt: '' } : {}),
         }
@@ -667,7 +670,7 @@ export const mwPersistOutcome = () => defineMw({
                 if (dup && isContentAnchor(dup)) {
                     // skipKind duplicate:不是對內容之判定,來源產出統計不計(judgeFromDocs)
                     await clearParaKeys(stores.docs, doc)
-                    await stores.docs.patch(doc.id, { status: 'skip', skipKind: 'duplicate', dupOf: dupId, fetchTries: doc._tries, fetcher: '', finalUrl, skipReason: `與既有文件重複（轉址至 ${oneline(finalUrl, 120)}，文件 ${dupId}）（未進 AI）`, notedAt: clock.iso8() })
+                    await stores.docs.patch(doc.id, { status: 'skip', skipKind: 'duplicate', dupOf: dupId, fetchTries: doc._tries, fetcher: '', finalUrl, skipReason: `與既有文件重複（轉址至 ${cutAtChar(oneline(finalUrl, null), 120)}，文件 ${dupId}）（未進 AI）`, notedAt: clock.iso8() })
                     count(msg, 'duplicate')
                     return next(msg)
                 }
@@ -691,13 +694,14 @@ export const mwPersistOutcome = () => defineMw({
             const paraKeys = same.paraKeys
             if (idx) idx.add({ id: doc.id, url: doc.url, finalUrl, paraKeys, status: 'raw' })
             const textFrom = doc._fetcherId === 'browser' ? `browser:${extra.method || 'unknown'}` : (extra.adapterId ? `adapter:${extra.adapterId}` : 'article')
+            const text = cutAtChar(dd.text, art.maxTextChars)
             const patch = {
                 paraKeys, // 段落雜湊(CS10 之跨文件比對;正文瘦身後仍留)
                 healthV: healthVOf(doc, settings.capture.standards), // 閘之版本(CS1a 存量依版重判)
                 // 抓取器明示豁免健全閘者(CS1e contract.gateExempt):存量重判記不適用;曾豁免而改由他抓取器取得者清除
                 ...(doc._gateExempt || doc.gateExempt ? { gateExempt: doc._gateExempt === true } : {}),
-                text: dd.text.slice(0, art.maxTextChars),
-                textLength: Math.min(dd.text.length, art.maxTextChars),
+                text,
+                textLength: text.length, // 實際存入之長度(切點不切開字元時可能少於上限一個碼元)
                 fullLength: f.text.length, // 截斷前之原長(下游處理之截斷明示讀它)
                 dedupedChars: dd.removed, // 恆寫(0 亦寫;見 feed 退路處同理)
                 title: doc.title || f.title,
@@ -742,9 +746,9 @@ export const mwPersistOutcome = () => defineMw({
                 // 瀏覽器失敗件留(或進)瀏覽器佇列(下輪以前置 curl 之階梯再試;路由欄位經 browserQueueFields——同輪升級失敗者此刻才進佇列,
                 //   已在佇列者保留原進佇列時刻);其餘保留原路由(含安裝方指名之 detail 抓取器)
                 ...(cls.action === 'browser-failed' ? browserQueueFields(doc, cls.cls, nowIso) : { fetcher: doc.fetcher || '' }),
-                lastReason: String(f?.reason || '').slice(0, 40),
-                ...(f?.extra?.curlReason ? { curlReason: String(f.extra.curlReason).slice(0, 40) } : {}),
-                lastError: String(f?.message || '').slice(0, 200),
+                lastReason: cutAtChar(f?.reason || '', 40),
+                ...(f?.extra?.curlReason ? { curlReason: cutAtChar(f.extra.curlReason, 40) } : {}),
+                lastError: cutAtChar(f?.message || '', 200),
                 // 暫時性失敗之時間退避(retry 類;瀏覽器佇列另依名額消化)
                 ...(!dead && cls.action !== 'browser-failed' ? { retryAt: backoffUntil(Date.parse(nowIso), tries, art.retryBackoffHours) } : {}),
                 // 判死之一級欄位(剔除清單與存量重判據此,不靠 lastError 文字)
@@ -754,7 +758,7 @@ export const mwPersistOutcome = () => defineMw({
             // 內容類判死:另存判定依據(閘改版後可依版重判;docMaintain)
             if (contentDead) {
                 const dd = dedupeText(String(evidence.text))
-                await archiveNow(ctx, msg, { id: doc.id, text: dd.text.slice(0, art.maxTextChars), feedText: doc.feedText || '', status: 'dead', textFrom: evidence.method || '', fullLength: String(evidence.text).length, title: doc.title || evidence.title || '', url: doc.url }, { raw: String(evidence.text), rawFrom: evidence.method || '' })
+                await archiveNow(ctx, msg, { id: doc.id, text: cutAtChar(dd.text, art.maxTextChars), feedText: doc.feedText || '', status: 'dead', textFrom: evidence.method || '', fullLength: String(evidence.text).length, title: doc.title || evidence.title || '', url: doc.url }, { raw: String(evidence.text), rawFrom: evidence.method || '' })
             }
         }
         return next(msg)
@@ -885,7 +889,7 @@ export function stageDetailFetch(opt = {}) {
             //   **不入判死次數、永不標 dead**——它是程式或環境問題,修好即可重抓;若記入 fetchTries,異常 k 次之件其後只剩 capture.articles.maxTries−k 次真抓取
             const onFail = async (m, e) => {
                 const n = (m.data.fetchChainFails || 0) + 1
-                await stores.docs.patch(m.data.id, { fetchChainFails: n, lastError: `逐篇鏈異常：${oneline(e?.message, 180)}` })
+                await stores.docs.patch(m.data.id, { fetchChainFails: n, lastError: `逐篇鏈異常：${cutAtChar(oneline(e?.message, null), 180)}` })
                 ctx.log.warn(`內文[${oneline(m.data.title || m.data.url, 40)}] 逐篇鏈異常（第 ${n} 次；程式或環境問題，不計 tries、不標 dead，修復後重抓）：${oneline(e?.message, 160)}`)
             }
             // _index／_left:本篇序與其後篇數(逐篇逾時 timeoutMsOf 之依據;取件時之序)
@@ -958,6 +962,7 @@ export function stageDetailFetch(opt = {}) {
                     finalDead: sum('finalDead'),
                     duplicate: sum('duplicate'),
                     sameContent: sum('sameContent'), // 檢定標準 CS10:與既有文件同一內容而記 skip(轉錄入庫、轉址代稱、段落重疊——正文與 feed 退路)
+                    invalid: sum('itemsInvalid'), // 轉錄連結為去重層不收者(無自然鍵或主鍵無法入庫;同輪抓與線索探測之 invalid;網址無效而濾除者另見 linkFiltered)
                     linkFiltered, // 轉錄連結濾除之逐因計數(無效網址、非 http、同站、分享按鈕、學術索引／平台工具、連結文字過短、逾每篇上限)
                     left: r.left,
                     // 因保留給後段之時間而留下輪之件數(補全文佇列＋瀏覽器佇列;僅確因保留延後時才有此欄,report 欄集於平時不變)

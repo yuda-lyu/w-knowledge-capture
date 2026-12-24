@@ -1137,5 +1137,33 @@ describe('unit-capture-browser', function() {
             // 規則:來源產出統計不把例行貼文計入已判定(與重複類同一處理)
             assert.deepEqual(judgeFromDocs(await docs.select()).src1, { judged: 0, yielded: 0, dup: 0, routine: 1, material: 0 })
         })
+
+        it('轉錄:去重層不收之連結(無自然鍵、主鍵無法入庫)計入 report detail.invalid,不計為新增、亦不與濾除計數混計;全部可入庫者為 0', async () => {
+            // 規則:sgud/rule CAP-01——不收之項之計數 itemsInvalid(輪抓、線索探測、彙整貼文轉錄同一意義)
+            const runWith = async (stageOpt, urls) => {
+                const docs = memStore([{ id: 'w1', status: 'new', title: 'Weekly Roundup #1', url: 'https://agg.example/w1', fetchTries: 0, sourceId: 'src1', collectedAt: '2026-09-01' }])
+                const lg = recLog()
+                const seen = W.createSeenStore({ collection: docs, identity: W.createIdentity({ keyOf: 'raw' }), log: lg })
+                const links = { id: 'links', role: 'detail', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch: async () => ({ ok: true, links: urls.map((url, i) => ({ url, text: `External article number ${i} title text` })), extra: { linkFiltered: { invalid: 4 } } }) }
+                const deps = {
+                    stores: { docs },
+                    registry: { resolve: () => links, label: () => 'links' },
+                    seen,
+                    clock: { iso8: () => NOW },
+                    settings: resolveSettings({ capture: { articles: { perRun: 5, maxTries: 3, timeoutMs: 1000, skipTitlePatterns: [{ p: '^Weekly', f: 'i' }] }, browser: { perRun: 0 } } }),
+                }
+                const r = await stageDetailFetch(stageOpt).run({ deps, log: lg })
+                return { ...r.detail, mother: (await docs.get('w1')).status, total: (await docs.select()).length }
+            }
+            const pick = (d) => [d.mother, d.aggregated, d.invalid, d.linkFiltered.invalid, d.total]
+            const three = ['https://ext.example/a1', 'https://ext.example/a2', 'https://ext.example/a3']
+            assert.deepEqual(pick(await runWith({}, three)), ['aggregated', 3, 0, 4, 4], '對照:全部可入庫')
+            // 無自然鍵:安裝方之 toLinkedRecord 未帶網址
+            const noUrl = { toLinkedRecord: (l) => (l.url.endsWith('a2') ? { title: l.text } : { url: l.url, title: l.text, status: 'new' }) }
+            assert.deepEqual(pick(await runWith(noUrl, three)), ['aggregated', 2, 1, 4, 3])
+            // 主鍵無法入庫:自然鍵含孤立代理字元而算不出主鍵
+            const badKey = { toLinkedRecord: (l) => ({ url: l.url, title: l.text, status: 'new', ...(l.url.endsWith('a1') ? {} : { key: `${l.url}\ud83d` }) }) }
+            assert.deepEqual(pick(await runWith(badKey, three)), ['aggregated', 1, 2, 4, 2])
+        })
     })
 })

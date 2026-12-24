@@ -21,6 +21,7 @@ import { createBrowserFetcher } from './browserFetcher.mjs'
 import { openAlexGet, openAlexAuthOf, isOpenAlexQuota, OPENALEX_QUOTA_MESSAGE } from './openAlexNet.mjs'
 import { gridAbstractCheck } from '../stores/contentGate.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
 const { defineFetcher } = W
 
 
@@ -106,7 +107,7 @@ async function readGrid(src, opt, ctx) {
         }
         // 結構驗證:須有 results 陣列——錯誤 JSON(如 { error })不可被當成「空頁」而誤判耗盡,改走遞補
         if (j && typeof j === 'object' && !isarr(j.results)) {
-            openAlexWhy = `回應缺 results（${oneline(auth.mask(JSON.stringify(j)), 80)}）`
+            openAlexWhy = `回應缺 results（${cutAtChar(oneline(auth.mask(JSON.stringify(j)), null), 80)}）`
             j = null
         }
         if (j && typeof j === 'object') {
@@ -136,7 +137,7 @@ async function readGrid(src, opt, ctx) {
                     continue
                 }
                 // 摘要入庫截 4,000 字;截前之原長經 extra 帶到記錄(fullLength:截斷前原長須記下,存量重判之長度條件以之判)
-                items.push({ url, time: String(p.publication_year || ''), title: decodeEntities(String(p.title || '')).trim(), summary: abstract.slice(0, 300), text: abstract.slice(0, 4000), extra: { fullLength: abstract.length } })
+                items.push({ url, time: String(p.publication_year || ''), title: decodeEntities(String(p.title || '')).trim(), summary: cutAtChar(abstract, 300), text: cutAtChar(abstract, 4000), extra: { fullLength: abstract.length } })
             }
             noteGridDrops(src, drops, ctx?.log, 'OpenAlex')
             return items
@@ -172,7 +173,7 @@ async function readGrid(src, opt, ctx) {
             drops[gc.kind === 'too-short' ? 'short' : 'mojibake']++
             continue
         }
-        items.push({ url: id.replace('http://', 'https://').replace(/v\d+$/, ''), time: published, title, summary: summary.slice(0, 300), text: summary.slice(0, 4000), extra: { fullLength: summary.length } })
+        items.push({ url: id.replace('http://', 'https://').replace(/v\d+$/, ''), time: published, title, summary: cutAtChar(summary, 300), text: cutAtChar(summary, 4000), extra: { fullLength: summary.length } })
     }
     noteGridDrops(src, drops, ctx?.log, 'arXiv')
     return items

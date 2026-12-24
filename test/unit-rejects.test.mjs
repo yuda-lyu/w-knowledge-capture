@@ -512,6 +512,12 @@ describe('unit-rejects', function() {
             assert.ok(md.includes('httpCode=404；deadBy=detailFetch；fetchTries=3；fetchChainFails=2；sourceName=來源甲'))
         })
 
+        it('標題含換行者壓成單行;壓後為空者用預設標題', () => {
+            const head = (title) => rowsToMd([], { title }).split('\n\n')[0]
+            for (const sep of ['\n', '\r\n', '\r', '\n\n']) assert.equal(head(`甲${sep}乙`), '# 甲 乙', JSON.stringify(sep))
+            assert.deepEqual([head(' \n '), head(undefined), head('測試報告')], ['# 剔除清單與待辦總表', '# 剔除清單與待辦總表', '# 測試報告'])
+        })
+
         it('未給 counts 由 rows 計;未給 pending 不列待辦總表;list:false 不列逐列表;被 limit 截斷者標明', async () => {
             // 規則:rowsToMd(rows, { counts, pending });其餘(list 選項、截斷標示、預設標題)為約定
             const r = await list({ limit: 4 })
