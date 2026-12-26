@@ -97,8 +97,10 @@ const termsIn = domainTermsIn
 
 // 各型別之邊界樣本:valid 為合格值(逐鍵覆寫取與預設不同者)、invalid 為不合格值;新增型別未補樣本即失敗(迫使邊界被列舉)
 const SAMPLES = {
-    pint: { valid: [7, 8], invalid: [0, -1, 1.5, '5', NaN, null, Infinity] },
-    p0int: { valid: [7, 8], invalid: [-1, 1.5, '5', NaN, null] },
+    // 上限:個數類同 wsemi iseint 之 count(4294967295),計時類同 timer(2147483647;逾此者 setTimeout 立即觸發)
+    pint: { valid: [7, 8, 4294967295], invalid: [0, -1, 1.5, '5', NaN, null, Infinity, 4294967296, 1e21] },
+    p0int: { valid: [7, 8, 4294967295], invalid: [-1, 1.5, '5', NaN, null, Infinity, 4294967296] },
+    ptimer: { valid: [7, 8, 2147483647], invalid: [0, -1, 1.5, '5', NaN, null, Infinity, 2147483648] },
     p0num: { valid: [0.5, 2.5], invalid: [-0.1, '1', NaN, Infinity, null] },
     // 冷卻加長倍率(ai.cooldownGrowth;w-dispatch-ai 之 cooldownGrowth):≥ 1 之有限數(1＝不加長);小於 1、數字字串、非有限數不合
     growth: { valid: [1.5, 4], invalid: [0.5, 0, -1, '4', NaN, Infinity, null] },
@@ -114,15 +116,15 @@ const SAMPLES = {
     objArr: { valid: [[{ id: 'x' }], [{ a: 1 }, { b: 2 }]], invalid: [{}, [1], ['x'], 'x', null] },
     fn: { valid: [() => 'custom'], invalid: ['x', null, {}, 1] },
     patterns: { valid: [[/custom/i], [{ p: 'custom', f: 'i' }], [{ p: 'custom' }]], invalid: [['x'], [{ f: 'i' }], [{ p: 'x', f: 1 }], [null], 'x', null] },
-    timeouts: { valid: [{ 'x:y': 1000 }], invalid: [{ a: 0 }, { a: 1.5 }, { a: '5' }, [], 'x', null] },
+    timeouts: { valid: [{ 'x:y': 1000 }, { 'x:y': 2147483647 }], invalid: [{ a: 0 }, { a: 1.5 }, { a: '5' }, { a: 2147483648 }, [], 'x', null] },
     seat: {
         valid: [{ use: 'x:y' }, { use: 'x:y', fallback: ['a:b'], timeoutMs: 1 }],
-        invalid: ['x', {}, { use: '' }, { use: 'a', typo: 1 }, { use: 'a', fallback: 'b' }, { use: 'a', fallback: [1] }, { use: 'a', timeoutMs: 0 }, null],
+        invalid: ['x', {}, { use: '' }, { use: 'a', typo: 1 }, { use: 'a', fallback: 'b' }, { use: 'a', fallback: [1] }, { use: 'a', timeoutMs: 0 }, { use: 'a', timeoutMs: 2147483648 }, { use: 'a', timeoutMs: '5' }, null],
     },
     // 領域發現席位 capture.discover.ai 用之(null＝無席位、不發現);下游套件之「沿用另一席位」亦用
     seatOrNull: {
         valid: [{ use: 'x:y' }, null, { use: 'x:y', fallback: ['a:b'], budgetMs: 1 }],
-        invalid: ['x', {}, { use: '' }, { use: 'a', typo: 1 }, { use: 'a', fallback: 'b' }, { use: 'a', timeoutMs: 0 }, 0, false],
+        invalid: ['x', {}, { use: '' }, { use: 'a', typo: 1 }, { use: 'a', fallback: 'b' }, { use: 'a', timeoutMs: 0 }, { use: 'a', budgetMs: 2147483648 }, 0, false],
     },
     pools: {
         valid: [{ oc: { log: 'x:/logs/opencode.log', resetUtcHour: 0 } }, { oc: { log: 'auto', resetUtcHour: 23 } }, { oc: {} }, {}],
@@ -131,7 +133,7 @@ const SAMPLES = {
             { oc: { resetUtcHour: 24 } }, { oc: { resetUtcHour: -1 } }, { oc: { resetUtcHour: 1.5 } }, { oc: { resetUtcHour: '0' } }, { oc: { typo: 1 } },
         ],
     },
-    limits: { valid: [{ 'x:y': 30000 }, { 'x:y': 0 }, {}], invalid: [{ a: -1 }, { a: 1.5 }, { a: '5' }, { a: null }, [], 'x', null] },
+    limits: { valid: [{ 'x:y': 30000 }, { 'x:y': 0 }, {}], invalid: [{ a: -1 }, { a: 1.5 }, { a: '5' }, { a: null }, { a: 4294967296 }, [], 'x', null] },
 }
 
 // 全部葉與全部組(兩段合計;路徑含段名)

@@ -14,11 +14,11 @@
 //   conceptAliases  概念標籤之折疊後同義合併 { 別名: 正名 }(兩岸用語、同義詞;見 util/text)
 //   guide           提示詞領域句之分段物件(本套件之領域發現不讀取;收下僅驗為物件,使同一份詞彙表可與其他知識處理段共用)
 
-import isobj from 'wsemi/src/isobj.mjs'
 import { given } from '../util/values.mjs'
 import { checkNameMap } from '../util/text.mjs'
 import { cloneSettingsDefault } from '../settingsDefault.mjs'
 import { vocabHeadOf, pickVocabKeys } from './vocabKit.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 
 /**
@@ -65,7 +65,7 @@ const VOCAB_NULL_AS = Object.freeze({ domain: 'unset', kbLabel: 'unset', concept
 export function resolveVocab(override) {
     const o = vocabHeadOf(override, VOCAB_KEYS, { nullAs: VOCAB_NULL_AS, defaults: VOCAB_DEFAULT })
     if (given(o.kbLabel) && typeof o.kbLabel !== 'string') throw new Error('vocab.kbLabel 須為字串')
-    if (given(o.guide) && !isobj(o.guide)) throw new Error('vocab.guide 須為物件')
+    if (given(o.guide) && !isParamObj(o.guide)) throw new Error('vocab.guide 須為物件')
 
     const v = { ...VOCAB_DEFAULT, ...o }
     // 概念別名:形狀錯誤於建構期拋錯(不可讓打錯的別名表靜默不生效)

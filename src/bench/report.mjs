@@ -15,7 +15,6 @@
 
 import fs from 'fs'
 import path from 'path'
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
@@ -25,6 +24,7 @@ import { toCsv, mdCell } from '../core/util/table.mjs'
 // 評比表之排序取核心之碼元序比較(跨機一致;不用 localeCompare——隨 ICU 版本而異)、寫檔取原子寫(累積之總表中途中斷不留半份)
 import { cmp, strOf } from '../core/util/values.mjs'
 import { writeFileAtomic } from '../core/util/fileIo.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /**
  * 呼叫失敗類別之欄名(鍵與 benchKit 之 BENCH_FAIL_KINDS 同一組;逐模型 CSV 依此順序各列一欄)
@@ -66,8 +66,8 @@ const mdLine = (v) => strOneline(strOf(v))
  * @throws {Error} 缺所用之欄位時拋出
  */
 function reportRoleOf(role, where) {
-    const ok = isobj(role) && isestr(role.id) && isestr(role.name) && isestr(role.title) && isestr(role.runnerName) && isfun(role.detailOf) &&
-        isobj(role.report) && isarr(role.report.criteria) && isarr(role.report.caseColumns) && isarr(role.report.runColumns)
+    const ok = isParamObj(role) && isestr(role.id) && isestr(role.name) && isestr(role.title) && isestr(role.runnerName) && isfun(role.detailOf) &&
+        isParamObj(role.report) && isarr(role.report.criteria) && isarr(role.report.caseColumns) && isarr(role.report.runColumns)
     if (!ok) throw new Error(`${where} 需要角色定義（benchKit 之 defineBenchRole 之產物）`)
     return role
 }
@@ -112,7 +112,7 @@ function runText(role, x) {
  * @throws {Error} 非 { meta, models:[] } 形狀時拋出
  */
 function checkResult(result, runner) {
-    if (!isobj(result) || !isobj(result.meta) || !isarr(result.models)) throw new Error(`報表需要 ${runner} 之結果 { meta, models }`)
+    if (!isParamObj(result) || !isParamObj(result.meta) || !isarr(result.models)) throw new Error(`報表需要 ${runner} 之結果 { meta, models }`)
 }
 
 /**
@@ -251,8 +251,8 @@ export function benchMarkdown(result, role) {
     const lines = []
     lines.push(`# ${mdLine(role.title)}`, '')
     lines.push(`- 評比時間：${mdLine(m.startedAt || '-')} ～ ${mdLine(m.endedAt || '-')}`)
-    lines.push(`- 題組：${mdLine(m.std || '-')} v${mdLine(m.v ?? '-')}，${m.cases} 案（一般 ${m.cases - m.holdout}、保留 ${m.holdout}）；每案 ${runs} 回；提示詞指紋 ${mdLine(m.promptFp)}`)
-    lines.push(`- 受測模型：${(m.models || []).map(mdLine).join('、')}${m.timeoutMs ? `；單回逾時 ${m.timeoutMs} ms` : ''}；同時受測至多 ${m.concurrency} 個模型；同一模型連續 ${m.stopAfterFails} 回服務面失敗(逾時、執行錯誤)或判為限流即停測`)
+    lines.push(`- 題組：${mdLine(m.std || '-')} v${mdLine(m.v ?? '-')}，${mdLine(m.cases)} 案（一般 ${m.cases - m.holdout}、保留 ${mdLine(m.holdout)}）；每案 ${runs} 回；提示詞指紋 ${mdLine(m.promptFp)}`)
+    lines.push(`- 受測模型：${(m.models || []).map(mdLine).join('、')}${m.timeoutMs ? `；單回逾時 ${mdLine(m.timeoutMs)} ms` : ''}；同時受測至多 ${mdLine(m.concurrency)} 個模型；同一模型連續 ${mdLine(m.stopAfterFails)} 回服務面失敗(逾時、執行錯誤)或判為限流即停測`)
     for (const line of role.report.criteria) lines.push(`- ${mdLine(line)}`)
     lines.push('')
 
@@ -261,7 +261,7 @@ export function benchMarkdown(result, role) {
     lines.push('|---|---|---|---|---|---|---|---|')
     for (const x of ranked(result.models)) {
         const kinds = BENCH_FAIL_COLUMNS.filter(([k]) => x.calls.byKind?.[k]).map(([k, n]) => `${n} ${x.calls.byKind[k]}`).join('、')
-        lines.push(`| ${mdCell(x.model)} | ${x.score.pass}/${x.score.total} | ${x.general.pass}/${x.general.total} | ${x.holdout.pass}/${x.holdout.total} | ${x.contract.valid}/${x.contract.total}（${pct(x.contract.rate)}） | ${sec(x.avgMs) || '-'} | ${x.calls.failed}${kinds ? `（${kinds}）` : ''}${x.calls.notRun ? `；未呼叫 ${x.calls.notRun}` : ''} | ${mdCell(x.stopped || '-')} |`)
+        lines.push(`| ${mdCell(x.model)} | ${mdCell(`${x.score.pass}/${x.score.total}`)} | ${mdCell(`${x.general.pass}/${x.general.total}`)} | ${mdCell(`${x.holdout.pass}/${x.holdout.total}`)} | ${mdCell(`${x.contract.valid}/${x.contract.total}（${pct(x.contract.rate)}）`)} | ${sec(x.avgMs) || '-'} | ${mdCell(`${x.calls.failed}${kinds ? `（${kinds}）` : ''}${x.calls.notRun ? `；未呼叫 ${x.calls.notRun}` : ''}`)} | ${mdCell(x.stopped || '-')} |`)
     }
     lines.push('')
 
@@ -320,7 +320,7 @@ export function benchMarkdown(result, role) {
  * // => [ 'modelsCsv', 'casesCsv', 'md', 'json' ] true
  */
 export function writeBenchReport(result, outDir, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     const role = reportRoleOf(opt.role, 'writeBenchReport 之 opt.role')
     checkResult(result, role.runnerName)
     if (!isestr(outDir)) throw new Error('writeBenchReport 需要輸出目錄路徑字串')
@@ -426,7 +426,7 @@ export function boardWorkspaceOf(workspace) {
  * console.log(r.written, r.skipped)
  */
 export function mergeBenchBoard(file, result, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     const byName = isestr(opt.role)
     const role = opt.role === undefined || opt.role === null || byName ? null : reportRoleOf(opt.role, 'mergeBenchBoard 之 opt.role')
     checkResult(result, role ? role.runnerName : 'runBench')

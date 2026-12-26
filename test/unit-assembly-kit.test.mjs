@@ -20,6 +20,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import WOrmLmdb from 'w-orm-lmdb/src/WOrmLmdb.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import {
@@ -994,6 +995,127 @@ describe('unit-assembly-kit', function() {
             }
             for (let i = 0; i < 200 && fs.existsSync(stuck.runtime.lockFile); i++) await sleep(10)
             assert.equal(fs.existsSync(stuck.runtime.lockFile), false, '落定後釋放')
+        })
+
+        it('集合之關閉時機:有逾時而仍在執行之階段者,run() 照常返回而集合留到其落定才關(先關集合、後釋放鎖),其後續寫入照常落庫;未設執行鎖者同;期間之他輪自開自關其集合、不影響留著之集合', async () => {
+            // 規則:assemblyKit 檔頭【集合之關閉時機】
+            for (const lock of [true, false]) {
+                const wd = dirOf('late-close')
+                let letGo
+                const gate = new Promise((resolve) => {
+                    letGo = resolve
+                })
+                let wrote = null
+                const slow = async (ctx) => {
+                    await gate
+                    try {
+                        await ctx.deps.stores.notes.insertNew([{ id: 'late', title: '晚到' }])
+                        wrote = (await ctx.deps.stores.notes.select()).length
+                    }
+                    catch (e) {
+                        wrote = e.message
+                    }
+                    return stdReport()
+                }
+                let n = 0
+                const a = assemble(wd, { lock, stages: [{ name: 'slow', timeoutMs: 30, onError: 'continue', run: (ctx) => (n++ === 0 ? slow(ctx) : stdReport()) }] })
+                try {
+                    const r1 = await a.run()
+                    assert.deepEqual([r1.unsettled, a.order], [['slow'], ['open']], `lock=${lock}:返回時集合未關`)
+                    const r2 = await a.run()
+                    assert.deepEqual([!!r2.lockSkipped, a.order], [lock, ['open', 'open', 'close']], '他輪自開自關')
+                    letGo()
+                    for (let i = 0; i < 300 && a.order.length < 4; i++) await sleep(10)
+                    assert.deepEqual([wrote, a.order], [1, ['open', 'open', 'close', 'close']], `lock=${lock}:落定前之寫入落庫,落定後關閉`)
+                    if (lock) {
+                        for (let i = 0; i < 200 && fs.existsSync(a.runtime.lockFile); i++) await sleep(10)
+                        assert.equal(fs.existsSync(a.runtime.lockFile), false, '其後釋放鎖')
+                    }
+                    const r3 = await a.run()
+                    assert.deepEqual([r3.ok, !!r3.lockSkipped, r3.unsettled, a.order.slice(4)], [true, false, [], ['open', 'close']], '下一輪照常')
+                }
+                finally {
+                    letGo()
+                }
+            }
+        })
+
+        it('集合之關閉先於執行鎖之釋放;落定後關閉失敗者記 ERROR、鎖照樣釋放;於掃描或收尾期間落定者於本輪之末關閉;照 signal 收工者不留待', async () => {
+            const lockAtClose = []
+            const wd = dirOf('close-order')
+            let letGo
+            const gate = new Promise((resolve) => {
+                letGo = resolve
+            })
+            const a = assemble(wd, { lock: true, stages: [{ name: 'slow', timeoutMs: 30, onError: 'continue', run: () => gate }] })
+            const push = a.order.push.bind(a.order)
+            a.order.push = (x) => {
+                if (x === 'close') {
+                    lockAtClose.push(fs.existsSync(a.runtime.lockFile))
+                    push(x)
+                    throw new Error('集合關不起來（測試）')
+                }
+                return push(x)
+            }
+            await a.run()
+            letGo(stdReport())
+            for (let i = 0; i < 300 && (lockAtClose.length === 0 || fs.existsSync(a.runtime.lockFile)); i++) await sleep(10)
+            assert.deepEqual([lockAtClose, fs.existsSync(a.runtime.lockFile)], [[true], false], '關閉當下鎖仍在,其後釋放')
+            assert.ok(a.logs[0].lines.includes('ERROR 逾時之階段落定後關閉集合失敗：集合關不起來（測試）'), a.logs[0].lines.join('\n'))
+            // 收尾期間落定(晚到之失敗不得成為未處理之拒絕:宿主行程會因此結束)
+            const unhandled = []
+            const onUnhandled = (e) => unhandled.push(e?.message)
+            process.on('unhandledRejection', onUnhandled)
+            for (const [lock, fails] of [[true, false], [true, true], [false, false], [false, true]]) {
+                let settle
+                const gate2 = new Promise((resolve, reject) => {
+                    settle = () => (fails ? reject(new Error('晚到之失敗')) : resolve(stdReport()))
+                })
+                const b = assemble(dirOf('settle-in-after'), {
+                    lock,
+                    stages: [{ name: 'slow', timeoutMs: 30, onError: 'continue', run: () => gate2 }],
+                    afterRun: async () => {
+                        settle()
+                        await sleep(20)
+                        const held = () => lock && fs.existsSync(b.runtime.lockFile)
+                        for (let i = 0; i < 200 && held(); i++) await sleep(10)
+                        b.order.push('after')
+                    }
+                })
+                const rb = await b.run()
+                assert.deepEqual([rb.unsettled, b.order], [['slow'], ['open', 'after', 'close']], `lock=${lock} fails=${fails}:收尾仍可用集合,run() 返回前已關`)
+            }
+            await sleep(20)
+            process.off('unhandledRejection', onUnhandled)
+            assert.deepEqual(unhandled, [])
+            const c = assemble(dirOf('settle-by-signal'), { lock: true, stages: [{ name: 's', timeoutMs: 30, onError: 'continue', run: (ctx, o) => new Promise((resolve, reject) => o.signal.addEventListener('abort', () => reject(new Error('收工')), { once: true })) }] })
+            await c.run()
+            assert.deepEqual(c.order, ['open', 'close'])
+        })
+
+        it('永不落定之階段:run() 照常返回、同一行程之下一輪立即略過,行程能自行結束(開著之集合不使行程留住)', () => {
+            // 規則:assemblyKit 檔頭【集合之關閉時機】;以子行程驗證(只用本機暫存目錄,不連網)
+            const wd = dirOf('never')
+            fs.mkdirSync(wd, { recursive: true })
+            const at = (p) => JSON.stringify(new URL(`../src/${p}`, import.meta.url).href)
+            const file = `${wd}/never.mjs`
+            fs.writeFileSync(file, [
+                `import { createStoreOpener, createRoundRunner, resolveDirsCfg, resolveLmdbCfg } from ${at('core/assemblyKit.mjs')}`,
+                `import { resolveRuntime } from ${at('core/runtime.mjs')}`,
+                `const wd = ${JSON.stringify(wd)}`,
+                'const dirs = resolveDirsCfg(wd)',
+                'const op = createStoreOpener(resolveLmdbCfg(undefined, dirs, { keys: ["docs"] }), ["docs"])',
+                'const log = () => ({ info() {}, warn() {}, error() {} })',
+                'const run = createRoundRunner({ name: "n", dirs, clock: { iso8: () => "2026-01-02T03:04:05+08:00", stamp8: () => "20260102030405" }, mkLog: log, runtime: resolveRuntime({ lock: true, scheduleLimitMin: 55 }, { workDir: wd, dirs }), ...op, buildDeps: (stores) => ({ stores }),',
+                '    stages: [{ name: "stuck", timeoutMs: 50, onError: "continue", run: async (ctx) => { await ctx.deps.stores.docs.insertNew([{ id: "d1" }]); return new Promise(() => {}) } }] })',
+                'const a = await run()',
+                'const b = await run()',
+                'console.log(JSON.stringify([a.unsettled, b.lockSkipped]))',
+            ].join('\n'), 'utf8')
+            const t0 = Date.now()
+            const r = spawnSync(process.execPath, [file], { encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+            assert.deepEqual([r.status, r.signal, r.stdout.trim()], [0, null, '[["stuck"],true]'], r.stderr)
+            assert.ok(Date.now() - t0 < 50_000)
         })
 
         it('取鎖本身拋錯(鎖檔不存在而建不起來)非略過:執行摘要照寫,ok 為 false、stages 為空、lockSkipped 為 false,各階段皆不執行', async () => {

@@ -13,6 +13,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import { noteConsumedOf } from '../core/stores/noteFields.mjs'
+import { cmp } from '../core/util/values.mjs'
 
 /**
  * 重疊之群合併為連通群(聯集)
@@ -72,7 +73,7 @@ export function dupPlanOf(ids, o) {
         const n = o.noteOfDoc(id)
         return { doc: id, note: n?.id || null, consumed: noteConsumedOf(n), notedAt: String(d?.notedAt || d?.createdAt || '') }
     })
-    rows.sort((a, b) => Number(b.consumed) - Number(a.consumed) || Number(!!b.note) - Number(!!a.note) || a.notedAt.localeCompare(b.notedAt) || (a.doc < b.doc ? -1 : 1))
+    rows.sort((a, b) => Number(b.consumed) - Number(a.consumed) || Number(!!b.note) - Number(!!a.note) || cmp(a.notedAt, b.notedAt) || (a.doc < b.doc ? -1 : 1))
     const [keep, ...rest] = rows
     // 與留存者同屬一個原始群者才處置;未給 edges 時全群視為互連(單一原始群)
     const linked = isarr(o.edges) ? new Set(o.edges.filter((g) => isarr(g) && g.map(String).includes(String(keep?.doc))).flat().map(String)) : null

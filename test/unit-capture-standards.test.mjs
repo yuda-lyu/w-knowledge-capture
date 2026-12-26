@@ -720,7 +720,7 @@ describe('unit-capture-standards', function() {
                 assert.equal((await audit(o, ['CS9'])).standards.CS9.violation, 0)
                 const only = (await audit(o, ['CS9'], {}, { clueTypes: ['keyword'] })).standards.CS9
                 assert.deepEqual(ids(only.violations), ['t1', 's1'])
-                await assert.rejects(() => audit(o, ['CS9'], {}, { clueTypes: 'keyword' }), /clueTypes 須為字串陣列/)
+                await assert.rejects(() => audit(o, ['CS9'], {}, { clueTypes: 'keyword' }), /^Error: invalid opt\.clueTypes: must be an array$/)
             })
 
             it('無 id 之記錄略過;重驗以唯讀替身呼叫寫入端之判定,線索集合內容不變(判定函數之 insertNew 未落地)', async () => {
@@ -802,16 +802,18 @@ describe('unit-capture-standards', function() {
                 assert.equal('disabled' in standardsCountsOf(dflt).counts.CS10, false)
             })
 
-            it('only:只跑指定標準(未知 id 忽略;空陣列或未給即全部);maxIds 只截各態列出之 id,不影響計數', async () => {
+            it('only:只跑指定標準(未知 id 忽略;未給即全部、空陣列即一項都不選);maxIds 只截各態列出之 id,不影響計數,給了而無效即拋', async () => {
                 const o = MIXED()
                 assert.deepEqual(Object.keys((await audit(o, ['CS10', 'CS99'])).standards), ['CS10'])
-                assert.deepEqual(Object.keys((await audit(o, [])).standards), [...AUDITED_STANDARD_IDS])
+                assert.deepEqual(Object.keys((await audit(o, [])).standards), [], '篩選後恰為空者交入時不得變成全部')
+                assert.deepEqual(Object.keys((await audit(o, null)).standards), [...AUDITED_STANDARD_IDS])
                 assert.deepEqual(Object.keys((await audit(o, undefined)).standards), [...AUDITED_STANDARD_IDS])
                 const many = { areas: Array.from({ length: 5 }, (_, i) => ({ id: `a${i}`, label: '加密货币' })) }
                 const cut = (await audit(many, ['CS12'], {}, { maxIds: 2 })).standards.CS12
                 assert.deepEqual([cut.violation, cut.violations.length], [5, 2], '計數為全部、清單截為 2')
                 assert.equal((await audit(many, ['CS12'], {}, { maxIds: 0 })).standards.CS12.violations.length, 0)
-                assert.equal((await audit(many, ['CS12'], {}, { maxIds: -1 })).standards.CS12.violations.length, 5, '無效值視為不限')
+                await assert.rejects(() => audit(many, ['CS12'], {}, { maxIds: -1 }), /^Error: invalid opt\.maxIds: must be a non-negative integer$/)
+                assert.equal((await audit(many, ['CS12'], {}, { maxIds: null })).standards.CS12.violations.length, 5, '未給即不限')
             })
 
             it('使用者豁免:不合格與未能判定而該物件該標準有 waived 之待判登錄 → 記 waived(逐一列出,不算合格);open 狀態、他標準、他物件種類之登錄不豁免;無 holds 集合者不影響', async () => {
@@ -853,12 +855,13 @@ describe('unit-capture-standards', function() {
                 assert.deepEqual(b.violations.map((v) => v.id), ['c＋d'])
             })
 
-            it('輸入檢核:deps.stores.docs 須具 select;opt 非物件視為 {};缺 stores 或 deps 拋錯', async () => {
+            it('輸入檢核:deps.stores.docs 須具 select;opt 未給照常、給了而非一般物件拋錯;缺 stores 或 deps 拋錯', async () => {
                 await assert.rejects(() => auditCaptureStandards({ stores: {} }), /auditCaptureStandards 需要 deps\.stores\.docs（具 select 方法）/)
                 await assert.rejects(() => auditCaptureStandards({ stores: { docs: {} } }), /需要 deps\.stores\.docs/)
                 await assert.rejects(() => auditCaptureStandards(null), /需要 deps\.stores\.docs/)
                 await assert.rejects(() => auditCaptureStandards(), /需要 deps\.stores\.docs/)
-                for (const bad of [null, 'x', 5, []]) assert.equal(Object.keys((await auditCaptureStandards({ stores: stores() }, bad)).standards).length, AUDITED_STANDARD_IDS.length)
+                for (const none of [undefined, null, {}]) assert.equal(Object.keys((await auditCaptureStandards({ stores: stores() }, none)).standards).length, AUDITED_STANDARD_IDS.length)
+                for (const bad of ['x', 5, []]) await assert.rejects(() => auditCaptureStandards({ stores: stores() }, bad), /^Error: invalid opt: must be a readable object$/)
             })
 
             it('空庫:各標準總量為 0、各態為 0(不報合格亦不報違反);集合缺席(areas、sources、frontier 未給)不拋', async () => {
@@ -912,7 +915,9 @@ describe('unit-capture-standards', function() {
                 t.add('x', { std: 'Z', status: 'violation' })
                 t.add('x', null)
                 assert.deepEqual([t.std.A1.total, t.std.A2.total], [0, 0])
-                for (const bad of [null, 'x', 5]) assert.deepEqual(Object.keys(createStandardsTally(REG, bad).std), ['A1', 'A2'])
+                for (const none of [undefined, null]) assert.deepEqual(Object.keys(createStandardsTally(REG, none).std), ['A1', 'A2'])
+                for (const bad of ['x', 5]) assert.throws(() => createStandardsTally(REG, bad), /^Error: invalid o: must be a readable object$/)
+                assert.deepEqual(Object.keys(createStandardsTally(REG, { only: [] }).std), [], '空陣列＝一項都不選')
                 assert.deepEqual(createStandardsTally(null).std, {})
             })
 

@@ -13,12 +13,12 @@
 import fetchWeb from 'w-fetch-web/src/fetchWeb.mjs'
 import fetchWebByCurl from 'w-fetch-web/src/fetchWebByCurl.mjs'
 import decodeEntities from 'w-dwdata-hub/src/decodeEntities.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
 import { DEFAULT_SITE_ADAPTERS } from './siteAdapters.mjs'
 import { httpCodeOf } from '../stores/fetchPolicy.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 // 轉錄連結時要濾掉的非文章連結:學術索引、平台工具、憑證與社群按鈕。
 // 【為何需要】彙整貼文頁面裡混著大量樣板連結(實測抓進「Google Scholar」「SSL technology」
@@ -107,6 +107,7 @@ export function extractLinks(html, baseUrl) {
  * @param {Object} [options={}] 輸入設定物件，非物件視為{}
  * @param {Integer} [options.timeoutMs=30000] 輸入逾時毫秒數
  * @param {Array} [options.adapters=本套件自帶清單] 輸入站台 adapter 陣列(排於 w-fetch-web 內建清單之前,非整組置換)
+ * @throws {Error} options._fetchers(測試接縫)給了而非物件時 reject(不改用真實抓取)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { ok, url, title?, content?, contentLength?, method?, adapterId?, finalUrl?, reason?, message?, httpCode? };
  *   method 為 w-fetch-web 之結果方法名('curl' 或經 adapter 取得時為 'adapter');adapterId 於經 adapter 取得或 adapter 階收攤時非空;
  *   httpCode 自失敗訊息取出(取不到為 0);finalUrl 僅於內容來自轉址後之另一網址時非空
@@ -120,11 +121,14 @@ export function extractLinks(html, baseUrl) {
 export async function fetchArticle(url, options = {}) {
 
     //check
-    if (!isobj(options)) {
+    if (!isParamObj(options)) {
         options = {}
     }
     if (!isestr(url)) {
         return { ok: false, url, reason: 'invalid-url', message: 'url 需為非空字串' }
+    }
+    if (options._fetchers !== undefined && options._fetchers !== null && !isParamObj(options._fetchers)) {
+        throw new Error('invalid options._fetchers: must be an object') // 替身給錯者不得改用內建(即對外抓取)
     }
 
     const r = await fetchWeb(url, {
@@ -135,7 +139,7 @@ export async function fetchArticle(url, options = {}) {
         maxRetries: 2,
         adapters: Array.isArray(options.adapters) ? options.adapters : DEFAULT_SITE_ADAPTERS,
         // 測試接縫(w-fetch-web opt._fetchers:置換 curl 等抓取函數;僅供測試,使測試不發任何網路請求含 DNS)
-        ...(isobj(options._fetchers) ? { _fetchers: options._fetchers } : {}),
+        ...(isParamObj(options._fetchers) ? { _fetchers: options._fetchers } : {}),
     })
     if (r.status !== 'success') {
         // 失敗結果頂層帶 reason(w-fetch-web finalizeResult);於 adapter 階收攤者另帶 adapterId——分流規則據此判
@@ -167,7 +171,7 @@ export async function fetchArticle(url, options = {}) {
 export async function fetchArticleLinks(url, options = {}) {
 
     //check
-    if (!isobj(options)) {
+    if (!isParamObj(options)) {
         options = {}
     }
     if (!isestr(url)) {

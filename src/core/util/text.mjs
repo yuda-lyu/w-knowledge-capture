@@ -228,11 +228,12 @@ export function slugify(title, seed = '', opt = {}) {
  * 截至上限(UTF-16 碼元,同 slice(0, max) 之單位)而不切開字元:切點落在代理對中間者少取一個碼元。
  *   截斷後要入庫之文字一律經此函數——直接 slice 留下之孤立代理字元會使儲存層拒收整筆,另存(UTF-8)之回讀亦與原文不符。
  *   須壓成單行者先壓行、不給上限,再經此函數(cutAtChar(oneline(值, null), 上限)):壓行函數自行截斷時會切開代理對。
+ *   原文本身含孤立代理字元者(毀損之 feed 或頁面、上游截斷之殘半)換成 U+FFFD:儲存層對此類文字整筆拒收,該來源或文件即每輪重抓。
  *   回傳之長度可能為 max−1:記長度者取回傳值之長度,不以 Math.min(原長, max) 推算
  *
  * @param {*} text 輸入文字，null／undefined 視為空字串，其餘轉字串
  * @param {Integer} max 輸入上限(碼元數；未給則不截)
- * @returns {String} 回傳截後字串
+ * @returns {String} 回傳截後字串(恆不含孤立代理字元)
  * @example
  * console.log(cutAtChar('ab𠮷cd', 4), cutAtChar('ab𠮷cd', 3), cutAtChar('ab𠮷cd', 3).length, cutAtChar('ab', 9))
  * // => ab𠮷 ab 2 ab
@@ -241,7 +242,7 @@ export function cutAtChar(text, max) {
     const s = String(text ?? '')
     const head = s.slice(0, max)
     const last = head.charCodeAt(head.length - 1)
-    return head.length < s.length && last >= 0xD800 && last <= 0xDBFF ? head.slice(0, -1) : head
+    return (head.length < s.length && last >= 0xD800 && last <= 0xDBFF ? head.slice(0, -1) : head).toWellFormed()
 }
 
 /** 有效字數(去空白、標點與符號後之字元數;NFKC) */

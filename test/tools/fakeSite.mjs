@@ -245,22 +245,22 @@ function closeServer(server) {
  *
  * @param {Object} opt 輸入設定物件
  * @param {Integer} opt.port 輸入固定埠(≥ 8000)
- * @param {String} [opt.host='0.0.0.0'] 輸入監聽位址(0.0.0.0 時 127.0.0.1 與 127.0.0.2 皆可達)
+ * @param {Array} [opt.hosts=['127.0.0.1', '127.0.0.2']] 輸入監聽位址陣列(只聽迴路位址:聽全部網卡者會觸發防火牆詢問)
  * @param {Object} [opt.pages={}] 輸入頁面對照表 { 路徑: [內容型別, 內容, 'latin1'?, 狀態碼?, 額外標頭?] 或 (req) => 頁面 }(可於 start 前後由呼叫端增補)
  * @returns {Object} 回傳 { port, pages, hits:Array(請求路徑), start():Promise, stop():Promise }
  * @throws {Error} port 非 ≥ 8000 之整數時拋出
  */
 export function createFakeSite(opt = {}) {
-    const { port, host = '0.0.0.0', pages = {} } = opt
+    const { port, hosts = ['127.0.0.1', '127.0.0.2'], pages = {} } = opt
     if (!Number.isInteger(port) || port < 8000) throw new Error('createFakeSite 需要固定埠 port（≥ 8000 之整數）')
     const hits = []
-    let server = null
+    const servers = []
     return {
         port,
         pages,
         hits,
         start: async () => {
-            server = http.createServer((req, res) => {
+            const onRequest = (req, res) => {
                 const p = req.url.split('?')[0]
                 hits.push(p)
                 // 頁面為 [內容型別, 內容, 編碼('latin1' 或空), 狀態碼, 額外標頭] 或回傳之函數 (req) => 頁面
@@ -278,12 +278,15 @@ export function createFakeSite(opt = {}) {
                 }
                 res.writeHead(status || 200, { 'Content-Type': `${type}; charset=utf-8`, ...(headers || {}) })
                 res.end(body)
-            })
-            await listenOrThrow(server, port, host)
+            }
+            for (const host of hosts) {
+                const server = http.createServer(onRequest)
+                await listenOrThrow(server, port, host)
+                servers.push(server)
+            }
         },
         stop: async () => {
-            await closeServer(server)
-            server = null
+            for (const server of servers.splice(0)) await closeServer(server)
         },
     }
 }

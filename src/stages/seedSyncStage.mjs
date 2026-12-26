@@ -3,20 +3,22 @@
 // hook 錨點:capture.seedSync.syncSeeds / capture.seedSync.cullSources
 // 單一 maintenance 訊息流過兩環;各環可 before/after/replace 掛載。
 
-import isobj from 'wsemi/src/isobj.mjs'
+import isarr from 'wsemi/src/isarr.mjs'
 import { defineMw, applyTaps, makeMsg, count, runChainOverMsgs, stdReport, stageFields } from '../core/kernel.mjs'
 import { ensureSeedSources, cullZeroYieldSources, reprobeSources } from '../stores/sourcePolicy.mjs'
 import { syncSeedAreas, syncAreaSources } from '../stores/areaPolicy.mjs'
 import { judgeFromDocs } from './collectHelpers.mjs'
 import { expandSeeds } from '../fetchers/endpoints.mjs'
+import { strictReader, countOf, boolOf, chainOf } from '../core/captureOptions.mjs'
+import { readSettings, usingSettings, checkChainSettings } from '../core/settingsUse.mjs'
 
 /**
  * mw 錨點 capture.seedSync.syncSeeds:種子同步:cfg.data 之靜態種子＋主題網格展開 → 補入/宣告欄位同步
  *
  * 讀 opt.seeds(未給則以 ctx.deps.data 展開);寫入 ctx.deps.stores.sources、msg.stats.seedAdd。不短路。
  *
- * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
- * @param {Array} [opt.seeds] 輸入覆寫用種子陣列,未給則由 ctx.deps.data 展開(expandSeeds)
+ * @param {Object} [opt={}] 輸入子階段 opts
+ * @param {Array} [opt.seeds] 輸入覆寫用種子陣列,未給則由 ctx.deps.data 展開(expandSeeds);空陣列＝本輪不補任何種子
  * @returns {Object} 回傳 defineMw 產物
  * @example
  * let rows = []
@@ -37,17 +39,15 @@ import { expandSeeds } from '../fetchers/endpoints.mjs'
 export const mwSyncSeeds = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const ownSeeds = strictReader('mwSyncSeeds', opt).strict('seeds', null, isarr, 'an array')
 
     return defineMw({
         name: 'syncSeeds',
         handle: async (msg, ctx, next) => {
             const { stores, data, clock } = ctx.deps
             const nowIso = clock.iso8()
-            if (opt.seeds) {
-                const r = await ensureSeedSources(stores.sources, opt.seeds)
+            if (ownSeeds) {
+                const r = await ensureSeedSources(stores.sources, ownSeeds)
                 count(msg, 'seedAdd', r.addCount)
                 return next(msg)
             }
@@ -84,9 +84,10 @@ export const mwSyncSeeds = (opt = {}) => {
  *
  * 讀 ctx.deps.stores.docs 全表統計;寫入 ctx.deps.stores.sources(停用、重探)、msg.stats.reprobed。不讀寫 msg.data;不短路。
  *
- * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
- * @param {Integer} [opt.cullMinJudged] 輸入樣本足量之最少已判定篇數,未給則用 settings.capture.sources.cullMinJudged
+ * @param {Object} [opt={}] 輸入子階段 opts
+ * @param {Integer} [opt.cullMinJudged] 輸入樣本足量之最少已判定篇數(正整數),未給則用 settings.capture.sources.cullMinJudged
  * @returns {Object} 回傳 defineMw 產物
+ * @throws {Error} opt 非物件、opt.cullMinJudged 給了而非正整數時建構即拋出
  * @example
  * let mw = mwCullSources()
  * let ctx = {
@@ -104,20 +105,19 @@ export const mwSyncSeeds = (opt = {}) => {
 export const mwCullSources = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const ownMinJudged = countOf(strictReader('mwCullSources', opt), 'cullMinJudged', null)
+    const read = (settings) => readSettings('mwCullSources', settings, { sources: { cullMinJudged: ownMinJudged === null && 'count1', reprobeDays: 'num0', reprobePerRun: 'count0' } }).sources
 
-    return defineMw({
+    return usingSettings(defineMw({
         name: 'cullSources',
         handle: async (msg, ctx, next) => {
             const { stores, settings, clock } = ctx.deps
-            const sp = settings.capture.sources
+            const sp = read(settings) // 先於任何讀寫(停用了來源才發現冷卻設定給錯)
             const nowIso = clock.iso8()
             const since = new Map((await stores.sources.select()).filter((s) => s.windowFrom).map((s) => [s.id, s.windowFrom]))
             const judged = judgeFromDocs(await stores.docs.select(), { since })
             await cullZeroYieldSources(stores.sources, (s) => judged[s.id], {
-                minJudged: opt.cullMinJudged ?? sp.cullMinJudged,
+                minJudged: ownMinJudged ?? sp.cullMinJudged,
                 nowIso,
                 log: ctx.log,
             })
@@ -126,7 +126,7 @@ export const mwCullSources = (opt = {}) => {
             if (r.due > r.reprobed.length) ctx.log.info(`來源冷卻重探：期滿 ${r.due} 個，本輪重探 ${r.reprobed.length} 個（每輪上限 ${sp.reprobePerRun}），其餘下輪`)
             return next(msg)
         },
-    })
+    }), read)
 }
 
 /**
@@ -134,8 +134,10 @@ export const mwCullSources = (opt = {}) => {
  *
  * run(ctx) 回傳統一 report:stats { in:1, out:1, fail } 並展開鏈統計(seedAdd、reprobed 等),detail 為鏈統計。
  *
- * @param {Object} [opt={}] 輸入子階段設定,非物件則回退為 {};可含 chain(整鏈重排), tap(認名掛載), seeds, cullMinJudged;階段契約欄位 enabled／when 等(core/kernel stageFields)
+ * @param {Object} [opt={}] 輸入子階段設定;可含 chain(整鏈重排;非空陣列,給了者 tap、seeds、cullMinJudged 不起作用而仍照檢), tap(認名掛載), seeds, cullMinJudged;階段契約欄位 enabled／when 等(core/kernel stageFields)
  * @returns {Object} 回傳階段物件 { name:'seedSync', run(ctx) }
+ * @throws {Error} opt 非物件,或 seeds、cullMinJudged、enabled、chain 給了而無效(invalid opt.<鍵>: must be …)時建構即拋出;
+ *   run 時本段與各環會用到之設定給了而無效(invalid settings.<路徑>: must be …)即拋出,先於任何讀寫、本機網路探測與 AI 呼叫
  * @example
  * let rows = []
  * let sources = {
@@ -158,14 +160,15 @@ export const mwCullSources = (opt = {}) => {
 export function stageSeedSync(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const rd = strictReader('stageSeedSync', opt)
+    boolOf(rd, 'enabled', null) // 由子階段執行器讀(stageFields 原樣帶出);無效者不得視為啟用
+    opt = opt ?? {}
 
-    const chain = opt.chain || applyTaps([mwSyncSeeds(opt), mwCullSources(opt)], opt.tap, { chainName: 'capture.seedSync' })
+    const chain = chainOf(rd, applyTaps([mwSyncSeeds(opt), mwCullSources(opt)], opt.tap, { chainName: 'capture.seedSync' }))
     return {
         ...stageFields(opt, { name: 'seedSync' }),
         run: async (ctx) => {
+            checkChainSettings(chain, ctx.deps.settings) // 整段拋;於環內才拋者被逐項隔離成失敗計數,且種子已寫入
             const r = await runChainOverMsgs({ chain, ctx, msgs: [makeMsg('maintenance', {})], chainName: 'capture.seedSync' })
             return stdReport({ ok: r.fails === 0, stats: { in: 1, out: 1, fail: r.fails, ...r.stats }, detail: r.stats })
         },

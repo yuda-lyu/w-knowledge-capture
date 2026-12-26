@@ -18,10 +18,11 @@
 //   容量鍵(perRun 等)不變。報告以 detail.reserveDeferred 記因保留而留下輪之件數(領域發現為 true),只在確因保留延後時才有此欄。
 //   「確因保留」＝cut:保留 > 0、整輪未逾期、可用不足;整輪逾期屬一般截止(走各段既有之逾時間預算字樣),不歸因於保留。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import { attemptTimeoutOf } from 'w-data-pipeline/src/fetch/attemptFetch.mjs'
 import { budgetOf, reserveOf, reserveMsOf } from '../runnerPackage.mjs'
+import { isParamObj } from './paramObj.mjs'
 
 /** 一次作業之估計下限(毫秒):各段無自給逾時者(如本機逐項作業)以此計,使保留 > 0 時「剩餘 − 保留」須至少有此餘裕 */
 export const STAGE_STEP_FLOOR_MS = 1_000
@@ -113,7 +114,7 @@ export function stageStepMsOf(...candidates) {
  * // => 90000 0 30000 30000
  */
 export function fetchTimeoutMsOf(fetcher, fallbackTimeoutMs) {
-    const own = attemptTimeoutOf(isobj(fetcher) ? fetcher : {}, null)
+    const own = attemptTimeoutOf(isParamObj(fetcher) ? fetcher : {}, null)
     return iseint(own, { use: 'timer' }) ? Number(own) : (fallbackTimeoutMs || 0)
 }
 
@@ -130,7 +131,7 @@ export function fetchTimeoutMsOf(fetcher, fallbackTimeoutMs) {
  * // => 90000 92000 0 30000
  */
 export function fetchStepMsOf(fetcher, fallbackTimeoutMs) {
-    const f = isobj(fetcher) ? fetcher : {}
+    const f = isParamObj(fetcher) ? fetcher : {}
     const pos = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
     const timeoutMs = pos(f.timeoutMs) || pos(fallbackTimeoutMs)
     const retries = Number.isInteger(f.retries) && f.retries > 0 ? f.retries : 0
@@ -156,18 +157,15 @@ export function fetchStepMsOf(fetcher, fallbackTimeoutMs) {
  * // => 80000 45000 120000
  */
 export function captureCallMsOf(settings, seatOrSeats) {
-    const ai = isobj(settings?.ai) ? settings.ai : {}
-    const pos = (v) => {
-        const n = Number(v)
-        return Number.isFinite(n) && n > 0 ? n : 0
-    }
+    const ai = isParamObj(settings?.ai) ? settings.ai : {}
+    const pos = (v) => (isenum(v, { use: 'positive' }) ? Number(v) : 0)
     const one = (seat) => {
-        const s = isobj(seat) ? seat : {}
-        const own = typeof s.use === 'string' && Array.isArray(ai.extraProviders) ? ai.extraProviders.find((e) => isobj(e) && e.id === s.use) : null
+        const s = isParamObj(seat) ? seat : {}
+        const own = typeof s.use === 'string' && Array.isArray(ai.extraProviders) ? ai.extraProviders.find((e) => isParamObj(e) && e.id === s.use) : null
         return pos(s.timeoutMs) || pos(ai.providerTimeouts?.[s.use]) || pos(own?.timeoutMs) || pos(ai.timeoutMs) || CALL_TIMEOUT_FALLBACK_MS
     }
     if (!Array.isArray(seatOrSeats)) return one(seatOrSeats)
-    const list = seatOrSeats.filter(isobj)
+    const list = seatOrSeats.filter(isParamObj)
     return list.length ? Math.max(...list.map(one)) : one(null)
 }
 

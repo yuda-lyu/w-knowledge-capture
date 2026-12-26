@@ -10,6 +10,10 @@ import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
+import fsAppendLine from 'wsemi/src/fsAppendLine.mjs'
+import { cutAtChar } from './text.mjs'
+import { errText } from './errText.mjs'
+import { isParamObj } from './paramObj.mjs'
 
 /**
  * 讀 append-only JSONL 帳:缺檔 []、壞行略過並回報、讀取失敗拋
@@ -33,9 +37,9 @@ export function readJsonlRows(file, opt = {}) {
     }
     catch (e) {
         if (e?.code === 'ENOENT') return []
-        throw new Error(`JSONL 帳讀取失敗（${path.basename(String(file))}）：${e?.message || e}`)
+        throw new Error(`JSONL 帳讀取失敗（${path.basename(String(file))}）：${errText(e)}`)
     }
-    const onBad = isobj(opt) && isfun(opt.onBad) ? opt.onBad : null
+    const onBad = isParamObj(opt) && isfun(opt.onBad) ? opt.onBad : null
     const out = []
     text.split('\n').forEach((line, i) => {
         if (!line.trim()) return
@@ -45,7 +49,7 @@ export function readJsonlRows(file, opt = {}) {
             else if (onBad) onBad({ line: i + 1, error: '不是物件' })
         }
         catch (e) {
-            if (onBad) onBad({ line: i + 1, error: String(e?.message || '').slice(0, 120) })
+            if (onBad) onBad({ line: i + 1, error: cutAtChar(errText(e), 120) })
         }
     })
     return out
@@ -57,6 +61,7 @@ export function readJsonlRows(file, opt = {}) {
  * @param {String} file 輸入檔案路徑
  * @param {Array} rows 輸入列(物件)陣列
  * @returns {Array} 回傳寫入之列
+ * @throws {Error} 寫入失敗(路徑為資料夾、無權限等;訊息只帶檔名,有錯誤碼者附於 code),或任一列無法表示為 JSON(undefined、函數、大整數、循環參照、toJSON 拋錯等;整批不寫入,訊息寫明第幾列而不含列之內容)時拋出
  * @example
  * need test in nodejs.
  *
@@ -65,26 +70,18 @@ export function readJsonlRows(file, opt = {}) {
 export function appendJsonlRows(file, rows) {
     const list = isarr(rows) ? rows : []
     if (!list.length) return list
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    let prefix = ''
-    try {
-        const size = fs.statSync(file).size
-        if (size > 0) {
-            const fd = fs.openSync(file, 'r')
-            try {
-                const b = Buffer.alloc(1)
-                fs.readSync(fd, b, 0, 1, size - 1)
-                if (b[0] !== 0x0a) prefix = '\n'
-            }
-            finally {
-                fs.closeSync(fd)
-            }
+    const fail = (why, code) => Object.assign(new Error(`JSONL 帳寫入失敗（${path.basename(String(file))}）：${why}`), code ? { code } : {})
+    const lines = list.map((x, i) => {
+        let s
+        try {
+            s = JSON.stringify(x)
         }
-    }
-    catch (e) {
-        if (e?.code !== 'ENOENT') throw e
-    }
-    fs.appendFileSync(file, `${prefix}${list.map((r) => JSON.stringify(r)).join('\n')}\n`, 'utf8')
+        catch { /* 大整數、循環參照、toJSON 或存取器拋錯:所拋之值可能帶列之內容,不轉述 */ }
+        if (typeof s !== 'string') throw fail(`第 ${i + 1} 列無法表示為 JSON`)
+        return s
+    })
+    const r = fsAppendLine(file, lines)
+    if (r.error) throw fail(errText(r.error), r.error?.code)
     return list
 }
 

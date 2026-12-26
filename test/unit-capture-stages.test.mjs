@@ -29,6 +29,15 @@ const log = nullLogger()
 const clock = genClockTZ('Asia/Taipei')
 const NOW = '2026-09-23T12:00:00+08:00'
 
+/**
+ * 工廠之 opt:未給(undefined、null、{})照常建構;給了而非一般物件於建構時即拋(否則全部之鍵皆視為未給,範圍退回預設)
+ * @param {Array} rows 輸入 [工廠, 應有之 name] 之陣列
+ */
+const factoryOptCase = (rows) => rows.forEach(([make, name]) => {
+    for (const none of [undefined, null, {}]) assert.equal(make(none).name, name)
+    for (const bad of ['x', 0, 123, true, []]) assert.throws(() => make(bad), /^Error: invalid opt: must be a readable object$/, `${name}：${JSON.stringify(bad)}`)
+})
+
 /** 逐項鏈拋錯之 mw(測「例外仍落帳」) */
 const boom = (why) => defineMw({
     name: 'boom',
@@ -42,10 +51,8 @@ describe('unit-capture-stages', function() {
     // ══════════════════════════ seedSync ══════════════════════════
     describe('seedSyncStage', function() {
 
-        it('mwSyncSeeds／mwCullSources／stageSeedSync：工廠 opt 非物件不拋錯，回退為 {}', () => {
-            assert.equal(mwSyncSeeds(null).name, 'syncSeeds')
-            assert.equal(mwCullSources('not-object').name, 'cullSources')
-            assert.equal(stageSeedSync(123).name, 'seedSync')
+        it('mwSyncSeeds／mwCullSources／stageSeedSync：工廠 opt 未給照常，給了而非一般物件於建構時即拋', () => {
+            factoryOptCase([[mwSyncSeeds, 'syncSeeds'], [mwCullSources, 'cullSources'], [stageSeedSync, 'seedSync']])
         })
 
         it('stageSeedSync：有效輸入端到端跑通（種子同步補入宣告欄位＋零產出淘汰停用）', async () => {
@@ -70,16 +77,12 @@ describe('unit-capture-stages', function() {
     // ══════════════════════════ listFetch ══════════════════════════
     describe('listFetchStage', function() {
 
-        it('mwNormalizeItems／mwFilterItems／mwAdmitPersist／mwAccountSource／stageListFetch：工廠 opt 非物件不拋錯，回退為 {}', () => {
-            assert.equal(mwNormalizeItems(null).name, 'normalizeItems')
-            assert.equal(mwFilterItems(undefined).name, 'filterItems')
-            assert.equal(mwAdmitPersist('x').name, 'admitPersist')
-            assert.equal(mwAccountSource(0).name, 'accountSource')
-            assert.equal(stageListFetch(null).name, 'listFetch')
+        it('mwNormalizeItems／mwFilterItems／mwAdmitPersist／mwAccountSource／stageListFetch：工廠 opt 未給照常，給了而非一般物件於建構時即拋', () => {
+            factoryOptCase([[mwNormalizeItems, 'normalizeItems'], [mwFilterItems, 'filterItems'], [mwAdmitPersist, 'admitPersist'], [mwAccountSource, 'accountSource'], [stageListFetch, 'listFetch']])
             assert.equal(typeof mwFetchList(), 'object', 'mwFetchList 無 opt 參數，工廠呼叫不受影響')
         })
 
-        it('mwNormalizeItems：opt 非物件回退為 {}，itemsPerSource 改用 settings.capture.sources.itemsPerSource（不短路，仍走 next）', async () => {
+        it('mwNormalizeItems：opt 未給，itemsPerSource 改用 settings.capture.sources.itemsPerSource（不短路，仍走 next）', async () => {
             const mw = mwNormalizeItems(null)
             const msg = makeMsg('source', {
                 name: 'S',
@@ -349,10 +352,8 @@ describe('unit-capture-stages', function() {
     // ══════════════════════════ detailFetch ══════════════════════════
     describe('detailFetchStage', function() {
 
-        it('mwTitleSkip／mwTranscodeLinks／stageDetailFetch：工廠 opt 非物件不拋錯，回退為 {}', () => {
-            assert.equal(mwTitleSkip(null).name, 'titleSkip')
-            assert.equal(mwTranscodeLinks('x').name, 'transcodeLinks')
-            assert.equal(stageDetailFetch(0).name, 'detailFetch')
+        it('mwTitleSkip／mwTranscodeLinks／stageDetailFetch：工廠 opt 未給照常，給了而非一般物件於建構時即拋', () => {
+            factoryOptCase([[mwTitleSkip, 'titleSkip'], [mwTranscodeLinks, 'transcodeLinks'], [stageDetailFetch, 'detailFetch']])
             assert.equal(typeof mwRouteFetcher(), 'object', 'mwRouteFetcher 無 opt 參數，工廠呼叫不受影響')
             assert.equal(typeof mwFetchDetail(), 'object', 'mwFetchDetail 無 opt 參數，工廠呼叫不受影響')
             assert.equal(typeof mwFeedFallback(), 'object', 'mwFeedFallback 無 opt 參數，工廠呼叫不受影響')
@@ -368,7 +369,7 @@ describe('unit-capture-stages', function() {
             assert.deepEqual(await of(mwFeedFallback(), [{}, failed, { _fetched: { ok: true } }, { _titleSkip: true, ...failed }]), [false, true, false, false])
         })
 
-        it('mwTitleSkip：opt 非物件回退為 {}，patterns 取自 settings.capture.articles.skipTitlePatterns(RegExp 或 { p, f } 皆可,以 toPatterns 編譯);opt.patterns 優先於設定;ctx.deps.data 內之同名鍵不被讀', async () => {
+        it('mwTitleSkip：opt 未給，patterns 取自 settings.capture.articles.skipTitlePatterns(RegExp 或 { p, f } 皆可,以 toPatterns 編譯);opt.patterns 優先於設定;ctx.deps.data 內之同名鍵不被讀', async () => {
             const mw = mwTitleSkip(null)
             const ctx = { deps: { settings: S({ articles: { skipTitlePatterns: [/精選彙整/, { p: '^digest', f: 'i' }] } }), data: { skipTitlePatterns: [/不應被讀/] } }, log }
             const run = async (title, m = mw) => {
@@ -616,11 +617,8 @@ describe('unit-capture-stages', function() {
     // ══════════════════════════ docMaintain ══════════════════════════
     describe('docMaintainStage', function() {
 
-        it('mwSlim／mwRecheckHealth／mwFillParaKeys／stageDocMaintain：工廠 opt 非物件不拋錯，回退為 {}', () => {
-            assert.equal(mwSlim(null).name, 'slim')
-            assert.equal(mwRecheckHealth('x').name, 'recheckHealth')
-            assert.equal(mwFillParaKeys(0).name, 'fillParaKeys')
-            assert.equal(stageDocMaintain('x').name, 'docMaintain')
+        it('mwSlim／mwRecheckHealth／mwFillParaKeys／stageDocMaintain：工廠 opt 未給照常，給了而非一般物件於建構時即拋', () => {
+            factoryOptCase([[mwSlim, 'slim'], [mwRecheckHealth, 'recheckHealth'], [mwFillParaKeys, 'fillParaKeys'], [stageDocMaintain, 'docMaintain']])
         })
 
         it('stageDocMaintain：有效輸入端到端跑通（終態瘦身；設 docTexts 時先另存再清）', async () => {
@@ -773,27 +771,28 @@ describe('unit-capture-stages', function() {
             assert.equal(await probeSiteFeed({ type: 'topic', value: 'k' }, {}), null)
         })
 
-        it('probeSearchEndpoints:clue 非物件 → null;opt 非物件視為{}且不拋錯(以非 keyword/topic 線索避開真實網路請求)', async () => {
+        it('probeSearchEndpoints:clue 非物件 → null;opt 給了而非一般物件即拋(先於任何網路請求;以非 keyword/topic 線索避開真實網路請求)', async () => {
             assert.equal(await probeSearchEndpoints(null, {}, {}), null)
             assert.equal(await probeSearchEndpoints('x', {}, {}), null)
-            // 有效 clue 物件(非 keyword/topic)＋opt 給非物件:opt 應被靜默視為{}而不拋錯,並沿既有邏輯回 null
-            assert.equal(await probeSearchEndpoints({ type: 'site', value: 'k' }, {}, 'not-object'), null)
-            assert.equal(await probeSearchEndpoints({ type: 'site', value: 'k' }, {}, 123), null)
+            // 有效 clue 物件(非 keyword/topic):opt 未給沿既有邏輯回 null;給了而非一般物件 → 拋(入庫篩選不得默默失效)
+            for (const none of [undefined, null]) assert.equal(await probeSearchEndpoints({ type: 'site', value: 'k' }, {}, none), null)
+            for (const bad of ['not-object', 123]) await assert.rejects(() => probeSearchEndpoints({ type: 'site', value: 'k' }, {}, bad), /^Error: invalid opt: must be a readable object$/)
         })
 
-        it('mwProbe:opt 非物件視為{};回傳 first 錨點 mw(name=probe、2 候選),有效 opt 亦同', () => {
-            const bad = mwProbe('not-object')
-            assert.equal(bad.name, 'probe')
-            assert.equal(bad.mode, 'first')
-            assert.equal(bad.candidates.length, 2)
+        it('mwProbe:opt 未給回 first 錨點 mw(name=probe、2 候選),有效 opt 亦同;給了而非一般物件於建構時即拋', () => {
+            assert.throws(() => mwProbe('not-object'), /^Error: invalid opt: must be a readable object$/)
+            const none = mwProbe()
+            assert.equal(none.name, 'probe')
+            assert.equal(none.mode, 'first')
+            assert.equal(none.candidates.length, 2)
             const good = mwProbe({ arxivCategories: ['cs.LG'] })
             assert.equal(good.name, 'probe')
             assert.equal(good.candidates.map((c) => c.name).join(','), 'site-feed,search-endpoints')
         })
 
-        it('mwSettleClue:opt 非物件視為{},建構不拋錯;有效輸入結算成功線索落帳 newSources/docsAdded 並更新 frontier', async () => {
-            const bad = mwSettleClue('not-object')
-            assert.equal(bad.name, 'settleClue')
+        it('mwSettleClue:opt 給了而非一般物件於建構時即拋;有效輸入結算成功線索落帳 newSources/docsAdded 並更新 frontier', async () => {
+            assert.throws(() => mwSettleClue('not-object'), /^Error: invalid opt: must be a readable object$/)
+            assert.equal(mwSettleClue().name, 'settleClue')
 
             const frontier = memStore([{ id: 'c1', type: 'site', value: 'https://e.example', status: 'pending', tries: 0, hits: 1, addedAt: '2026-01-01' }])
             const mw = mwSettleClue({ maxTries: 2 })
@@ -806,9 +805,9 @@ describe('unit-capture-stages', function() {
             assert.equal((await frontier.get('c1')).status, 'done')
         })
 
-        it('stageExpand:opt 非物件視為{},不拋錯;有效輸入(無待探索線索)行為不變', async () => {
-            const bad = stageExpand('not-object')
-            assert.equal(typeof bad.run, 'function')
+        it('stageExpand:opt 給了而非一般物件於建構時即拋;有效輸入(無待探索線索)行為不變', async () => {
+            assert.throws(() => stageExpand('not-object'), /^Error: invalid opt: must be a readable object$/)
+            assert.equal(typeof stageExpand().run, 'function')
 
             const frontier = memStore([])
             const stage = stageExpand({})

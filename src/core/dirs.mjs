@@ -1,7 +1,7 @@
 // dirs.mjs — workDir → 各輸出目錄的展開(套件與執行端共用同一份展開,不各寫一份而靠人肉對齊)
 
 import isestr from 'wsemi/src/isestr.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
+import { isParamObj } from './util/paramObj.mjs'
 
 /**
  * 路徑錨點正規化:反斜線轉正斜線、去尾斜線
@@ -50,10 +50,10 @@ const BASE_DIRS = Object.freeze({ db: 'db', log: 'log', tmp: 'tmp', state: 'stat
 export function expandDirs(workDir, overrides = {}, extra = {}) {
 
     //check
-    if (!isobj(overrides)) {
+    if (!isParamObj(overrides)) {
         overrides = {}
     }
-    if (!isobj(extra)) {
+    if (!isParamObj(extra)) {
         extra = {}
     }
     const clash = Object.keys(extra).filter((k) => k in BASE_DIRS)

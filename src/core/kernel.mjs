@@ -13,10 +13,12 @@
 //   不默默失效(與 w-data-pipeline defineStage 同一哲學)。
 // 【enforce(Vite 語意)】use 追加時 pre → normal → post 分帶排序。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
-import isnum from 'wsemi/src/isnum.mjs'
-import cint from 'wsemi/src/cint.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import { cutAtChar } from './util/text.mjs'
+import { given } from './util/values.mjs'
+import { errText } from './util/errText.mjs'
+import { isParamObj } from './util/paramObj.mjs'
 
 /** 定義期錯誤(設定寫錯要在啟動期爆,不是跑到一半) */
 export class MwContractError extends Error {
@@ -185,7 +187,7 @@ function sortByEnforce(list) {
 export function applyTaps(chain, taps, opt = {}) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
 
@@ -279,10 +281,10 @@ export function rejectChainOpts(stageName, opt) {
 export function mergeTaps(a, b, label = '') {
 
     //check
-    if (!isobj(a)) {
+    if (!isParamObj(a)) {
         return b
     }
-    if (!isobj(b)) {
+    if (!isParamObj(b)) {
         return a
     }
     if (typeof label !== 'string') {
@@ -326,7 +328,7 @@ export function makeMsg(topic, data, meta = {}) {
     if (!data || typeof data !== 'object') throw new MwContractError(`msg[${t}] 的 data 須為物件`)
 
     //check
-    if (!isobj(meta)) {
+    if (!isParamObj(meta)) {
         meta = {}
     }
 
@@ -338,7 +340,7 @@ export function makeMsg(topic, data, meta = {}) {
  *
  * @param {Object} msg 輸入訊息信封(makeMsg 產物)
  * @param {String} key 輸入統計鍵名
- * @param {Number} [n=1] 輸入本次累加量，非數字時視為1
+ * @param {Integer} [n=1] 輸入本次累加量(整數或其十進位字串，可為負)，其餘(含小數、十六進位字串、NaN)視為1
  * @returns {Object} 回傳同一 msg(已更新 msg.stats[key])
  * @example
  * let msg = makeMsg('doc', {})
@@ -350,10 +352,10 @@ export function makeMsg(topic, data, meta = {}) {
 export function count(msg, key, n = 1) {
 
     //check
-    if (!isnum(n)) {
+    if (!iseint(n)) {
         n = 1
     }
-    n = cint(n)
+    n = Number(n)
 
     msg.stats[key] = (msg.stats[key] || 0) + n
     return msg
@@ -419,13 +421,13 @@ export function composeChain(chain, opt = {}) {
  * @param {Object} opt.ctx 輸入管道脈絡，逐項執行時併入 emit 後交予各 mw
  * @param {Array} [opt.msgs=[]] 輸入初始訊息陣列(makeMsg 產物)，給了須為陣列
  * @param {String} [opt.chainName] 輸入鏈名稱字串，供錯誤訊息使用
- * @param {Integer} [opt.maxEmits=10000] 輸入 emit 衍生總數上限(疑似無限衍生之保險絲)
+ * @param {Integer} [opt.maxEmits=10000] 輸入 emit 衍生總數上限(非負整數;疑似無限衍生之保險絲)
  * @param {Function} [opt.shouldStop] 輸入 ()=>Boolean，每取一筆 msg 前詢問，回 true 即停止取件
  * @param {Function} [opt.onFail] 輸入 async (msg, error) => void，單筆拋錯時呼叫供呼叫端落帳(如記 tries)
  * @param {Integer} [opt.concurrency=1] 輸入同時處理之筆數:>1 時以波次並行(每波至多 N 筆,一波全部結束才取下一波;shouldStop 於波次間詢問;
  *   emit 衍生之訊息入佇列於後續波次處理;stats／fails／errors 之加總語意不變),1 或未給即逐筆串行
  * @returns {Promise} 回傳 Promise，resolve 回傳 {stats, halts, fails, errors, left}；stats=各 msg.stats 加總，left=因 shouldStop 未處理之筆數
- * @throws {MwContractError} opt 非物件、opt.msgs 給了但非陣列、opt.concurrency 給了但非正整數時拋出
+ * @throws {MwContractError} opt 非物件、opt.msgs 給了但非陣列、opt.concurrency 給了但非正整數、opt.maxEmits 給了但非非負整數時拋出
  * @example
  * let mwDo = defineMw({
  *     name: 'mwDo',
@@ -453,22 +455,26 @@ export function composeChain(chain, opt = {}) {
 export async function runChainOverMsgs(opt) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         throw new MwContractError('runChainOverMsgs 需要 opt 物件')
     }
     if (opt.msgs !== undefined && !isarr(opt.msgs)) {
         throw new MwContractError('runChainOverMsgs 之 opt.msgs 須為陣列')
     }
-    if (opt.concurrency !== undefined && !(Number.isInteger(opt.concurrency) && opt.concurrency >= 1)) {
+    if (given(opt.concurrency) && !iseint(opt.concurrency, { use: 'count', min: 1 })) {
         throw new MwContractError('runChainOverMsgs 之 opt.concurrency 須為正整數')
+    }
+    // 保險絲之上限:NaN 等無效值若照用,「超過」之比較恆不成立而失效
+    if (given(opt.maxEmits) && !iseint(opt.maxEmits, { use: 'count', min: 0 })) {
+        throw new MwContractError('runChainOverMsgs 之 opt.maxEmits 須為非負整數')
     }
 
     const { chain, ctx } = opt
     const runner = composeChain(chain, { chainName: opt.chainName })
     const queue = [...(opt.msgs || [])]
-    const maxEmits = opt.maxEmits ?? 10_000 // runaway 保險絲,遠大於實務量
+    const maxEmits = Number(opt.maxEmits ?? 10_000) // runaway 保險絲,遠大於實務量
     const shouldStop = typeof opt.shouldStop === 'function' ? opt.shouldStop : null
-    const concurrency = opt.concurrency ?? 1
+    const concurrency = Number(opt.concurrency ?? 1)
     let emitted = 0
     const chainCtx = {
         ...ctx,
@@ -492,7 +498,7 @@ export async function runChainOverMsgs(opt) {
         }
         catch (e) {
             agg.fails++
-            if (agg.errors.length < 5) agg.errors.push(`${m.topic}:${String(e?.message || e).slice(0, 160)}`)
+            if (agg.errors.length < 5) agg.errors.push(`${m.topic}:${cutAtChar(errText(e), 160)}`)
             // 例外仍落帳之接縫:呼叫端據此記 tries(不記則該項永遠停在原排序位置、每輪佔一個名額)
             if (typeof opt.onFail === 'function') {
                 try {
@@ -526,7 +532,7 @@ export async function runChainOverMsgs(opt) {
  * // => { name: 'n', onError: 'continue', enabled: false }
  */
 export function stageFields(opt, defaults) {
-    const o = isobj(opt) ? opt : {}
+    const o = isParamObj(opt) ? opt : {}
     return {
         name: o.name || defaults.name,
         onError: o.onError || 'continue',
@@ -555,7 +561,7 @@ export function stageFields(opt, defaults) {
 export function stdReport(part = {}) {
 
     //check
-    if (!isobj(part)) {
+    if (!isParamObj(part)) {
         part = {}
     }
 

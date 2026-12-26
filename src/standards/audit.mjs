@@ -2,7 +2,7 @@
 //
 // 【單一實作】管線之新進守門與本掃描呼叫同一組判定,輸入同為落地形態——掃描之結果即「現行標準下存量之真實違反數」,不另寫一份量測:
 //   CS1a stores/healthRecheck.planHealthRecheck(與維護子階段同一判定;閘取 deps.settings.capture.standards,未給＝套件預設);
-//   CS2 standards/docStandards.checkTitleBody;CS10 docStandards.duplicateGroups＋stores/contentIndex(段落雜湊,與入庫同一函數);
+//   CS2 standards/docStandards.checkTitleBody;CS10 standards/sameContent(docStandards.duplicateGroups＋stores/contentIndex 之段落雜湊,與入庫同一函數);
 //   CS12 core/standards/textForms.scriptProblems;CS5 stores/sourcePolicy.cullZeroYieldSources;CS9 core/stores/frontierPolicy.clueDropOf
 //   (saveClues 之格式判定即此純函數)。會寫入之判定函數(cullZeroYieldSources)以唯讀替身集合呼叫,只取其回傳之判定(culled),不寫入任何集合。
 //   (CS9 不逐筆走 saveClues 寫入之整條路徑——每筆另做正體轉換、去重鍵與查庫,約 5.6 萬筆線索即需 12 秒;只呼叫其格式判定,結果逐筆相同)
@@ -27,15 +27,18 @@ import isestr from 'wsemi/src/isestr.mjs'
 import { STATUS, result } from '../core/standards/verdict.mjs'
 import { withoutForeignSpans } from '../core/standards/textForms.mjs'
 import { scriptOf, scriptApplies, SCRIPT_NA_DETAIL } from '../core/locale.mjs'
-import { docTextOf } from '../core/stores/docTexts.mjs'
 import { holdKey } from '../core/stores/holds.mjs'
 import { clueRulesOf, clueDropOf } from '../core/stores/frontierPolicy.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
+import { errText } from '../core/util/errText.mjs'
+import { strictReader, countOf, boolOf, valueOf, funOf, strListOf } from '../core/captureOptions.mjs'
+import { GATE_USES, readSettings } from '../core/settingsUse.mjs'
 import { createHealthGates, planHealthRecheck } from '../stores/healthRecheck.mjs'
-import { buildIndex, paraKeysOf } from '../stores/contentIndex.mjs'
 import { cullZeroYieldSources, sourceStopReasonOf, sourceRecordProblems } from '../stores/sourcePolicy.mjs'
-import { checkTitleBody, duplicateGroups, DOC_STANDARDS } from './docStandards.mjs'
+import { checkTitleBody, DOC_STANDARDS } from './docStandards.mjs'
+import { paraKeysNow, sameContentGroups } from './sameContent.mjs'
 import { CAPTURE_STANDARDS } from './registry.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /** 本掃描逐件判定之標準 id(registry 之 scan 為 true 者;依 registry 之序) */
 export const AUDITED_STANDARD_IDS = Object.freeze(CAPTURE_STANDARDS.filter((s) => s.scan).map((s) => s.id))
@@ -60,13 +63,14 @@ export const AI_ROW_KEYS = Object.freeze(['checked', 'pass', 'violation', 'undet
  * @param {Array} standards 輸入 registry 之列(取 scan 為真者;依序)
  * @param {Object} [o={}] 輸入設定物件
  * @param {String} [o.module] 輸入桶之 module 欄(工作段名)
- * @param {Iterable} [o.only] 輸入只建這些標準之桶(未給＝全部)
+ * @param {Array|Set} [o.only] 輸入只建這些標準之桶(非空字串之陣列或 Set;未給＝全部,空者＝一桶都不建;不認得之 id 略過)
  * @param {Array} [o.holds] 輸入待判登錄之全部記錄(未給＝集合未開,無豁免)
- * @param {Integer} [o.maxIds] 輸入每態列出之 id 上限(非負整數;預設全部)
+ * @param {Integer} [o.maxIds] 輸入每態列出之 id 上限(非負整數或其數字字串;未給或 Infinity＝全部)
  * @param {Function} [o.waivedKeyOf] 輸入 (登錄) => 豁免鍵｜空值:登錄另認之豁免鍵(如下游之存量經覆核待判之豁免)
  * @param {Function} [o.detailOf] 輸入 (判定) => 說明:判定說明之替換(未給用判定之 detail)
  * @returns {Object} 回傳 { std:{ [id]: 桶 }, add:(物件 id, 判定, refs:[[待判之物件, 待判之 id], …])=>void }(判定之 field 有值且異於物件 id 者,
  *   列出之 id 為「物件 id#field」)
+ * @throws {Error} o 非物件或含不認得之鍵、only、holds、maxIds、waivedKeyOf、detailOf 給了而無效(invalid o.<鍵>: must be …)時拋出
  * @example
  * const t = createStandardsTally([{ id: 'X1', title: 't', kind: 'code', v: 1, object: 'docs', scan: true }], { module: 'm', holds: [{ object: 'doc', oid: 'a', std: 'X1', status: 'waived' }] })
  * t.add('a', { std: 'X1', status: 'violation', detail: 'd' }, [['doc', 'a']])
@@ -75,25 +79,31 @@ export const AI_ROW_KEYS = Object.freeze(['checked', 'pass', 'violation', 'undet
  * // => 1 1 [ { id: 'b', detail: 'd' } ]
  */
 export function createStandardsTally(standards, o = {}) {
-    if (!isobj(o)) o = {}
-    const only = o.only ? new Set(o.only) : null
-    const maxIds = Number.isInteger(o.maxIds) && o.maxIds >= 0 ? o.maxIds : Infinity
+    const rd = strictReader('createStandardsTally', o, 'o', ['module', 'only', 'holds', 'maxIds', 'waivedKeyOf', 'detailOf'])
+    const given = valueOf(rd, 'only')
+    const ids = strListOf(given instanceof Set ? strictReader('createStandardsTally', { only: [...given] }, 'o') : rd, 'only', 'o')
+    const only = ids ? new Set(ids) : null
+    const maxIds = valueOf(rd, 'maxIds') === Infinity ? Infinity : countOf(rd, 'maxIds', Infinity, 0)
+    const waivedKeyOf = funOf(rd, 'waivedKeyOf')
+    const detailOf = funOf(rd, 'detailOf')
+    const module = String(valueOf(rd, 'module') || '')
+    const holds = rd.strict('holds', [], isarr, 'an array')
     const std = {}
     for (const s of isarr(standards) ? standards : []) {
         if (!s?.scan || (only && !only.has(s.id))) continue
-        std[s.id] = { id: s.id, title: s.title, kind: s.kind, v: s.v, module: String(o.module || ''), object: s.object, total: 0, pass: 0, violation: 0, undetermined: 0, na: 0, waived: 0, violations: [], undetermineds: [], waiveds: [] }
+        std[s.id] = { id: s.id, title: s.title, kind: s.kind, v: s.v, module, object: s.object, total: 0, pass: 0, violation: 0, undetermined: 0, na: 0, waived: 0, violations: [], undetermineds: [], waiveds: [] }
     }
     const waivedKeys = new Set()
-    for (const h of isarr(o.holds) ? o.holds : []) {
+    for (const h of holds) {
         if (h?.status === 'waived') waivedKeys.add(holdKey(h.object, h.oid, h.std))
-        const k = isfun(o.waivedKeyOf) ? o.waivedKeyOf(h) : ''
+        const k = waivedKeyOf ? waivedKeyOf(h) : ''
         if (isestr(k)) waivedKeys.add(k)
     }
     const add = (objId, r, refs = []) => {
         const b = std[r?.std]
         if (!b) return
         const st = (r.status === STATUS.VIOLATION || r.status === STATUS.UNDETERMINED) && (isarr(refs) ? refs : []).some(([obj, oid]) => waivedKeys.has(holdKey(obj, oid, r.std))) ? STATUS.WAIVED : r.status
-        const detail = isfun(o.detailOf) ? o.detailOf(r) : r.detail
+        const detail = detailOf ? detailOf(r) : r.detail
         b.total++
         b[st] = (b[st] || 0) + 1
         const id = r.field && r.field !== objId ? `${objId}#${r.field}` : objId
@@ -132,13 +142,13 @@ function readOnlyOf(rows) {
  *   其餘逐件列不適用;未給＝正體) }
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Boolean} [opt.material=true] 輸入 CS10 是否以原文(docs 或 docTexts)補算無段落雜湊者;false 時該等文件記未能判定
- * @param {Array} [opt.only] 輸入只跑這些標準 id(未給或空陣列＝全部)
- * @param {Integer} [opt.maxIds] 輸入每態列出之 id 上限(非負整數;預設全部)
- * @param {Array} [opt.clueTypes] 輸入 CS9 之線索型別清單(與線索寫入者同一設定;未給＝saveClues 之預設)
+ * @param {Array} [opt.only] 輸入只跑這些標準 id(未給＝全部;空陣列＝一條都不跑——standards 為 {}、各計數為 0、不讀集合;不認得之 id 略過)
+ * @param {Integer} [opt.maxIds] 輸入每態列出之 id 上限(非負整數或其數字字串;預設全部)
+ * @param {Array} [opt.clueTypes] 輸入 CS9 之線索型別清單(非空字串之陣列;與線索寫入者同一設定;未給＝saveClues 之預設)
  * @returns {Promise} 回傳 Promise,resolve 回傳 { counts:{ docsRaw, docsNoted, areas, frontierPending, frontier, sources },
  *   standards:{ [id]: { id, title, kind, v, module, object, total, pass, violation, undetermined, na, waived,
  *   violations:[{ id, detail }], undetermineds:[{ id, detail }], waiveds:[{ id, detail }] } } }
- * @throws {Error} deps.stores.docs 缺 select 方法、opt.clueTypes 給了而非陣列時拋出
+ * @throws {Error} deps.stores.docs 缺 select 方法、opt 非物件或含不認得之鍵、opt 之鍵給了而無效(invalid opt.<鍵>: must be …)時拋出(先於讀任何集合)
  * @example
  * need test in nodejs.
  *
@@ -149,25 +159,29 @@ export async function auditCaptureStandards(deps, opt = {}) {
 
     //check
     const stores = deps?.stores
-    if (!isobj(stores) || !isfun(stores.docs?.select)) {
+    if (!isParamObj(stores) || !isfun(stores.docs?.select)) {
         throw new Error('auditCaptureStandards 需要 deps.stores.docs（具 select 方法）')
     }
-    if (!isobj(opt)) {
-        opt = {}
-    }
-    // 型別清單給錯是設定錯誤:當下即拋(否則每筆線索都判成「判定拋錯」而淹沒真正之違反)
-    if (opt.clueTypes !== undefined && !Array.isArray(opt.clueTypes)) {
-        throw new Error('auditCaptureStandards 之 clueTypes 須為字串陣列')
-    }
+    // 決定掃描範圍之鍵:給了而無效即拋,先於讀任何集合(core/captureOptions)。型別清單亦同(否則每筆線索都判成「判定拋錯」而淹沒真正之違反)
+    const rd = strictReader('auditCaptureStandards', opt, 'opt', ['material', 'only', 'maxIds', 'clueTypes'])
+    const only = strListOf(rd, 'only')
+    const maxIds = countOf(rd, 'maxIds', undefined, 0)
+    const clueTypes = strListOf(rd, 'clueTypes')
+    const useMaterial = boolOf(rd, 'material', true)
+    if (only && !only.length) return { counts: { docsRaw: 0, docsNoted: 0, areas: 0, frontierPending: 0, frontier: 0, sources: 0 }, standards: {} }
 
-    const only = Array.isArray(opt.only) && opt.only.length ? opt.only : null
-    const useMaterial = opt.material !== false
+    // 本次會判之標準所用之設定:先驗後讀集合(core/settingsUse);停用標準之開關恆驗
+    const asked = (id) => !only || only.includes(id)
+    const use = readSettings('auditCaptureStandards', deps.settings, {
+        standards: { titleMismatch: 'bool', sameContent: 'bool', ...(asked('CS1a') ? GATE_USES : {}) },
+        sources: asked('CS5') ? { cullMinJudged: 'count1', maxConsecFails: 'count0', maxConsecEmpty: 'count0', isAutoSource: 'fun' } : {},
+    })
+
     // 累計器(四工作同一份;使用者豁免為 holds 之 waived,一次讀;refs＝該物件於待判登錄之 [物件, id],可多個)
     const allHolds = stores.holds ? await stores.holds.select() : null
-    const { std, add } = createStandardsTally(CAPTURE_STANDARDS, { module: 'capture', only, holds: allHolds, maxIds: opt.maxIds })
+    const { std, add } = createStandardsTally(CAPTURE_STANDARDS, { module: 'capture', only, holds: allHolds, maxIds })
     // 停用之標準(零件庫用法:capture.standards.titleMismatch:false → CS2、sameContent:false → CS10):不判、桶記 disabled(總量 0,不報合格)
-    const stdCfg = deps.settings?.capture?.standards || {}
-    const disabled = new Set([...(stdCfg.titleMismatch === false ? ['CS2'] : []), ...(stdCfg.sameContent === false ? ['CS10'] : [])])
+    const disabled = new Set([...(use.standards.titleMismatch === false ? ['CS2'] : []), ...(use.standards.sameContent === false ? ['CS10'] : [])])
     for (const id of disabled) if (std[id]) std[id].disabled = true
     const want = (id) => !!std[id] && !disabled.has(id)
     // 字形政策(deps.locale;core/locale):CS12 只適用於臺灣正體——其他語言仍逐件列「不適用」(受檢總量不為 0、不報合格)
@@ -191,25 +205,14 @@ export async function auditCaptureStandards(deps, opt = {}) {
         // 網址正準代稱相同(duplicateGroups)＋跨文件段落雜湊重疊(依入庫先後逐篇比對先前者;與入庫時同一判定 contentIndex)。
         //   段落雜湊:記錄有 paraKeys 者用之;無者以原文(docs 或 docTexts;與入庫同一函數 paraKeysOf)當場算——原文皆不可得(或未讀材料)者
         //   段落重疊無從比對 → 未能判定(不報合格;網址代稱群照判)
-        const groups = duplicateGroups(noted)
-        const pIdx = buildIndex([])
-        const withKeys = []
+        const rows = []
         const noKeys = new Map() // 文件 id → 未能判定之說明
         for (const d of noted) {
-            if (Array.isArray(d.paraKeys)) {
-                withKeys.push(d)
-                continue
-            }
-            let text = String(d.text || '')
-            if (!text && useMaterial) text = String((await docTextOf(stores, d.id))?.text || '')
-            if (text) withKeys.push({ ...d, paraKeys: paraKeysOf(text) })
-            else noKeys.set(d.id, useMaterial ? '無段落雜湊且原文不可得（docs 與 docTexts 皆無），段落重疊無從比對' : '無段落雜湊且未讀原文（material:false），段落重疊無從比對')
+            const paraKeys = await paraKeysNow(stores, d, useMaterial)
+            rows.push({ ...d, paraKeys })
+            if (!paraKeys) noKeys.set(d.id, useMaterial ? '無段落雜湊且原文不可得（docs 與 docTexts 皆無），段落重疊無從比對' : '無段落雜湊且未讀原文（material:false），段落重疊無從比對')
         }
-        for (const d of withKeys.filter((x) => x.paraKeys.length).sort((a, b) => String(a.notedAt || '').localeCompare(String(b.notedAt || '')) || String(a.id).localeCompare(String(b.id)))) {
-            const hit = pIdx.matchParas(d.paraKeys, d.id)
-            if (hit) groups.push({ key: `para:${hit.shared}`, ids: [hit.id, d.id] })
-            pIdx.add({ id: d.id, paraKeys: d.paraKeys })
-        }
+        const groups = sameContentGroups(rows)
         const inGroup = new Set(groups.flatMap((x) => x.ids))
         for (const d of noted) if (!inGroup.has(d.id)) add(d.id, noKeys.has(d.id) ? result('CS10', STATUS.UNDETERMINED, noKeys.get(d.id)) : result('CS10', STATUS.PASS), [['doc', d.id]])
         for (const gp of groups) add(gp.ids.join(GROUP_ID_SEP), result('CS10', STATUS.VIOLATION, `同一內容 ${gp.ids.length} 份（${gp.key}）`), gp.ids.map((x) => ['doc', x]))
@@ -245,10 +248,8 @@ export async function auditCaptureStandards(deps, opt = {}) {
     // ── 來源:CS5(全部記錄之執行期欄位形狀;啟用中者已記之連敗／連空與產出統計不得已達停用條件;檔頭)──
     const sources = stores.sources ? await stores.sources.select() : []
     if (want('CS5')) {
-        const sp = deps.settings?.capture?.sources
-        const minJudged = sp?.cullMinJudged
         // 連敗／連空之門檻與自動來源判定同 listFetch 之 recordSourceOutcome(未給 capture.sources 即該函數之預設;無 isAutoSource 即不判連空)
-        const stopCfg = { maxConsecFails: sp?.maxConsecFails, maxConsecEmpty: sp?.maxConsecEmpty, isAutoSource: sp?.isAutoSource }
+        const { cullMinJudged: minJudged, ...stopCfg } = use.sources
         const recorded = (s) => ({ judged: Number(s?.judged) || 0, yielded: Number(s?.yielded) || 0 })
         for (const s of sources) {
             if (!s?.id) continue
@@ -271,14 +272,14 @@ export async function auditCaptureStandards(deps, opt = {}) {
                 add(s.id, r.culled ? result('CS5', STATUS.VIOLATION, `已判定 ${recorded(s).judged} 篇、產出 0 而仍啟用`) : result('CS5', STATUS.PASS))
             }
             catch (e) {
-                add(s.id, result('CS5', STATUS.UNDETERMINED, `判定拋錯：${oneline(e?.message, 120)}`))
+                add(s.id, result('CS5', STATUS.UNDETERMINED, `判定拋錯：${oneline(errText(e), 120)}`))
             }
         }
     }
 
     // ── 線索:CS9(格式;寫入時同一函數重驗,唯讀)──
     if (want('CS9')) {
-        const rules = clueRulesOf({ types: opt.clueTypes })
+        const rules = clueRulesOf({ types: clueTypes })
         for (const c of clues) {
             if (!c?.id) continue
             try {
@@ -286,7 +287,7 @@ export async function auditCaptureStandards(deps, opt = {}) {
                 add(c.id, drop ? result('CS9', STATUS.VIOLATION, `線索「${oneline(c.value, 60)}」（${String(c.type ?? '')}）：${CLUE_DROP_LABELS[drop] || drop}`) : result('CS9', STATUS.PASS))
             }
             catch (e) {
-                add(c.id, result('CS9', STATUS.UNDETERMINED, `判定拋錯：${oneline(e?.message, 120)}`))
+                add(c.id, result('CS9', STATUS.UNDETERMINED, `判定拋錯：${oneline(errText(e), 120)}`))
             }
         }
     }
@@ -343,7 +344,7 @@ export function standardsScanOf(rep, o = {}) {
  * // => 1 false
  */
 export function standardsCountsOf(scan, o = {}) {
-    if (!isobj(o)) o = {}
+    if (!isParamObj(o)) o = {}
     const counts = {}
     for (const s of Object.values(isobj(scan?.standards) ? scan.standards : {})) {
         if (isobj(s)) counts[s.id] = { v: s.v, total: s.total, violation: s.violation, undetermined: s.undetermined, waived: s.waived || 0, ...(s.disabled === true ? { disabled: true } : {}) }

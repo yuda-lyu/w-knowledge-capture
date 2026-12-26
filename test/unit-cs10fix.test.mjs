@@ -3,12 +3,14 @@
 //   ①目標取自符合度掃描之違反(已豁免者不在其列);群之合併與留存者之選定:有筆記集合者依 已消化 > 有筆記 > 較早成筆記 > id,未給者只依 較早成筆記 > id
 //   ②只處置與留存者直接相連者,其餘列 deferred 不動(段落重疊不具傳遞性:甲乙、乙丙重疊而甲丙無共同內容,不可因聯集而刪掉不同之文章)
 //   ③只動文件:他份改 skip(欄位同新進之 CS10:skipKind duplicate、skipReason、dupOf 記留存者);不碰筆記,回傳 notesToHandle 供呼叫端處置
-//   ④處置帳(帳協定)逐件先寫入、即記帳、再回驗(中途中止亦留已寫者);before 只列處置前存在之欄位;回退＝撤銷該次處置之效果——依帳逆序以回退防護
+//   ④處置帳(帳協定)逐件先記帳列、再寫入、後回驗,寫入未生效者附作廢列;before 只列處置前存在之欄位;回退＝撤銷該次處置之效果——依帳逆序以回退防護
 //     還原(欄位＝after 者寫回 before、處置前不存在者刪除;已＝before 者已完成;其後被改動或文件不在 → 衝突:不覆寫、不記回退列,acceptCurrent 記取代列)
 //     並附寫回退列,讀帳排除已回退與被取代者;讀帳遇無法解析之列即拋(allowBad 才略過);本模組之列＝文件列且 stds 含 CS10(讀帳、連鎖斷言、
 //     回退同一判定),缺 before 或 after 者回退記 errors
 //   ⑤改 skip 與回退時同步本行程已建之同一內容索引,否則同行程之後續入庫仍以已改 skip 者為錨
-//   ⑥連鎖斷言:文件仍在且帳列 after 之各欄＝現值
+//   ⑥連鎖斷言:文件仍在且帳列 after 之各欄＝現值;帳列沒有可比較之 after 者無從驗證,列為問題
+//   ⑦套用時以現值再判:留存者仍在且為 noted、兩份仍為同一內容者才改狀態並交其筆記;不成立者列 stale;無從確認者列 errors
+//   中斷後重跑另見 unit-capture-interrupt
 // 執行:自套件根 npx mocha test/unit-cs10fix.test.mjs(暫存 test/_tmp/cs10fix-<pid>,測完即刪;記憶體集合,不連網)
 
 import assert from 'node:assert/strict'
@@ -16,6 +18,7 @@ import fs from 'node:fs'
 import { memStore } from './tools/memStore.mjs'
 import { tmpRoot, removeRoots } from './tools/captureTestKit.mjs'
 import { planCs10Fix, applyCs10Fix, verifyCs10Chain, rollbackCs10Fix, readCs10Ledger } from '../src/standards/cs10Fix.mjs'
+import { sameContentGroups, sameContentNow } from '../src/standards/sameContent.mjs'
 import { contentIndexOf, contentIndexIfBuilt, paraKeysOf } from '../src/stores/contentIndex.mjs'
 import { packText } from '../src/core/stores/docTexts.mjs'
 
@@ -143,6 +146,32 @@ describe('unit-cs10fix', function() {
             assert.equal(p2.groups.length, 1)
             const p3 = await planCs10Fix(mk({ docs: urlPair(), holds: [{ ...waived[0], std: 'CS1a' }] }))
             assert.equal(p3.groups.length, 1, '他標準之豁免不適用')
+            // 套用時之確認同一判準:未結之登錄不擋
+            const st = mk({ docs: urlPair(), holds: [{ ...waived[0], status: 'open' }] })
+            const r = await applyCs10Fix(st, await planCs10Fix(st), { at: '2026-10-06T00:00:00Z' })
+            assert.deepEqual([r.skipped.length, r.stale], [1, []])
+        })
+
+        it('套用時之確認:已改 skip 者入庫先後不可得,兩種先後皆比;段落以最後一次讀到者為準', async () => {
+            // 留存者 4 段、文件 20 段(含此 4 段):留存者在前者重疊不足半數;文件在前者留存者之 4 段全中
+            const k = { id: 'k', status: 'noted', url: 'https://x.example/1', notedAt: '2026-09-02T00:00:00Z', paraKeys: keys('p', 4) }
+            const d = { id: 'd', status: 'noted', url: 'https://y.example/2', notedAt: '2026-09-01T00:00:00Z', paraKeys: keys('p', 20) }
+            assert.equal((await sameContentNow({ docs: memStore([k, d]) }, 'k', 'd')).ok, true, '前提:入庫時判為同一內容')
+            const skip = { ...d, status: 'skip', skipKind: 'duplicate', notedAt: AT }
+            assert.equal((await sameContentNow({ docs: memStore([k, skip]) }, 'k', 'd')).ok, true)
+            assert.equal((await sameContentNow({ docs: memStore([k, { ...d, notedAt: AT }]) }, 'k', 'd')).ok, false, '對照:未改 skip 者依其入庫先後')
+            // 第二次讀到之段落已換:不得沿用第一次者
+            const docs = memStore([k, d])
+            let n = 0
+            const get = async (id) => (id === 'd' && ++n === 2 ? { ...d, paraKeys: keys('q', 20) } : docs.get(id))
+            assert.equal((await sameContentNow({ docs: { ...docs, get } }, 'k', 'd')).ok, false)
+            assert.equal(n, 2, '前提:讀了兩次')
+        })
+
+        it('段落重疊之群依入庫先後逐篇比對先前者:先入庫者在前,與 id 之序無關', () => {
+            const paraKeys = keys('p', 5)
+            const of = (a, b) => sameContentGroups([{ id: 'a', url: 'https://x.example/1', notedAt: a, paraKeys }, { id: 'b', url: 'https://y.example/2', notedAt: b, paraKeys }]).map((g) => g.ids)
+            assert.deepEqual([of('2', '1'), of('1', '2'), of('1', '1')], [[['b', 'a']], [['a', 'b']], [['a', 'b']]])
         })
 
         it('預設以原文補算(material:true,與每輪掃描同口徑):無段落雜湊者讀 docTexts 另存原文後成群;material:false 則該等文件不成群並計入未能判定', async () => {
@@ -156,23 +185,25 @@ describe('unit-cs10fix', function() {
             assert.equal(paraKeysOf(TEXT).length, 4, '前提:素材含 4 個足長段落')
         })
 
-        it('ids 只處置含指定文件 id 之群;limit 至多幾群(依首個 id 排序);無效之 ids／limit 視為不限', async () => {
+        it('ids 只處置含指定文件 id 之群;limit 至多幾群(依首個 id 排序);未給即不限、ids 為空陣列者一群都不處置、limit 給了而無效即拋', async () => {
             const docs = ['a', 'b', 'c', 'd', 'e', 'f'].map((id, i) => ({ id, status: 'noted', url: `https://arxiv.org/abs/2401.0000${Math.floor(i / 2)}`, notedAt: '2026-09-01', paraKeys: [] }))
             const all = await planCs10Fix(mk({ docs }))
             assert.deepEqual(all.groups.map((g) => g.ids), [['a', 'b'], ['c', 'd'], ['e', 'f']])
             assert.deepEqual((await planCs10Fix(mk({ docs }), { ids: ['d'] })).groups.map((g) => g.ids), [['c', 'd']])
             assert.deepEqual((await planCs10Fix(mk({ docs }), { ids: ['zzz'] })).groups, [])
-            assert.equal((await planCs10Fix(mk({ docs }), { ids: [] })).groups.length, 3, '空陣列視同未給')
+            assert.deepEqual((await planCs10Fix(mk({ docs }), { ids: [] })).groups, [], '空陣列＝一項都不選:篩選後恰為空者交入時,不得變成處置全部')
             const two = await planCs10Fix(mk({ docs }), { limit: 2 })
             assert.deepEqual([two.groups.length, two.counts.groups, two.counts.violations], [2, 2, 3], 'violations 為掃描之全部違反,groups 為本次處置之群數')
-            for (const bad of [0, -1, 1.5, 'x', null]) assert.equal((await planCs10Fix(mk({ docs }), { limit: bad })).groups.length, 3, `limit=${String(bad)}`)
+            for (const none of [undefined, null]) assert.equal((await planCs10Fix(mk({ docs }), { limit: none, ids: none })).groups.length, 3, `limit=${String(none)}`)
+            for (const bad of [0, -1, 1.5, 'x']) await assert.rejects(() => planCs10Fix(mk({ docs }), { limit: bad }), /^Error: invalid opt\.limit: must be a positive integer$/, `limit=${String(bad)}`)
         })
 
-        it('輸入檢核:stores.docs 須具 select 與 get;opt 非物件視為 {}', async () => {
+        it('輸入檢核:stores.docs 須具 select 與 get;opt 未給照常、給了而非一般物件拋錯', async () => {
             await assert.rejects(() => planCs10Fix({}), /planCs10Fix 需要 stores\.docs（具 select／get 方法）/)
             await assert.rejects(() => planCs10Fix({ docs: { select: async () => [] } }), /需要 stores\.docs/)
             await assert.rejects(() => planCs10Fix(null), /需要 stores\.docs/)
-            for (const bad of [null, 'x', 5, []]) assert.equal((await planCs10Fix(mk({ docs: urlPair() }), bad)).groups.length, 1)
+            for (const none of [undefined, null]) assert.equal((await planCs10Fix(mk({ docs: urlPair() }), none)).groups.length, 1)
+            for (const bad of ['x', 5, []]) await assert.rejects(() => planCs10Fix(mk({ docs: urlPair() }), bad), /^Error: invalid opt: must be a readable object$/)
         })
     })
 
@@ -217,23 +248,77 @@ describe('unit-cs10fix', function() {
             assert.deepEqual(readCs10Ledger(file), r.ledger)
         })
 
-        it('逐件以現值判斷:文件已不在或已為 skip 者列 stale 不重寫;其筆記仍列入 notesToHandle(其文件已非正式集合之一份)', async () => {
+        it('逐件以現值判斷:已為 skip 而仍與留存者相連者列 stale 不重寫,其筆記仍列入 notesToHandle;文件已不在者列 stale 而不列入(無從確認為重複)', async () => {
             const st = mk({ docs: urlPair(), notes: [{ id: 'n1', docId: 'd1' }, { id: 'n2', docId: 'd2', extractedAt: 'x' }] })
             const plan = await planCs10Fix(st)
             await st.docs.del('d1')
             const gone = await applyCs10Fix(st, plan, { at: AT })
             assert.deepEqual([gone.skipped, gone.stale, gone.ledger.length, gone.applied], [[], ['d1'], 0, { CS10: 1 }])
-            assert.deepEqual(gone.notesToHandle.map((x) => x.doc), ['d1'])
+            assert.deepEqual(gone.notesToHandle, [])
             // 已為 skip:重複套用同一預演為冪等(第二次全數 stale、不寫入帳)
             const st2 = mk({ docs: urlPair(), notes: [{ id: 'n1', docId: 'd1' }, { id: 'n2', docId: 'd2', extractedAt: 'x' }] })
             const plan2 = await planCs10Fix(st2)
             const first = await applyCs10Fix(st2, plan2, { at: AT })
             const again = await applyCs10Fix(st2, plan2, { at: '2026-10-07T00:00:00Z' })
             assert.deepEqual([first.skipped, again.skipped, again.stale, again.ledger], [['d1'], [], ['d1'], []])
+            assert.deepEqual(again.notesToHandle, [{ doc: 'd1', note: 'n1', consumed: false, keeper: 'd2', keeperNote: 'n2' }], '已為 skip 而仍相連:其筆記照交')
             assert.equal((await st2.docs.get('d1')).notedAt, AT, '第二次不改寫已處置者之時刻')
         })
 
-        it('回驗失敗(改 skip 後讀回狀態不符)→ 記入 errors(群 id、object:dup、原因);該文件不列入 skipped 與 notesToHandle(文件仍在,其筆記須保留);入帳已先寫,可回退', async () => {
+        it('套用時以現值再判(⑦):預演後段落改為另一篇、留存者改 skip 或已不在者 → stale,不改狀態、不記帳、不交筆記;仍相連者照常', async () => {
+            const mkPara = () => mk({
+                docs: [
+                    { id: 'k', status: 'noted', url: 'https://k.example.net/p', notedAt: '2026-09-01', paraKeys: keys('P', 6) },
+                    { id: 'x', status: 'noted', url: 'https://x.example.net/p', notedAt: '2026-09-02', paraKeys: keys('P', 5) },
+                    { id: 'y', status: 'noted', url: 'https://y.example.net/p', notedAt: '2026-09-03', paraKeys: keys('P', 4) },
+                ],
+                notes: [{ id: 'nk', docId: 'k' }, { id: 'nx', docId: 'x' }, { id: 'ny', docId: 'y' }],
+            })
+            const cases = [
+                ['段落改為另一篇', (st) => st.docs.replace({ id: 'x', status: 'noted', url: 'https://x.example.net/p', notedAt: '2026-09-02', paraKeys: keys('Q', 5) }), ['y'], ['x']],
+                ['留存者改 skip', (st) => st.docs.patch('k', { status: 'skip' }), [], ['x', 'y']],
+                ['留存者已不在', (st) => st.docs.del('k'), [], ['x', 'y']],
+                ['留存者退回待抓', (st) => st.docs.patch('k', { status: 'new' }), [], ['x', 'y']],
+                ['未改動', () => {}, ['x', 'y'], []],
+            ]
+            for (const [name, edit, skipped, stale] of cases) {
+                const st = mkPara()
+                const plan = await planCs10Fix(st)
+                assert.deepEqual(plan.groups.map((g) => [g.keeper, g.skipDocs]), [['k', ['x', 'y']]], '前提')
+                await edit(st)
+                const r = await applyCs10Fix(st, plan, { at: AT })
+                assert.deepEqual([r.skipped, r.stale, r.notesToHandle.map((h) => h.note), r.ledger.map((h) => h.id), r.errors], [skipped, stale, skipped.map((id) => `n${id}`), skipped, []], name)
+                for (const id of stale) assert.equal((await st.docs.get(id)).status, 'noted', `${name}:${id} 不改狀態`)
+            }
+        })
+
+        it('以另存原文成群者(⑦):套用時以現值之原文再判;未交 docTexts 而段落雜湊不全者無從確認 → errors,不改狀態、不交筆記', async () => {
+            const mkText = () => mk({ docs: ['f', 'g'].map((id, i) => ({ id, status: 'noted', url: `https://${id}.example.net/p`, notedAt: `2026-09-0${i + 1}`, text: '' })), docTexts: ['f', 'g'].map((id) => ({ id, gz: packText(TEXT), feedGz: '', sha1: 'h' })) })
+            const st = mkText()
+            const plan = await planCs10Fix(st)
+            assert.deepEqual(plan.groups.map((g) => g.skipDocs), [['g']], '前提')
+            const lack = await applyCs10Fix({ docs: st.docs }, plan, { at: AT })
+            assert.deepEqual([lack.skipped, lack.stale, lack.notesToHandle, lack.errors.length, lack.applied], [[], [], [], 1, { CS10: 0 }])
+            assert.match(lack.errors[0].error, /文件 g 與留存者 f 之段落雜湊不全，且未開 docTexts 集合，無從確認仍為同一內容/)
+            assert.equal((await st.docs.get('g')).status, 'noted')
+            assert.deepEqual((await applyCs10Fix(st, plan, { at: AT })).skipped, ['g'])
+            const st2 = mkText()
+            const plan2 = await planCs10Fix(st2)
+            await st2.docTexts.replace({ id: 'g', gz: packText([P('戊'), P('己'), P('庚'), P('辛')].join('\n')), feedGz: '', sha1: 'i' })
+            const r2 = await applyCs10Fix(st2, plan2, { at: AT })
+            assert.deepEqual([r2.skipped, r2.stale], [[], ['g']], '原文已改為另一篇')
+        })
+
+        it('連鎖斷言(⑥):帳列缺 after、after 不是物件或沒有任何欄位者列為問題,不得計為通過', async () => {
+            const st = mk({ docs: [{ id: 'x', status: 'skip' }] })
+            const base = { at: AT, object: 'doc', id: 'x', stds: ['CS10'], before: { status: 'noted' } }
+            for (const after of [undefined, null, {}, 'skip', []]) {
+                assert.deepEqual(await verifyCs10Chain(st, [{ ...base, after }]), { checked: 1, problems: ['文件 x：帳列缺 after（處置後之值），無從驗證'] }, JSON.stringify(after))
+            }
+            assert.deepEqual(await verifyCs10Chain(st, [{ ...base, after: { status: 'skip' } }]), { checked: 1, problems: [] })
+        })
+
+        it('回驗失敗(改 skip 後讀回狀態不符)→ 記入 errors(群 id、object:dup、原因);該文件不列入 skipped 與 notesToHandle(文件仍在,其筆記須保留);帳列先於寫入,可回退', async () => {
             const st = mk({ docs: urlPair(), notes: [{ id: 'n1', docId: 'd1' }, { id: 'n2', docId: 'd2', extractedAt: 'x' }] })
             const plan = await planCs10Fix(st)
             const patch = st.docs.patch
@@ -244,7 +329,7 @@ describe('unit-cs10fix', function() {
             assert.deepEqual([r.errors[0].id, r.errors[0].object], ['d1＋d2', 'dup'])
             assert.match(r.errors[0].error, /文件 d1 改 skip 後回驗不符/)
             assert.deepEqual([r.skipped, r.notesToHandle, r.applied], [[], [], { CS10: 0 }])
-            assert.equal(r.ledger.length, 1, '先寫入、即記帳、再回驗:失敗者亦留帳')
+            assert.equal(r.ledger.length, 1, '集合已有改動(部分欄位已寫入):帳列照留,可回退')
             assert.equal(readCs10Ledger(file).length, 1)
         })
 
@@ -264,10 +349,11 @@ describe('unit-cs10fix', function() {
             assert.deepEqual([r.applied, r.skipped, r.errors.map((e) => e.id)], [{ CS10: 1 }, ['d'], ['a＋b']])
         })
 
-        it('預演為空或缺:不處置任何東西(plan 非物件、groups 非陣列皆視為無群);opt 非物件視為 {}', async () => {
+        it('預演為空或缺:不處置任何東西(plan 非物件、groups 非陣列皆視為無群);opt 給了而非一般物件拋錯', async () => {
             const st = mk({ docs: urlPair() })
             for (const plan of [null, undefined, {}, { groups: 'x' }, { groups: [] }]) {
-                const r = await applyCs10Fix(st, plan, 'bad')
+                await assert.rejects(() => applyCs10Fix(st, plan, 'bad'), /^Error: invalid opt: must be a readable object$/)
+                const r = await applyCs10Fix(st, plan)
                 assert.deepEqual([r.applied, r.skipped, r.stale, r.errors, r.notesToHandle], [{ CS10: 0 }, [], [], [], []], JSON.stringify(plan))
             }
             assert.equal((await st.docs.get('d2')).status, 'noted')
@@ -337,7 +423,7 @@ describe('unit-cs10fix', function() {
             assert.deepEqual(await planCs10Fix(st), plan0, '回退後再預演與處置前相同(群、留存者、處置對象、計數)')
             assert.deepEqual(readCs10Ledger(file), [], '已回退者不再列')
             const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-            assert.deepEqual(lines.at(-1), { at: '2026-10-06T13:00:00+08:00', rollbackOf: AT, object: 'doc', id: 'd1' })
+            assert.deepEqual(lines.at(-1), { at: '2026-10-06T13:00:00+08:00', rollbackOf: AT, rollbackOfSeq: 0, object: 'doc', id: 'd1' })
             // 文件逐欄回到處置前:處置時新增之欄位刪除(不留 null 殘留鍵)
             assert.deepEqual(st.docs._dump(), JSON.parse(docsBefore))
             // 冪等:同一列再回退 → 已＝before,視為已完成
@@ -360,7 +446,7 @@ describe('unit-cs10fix', function() {
             assert.deepEqual([ac.restored, ac.accepted, ac.conflicts], [0, 2, []])
             assert.deepEqual(readCs10Ledger(file), [], '接受現值:取代列使之不再列')
             const last = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).slice(-2)
-            assert.deepEqual(last, [{ accepted: 'current', units: ['（記錄不在）'], at: 'T10', rollbackOf: AT, object: 'doc', id: 'd3' }, { accepted: 'current', units: ['status'], at: 'T10', rollbackOf: AT, object: 'doc', id: 'd2' }])
+            assert.deepEqual(last, [{ accepted: 'current', units: ['（記錄不在）'], at: 'T10', rollbackOf: AT, rollbackOfSeq: 1, object: 'doc', id: 'd3' }, { accepted: 'current', units: ['status'], at: 'T10', rollbackOf: AT, rollbackOfSeq: 0, object: 'doc', id: 'd2' }])
             assert.equal((await st.docs.get('d2')).dupOf, 'd1', '接受現值不寫值')
         })
 

@@ -19,11 +19,11 @@
 //   判準(類別、門檻、內建樣式、各入口之套用、grid 摘要判準)改變 → CONTENT_GATE_V 加一;安裝方調整門檻或追加樣式 → 簽章自然改變。
 //   文件落 raw 時記 healthV,存量由 stores/healthRecheck 依版本重判(長度條件以落庫時記之原長 fullLength 判)。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { toPatterns } from '../core/util/patterns.mjs'
 import { sha1, cutAtChar } from '../core/util/text.mjs'
 import { gateDetectorProblems } from '../core/util/injectables.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /** 健全閘之程式版號:判準改變(類別、門檻、內建樣式、各入口之套用、grid 摘要判準)即加一——存量 raw 依新版重判(healthRecheck) */
 export const CONTENT_GATE_V = 1
@@ -145,7 +145,7 @@ export const MOJIBAKE_DEFAULT = { perK: 5, min: 10 }
  * // => true
  */
 export function isMojibakeText(text, opt = MOJIBAKE_DEFAULT) {
-    const o = isobj(opt) ? opt : MOJIBAKE_DEFAULT
+    const o = isParamObj(opt) ? opt : MOJIBAKE_DEFAULT
     const m = mojibakeOf(text)
     return m.count >= (o.min ?? MOJIBAKE_DEFAULT.min) && m.perK >= (o.perK ?? MOJIBAKE_DEFAULT.perK)
 }
@@ -180,7 +180,7 @@ function lengthFor(textLength, fullLength) {
  * // => true
  */
 export function formatNoiseOf(text, opt = FORMAT_NOISE_DEFAULT) {
-    const o = { ...FORMAT_NOISE_DEFAULT, ...(isobj(opt) ? opt : {}) }
+    const o = { ...FORMAT_NOISE_DEFAULT, ...(isParamObj(opt) ? opt : {}) }
     const s = String(text || '')
     const len = lengthFor(s.length, o.fullLength)
     if (len > o.maxSaneChars) return { noisy: true, why: `原長 ${len} 字逾合理上限 ${o.maxSaneChars}` }
@@ -313,7 +313,7 @@ export const GATE_DETECTORS_DEFAULT = Object.freeze([
 export function createContentGate(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
 
@@ -325,7 +325,7 @@ export function createContentGate(opt = {}) {
     const consentLeadChars = Number.isInteger(opt.consentLeadChars) && opt.consentLeadChars > 0 ? opt.consentLeadChars : 2000
     const consentMinHits = Number.isInteger(opt.consentMinHits) && opt.consentMinHits > 0 ? opt.consentMinHits : 3
     const consentMarkers = toPatterns(CONSENT_MARKERS_DEFAULT, 'CONSENT_MARKERS_DEFAULT')
-    const noiseOpt = { ...FORMAT_NOISE_DEFAULT, ...(isobj(opt.formatNoise) ? opt.formatNoise : {}), ...(Number.isInteger(opt.maxSaneChars) && opt.maxSaneChars > 0 ? { maxSaneChars: opt.maxSaneChars } : {}) }
+    const noiseOpt = { ...FORMAT_NOISE_DEFAULT, ...(isParamObj(opt.formatNoise) ? opt.formatNoise : {}), ...(Number.isInteger(opt.maxSaneChars) && opt.maxSaneChars > 0 ? { maxSaneChars: opt.maxSaneChars } : {}) }
     const placeholders = [...toPatterns(PLACEHOLDER_PATTERNS_DEFAULT, 'PLACEHOLDER_PATTERNS_DEFAULT'), ...toPatterns(opt.placeholderPatterns, 'capture.standards.placeholderPatterns')]
     const paywalls = [...toPatterns(PAYWALL_PATTERNS_DEFAULT, 'PAYWALL_PATTERNS_DEFAULT'), ...toPatterns(opt.paywallPatterns, 'capture.standards.paywallPatterns')]
     const notFounds = toPatterns(NOT_FOUND_PATTERNS_DEFAULT, 'NOT_FOUND_PATTERNS_DEFAULT')
@@ -364,7 +364,7 @@ export function createContentGate(opt = {}) {
             adapterId: c?.adapterId || '',
             url: c?.url,
             finalUrl: c?.finalUrl,
-            lead: (n) => text.slice(0, n),
+            lead: (n) => cutAtChar(text, n),
             mojibake: () => (moji ||= mojibakeOf(text)),
             formatNoise: () => (noise ||= formatNoiseOf(text, { ...noiseOpt, fullLength: len })),
         }
@@ -391,7 +391,7 @@ export function createContentGate(opt = {}) {
  * // => true
  */
 export function gateVersionOf(standards = {}) {
-    const c = isobj(standards) ? standards : {}
+    const c = isParamObj(standards) ? standards : {}
     const main = createContentGate(c)
     const feed = createContentGate({ ...c, minTextChars: c.minFallbackChars })
     return `${CONTENT_GATE_V}:${sha1(`${main.signature}|${feed.signature}`).slice(0, 8)}`
@@ -412,7 +412,7 @@ const GRID_MIN_CHARS = 250
  */
 export function gridAbstractCheck(text, opt = {}) {
     const s = String(text ?? '')
-    const len = lengthFor(s.length, isobj(opt) ? opt.fullLength : undefined)
+    const len = lengthFor(s.length, isParamObj(opt) ? opt.fullLength : undefined)
     if (len < GRID_MIN_CHARS) return { ok: false, kind: 'too-short', hit: `摘要 ${len} 字，低於 ${GRID_MIN_CHARS}` }
     if (isMojibakeText(s)) {
         const m = mojibakeOf(s)

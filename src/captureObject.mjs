@@ -11,11 +11,17 @@
 //   套件子階段與自寫子階段同一條注入通道。
 // 【子階段失敗預設隔離】單一子階段倒了記於 detail、續跑後續子階段;子階段宣告 onError:'abort' 才中止整個物件
 //   (如輪抓失敗時,補全文與維護仍應消化既有待處理文件)。
+// 【已中止即不再開工】物件逾時(timeoutMs)或外部中止後,執行中之子階段由其自身收工,其後之子階段一律不開工(report 之 detail 為 { aborted:true }):
+//   管道已不等待,再開工者會與後續各段同時讀寫,並延後執行鎖與集合之釋放。
 // 【物件 report 形狀】{ ok, stats, detail: <子階段名 → 子階段 report>, summary }——detail 即各子階段 report 之對照表,
 //   執行摘要(core/ops/runSummary)據此落地。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import { stdReport, mergeTaps, stageFields, whenPasses } from './core/kernel.mjs'
+import { checkStageConfig } from './core/assemblyKit.mjs'
+import { strictReader, boolOf } from './core/captureOptions.mjs'
+import { oneline } from './core/runnerPackage.mjs'
+import { cutAtChar } from './core/util/text.mjs'
+import { errText } from './core/util/errText.mjs'
 import { stageHygiene } from './stages/hygieneStage.mjs'
 import { stageSeedSync } from './stages/seedSyncStage.mjs'
 import { stageListFetch } from './stages/listFetchStage.mjs'
@@ -24,6 +30,7 @@ import { stageDocMaintain } from './stages/docMaintainStage.mjs'
 import { stageExpand } from './stages/expandStage.mjs'
 import { stageAreas } from './stages/areaStage.mjs'
 import { CAPTURE_REPORT_KEYS } from './logContract.mjs'
+import { isParamObj } from './core/util/paramObj.mjs'
 
 /**
  * 內建子階段之鍵(依執行順序;亦為 opt.<子階段名> 與總組裝 cfg.stageOpts 之可用鍵)——即日誌契約 CAPTURE_REPORT_KEYS 之 subStages(同一實體)
@@ -70,6 +77,8 @@ export function subOpt(flat, sub, label) {
  *   { detail:{ disabled:true } }——與各子階段自身停用時之 report 同形;when(ctx) 可為 async,不合者略過且不入 report,拋錯或結果非布林值者
  *   為該子階段失敗,同 run 拋錯之處置)
  * @param {Object} ctx 輸入管道脈絡(原樣傳遞給各子階段之 run)
+ * @param {Object} [runOpt={}] 輸入管道交給物件之 run 之第二參數 { signal }(原樣傳遞給各子階段之 run:物件設有 timeoutMs 而逾時者,自寫子階段據以收工;
+ *   已中止者其後之子階段〔含其 when〕一律不執行,report 為 { detail:{ aborted:true } },並記一行 WARN)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { <子階段名>: report }
  * @throws {Error} 子階段宣告 onError:'abort' 且其 when 或 run 拋錯、或 when 回非布林值時，原錯誤外拋
  * @example
@@ -86,29 +95,47 @@ export function subOpt(flat, sub, label) {
  * try { await runSubStages([{ name: 'x', onError: 'abort', run: async () => { throw new Error('boom') } }], ctx) } catch (e) { console.log(e.message) }
  * // => boom
  */
-export async function runSubStages(stages, ctx) {
+export async function runSubStages(stages, ctx, runOpt = {}) {
     const reports = {}
+    const idle = []
+    const aborted = () => runOpt?.signal?.aborted === true
+    const skipAborted = (name) => {
+        idle.push(name)
+        reports[name] = stdReport({ detail: { aborted: true }, summary: '已中止，未開工' })
+    }
     for (const st of stages) {
         if (st.enabled === false) {
             ctx.log?.info?.(`子階段[${st.name}] 已停用（enabled:false），略過`)
             reports[st.name] = stdReport({ detail: { disabled: true } })
             continue
         }
+        if (aborted()) {
+            skipAborted(st.name)
+            continue
+        }
         try {
             if (st.when && !(await whenPasses(st, `subStage[${st.name}]`, ctx))) continue
-            reports[st.name] = await st.run(ctx)
+            if (aborted()) {
+                skipAborted(st.name) // 等待 when 之期間中止
+                continue
+            }
+            reports[st.name] = await st.run(ctx, runOpt)
             // 回 ok:false 而未拋錯者(維護型子階段之鏈異常只進 report)亦須在日誌可見:管道對任何結果一律記 INFO「完成」,
             //   只掃 WARN／ERROR 之巡檢不記即連續失敗零告警
-            if (reports[st.name]?.ok === false) ctx.log.warn(`子階段[${st.name}] 回報失敗：${String(reports[st.name].summary || JSON.stringify(reports[st.name].stats || {})).slice(0, 200)}`)
+            if (reports[st.name]?.ok === false) ctx.log.warn(`子階段[${st.name}] 回報失敗：${oneline(reports[st.name].summary || JSON.stringify(reports[st.name].stats || {}), 200)}`)
         }
         catch (e) {
-            reports[st.name] = stdReport({ ok: false, stats: { fail: 1 }, summary: `失敗：${String(e?.message || e).slice(0, 160)}` })
+            reports[st.name] = stdReport({ ok: false, stats: { fail: 1 }, summary: `失敗：${cutAtChar(oneline(errText(e), null), 160)}` })
             if (st.onError === 'abort') throw e
-            ctx.log.warn(`子階段[${st.name}] 失敗（續跑後續子階段）：${String(e?.message || e).slice(0, 200)}`)
+            ctx.log.warn(`子階段[${st.name}] 失敗（續跑後續子階段）：${oneline(errText(e), 200)}`)
         }
     }
+    if (idle.length) ctx.log?.warn?.(`已中止，未開工之子階段：${idle.join('、')}`)
     return reports
 }
+
+/** 因中止而未開工之子階段名(runSubStages 之 { detail:{ aborted:true } }) */
+const idleNames = (reports) => Object.entries(reports).filter(([, r]) => r?.detail?.aborted === true).map(([n]) => n)
 
 /**
  * 彙總各子階段之統一核心統計
@@ -128,7 +155,7 @@ export function aggStats(reports) {
 }
 
 /**
- * 通用摘要(自組 stages 時用;預設 stages 有固定格式摘要)
+ * 通用摘要(自組 stages 時用;預設 stages 有固定格式摘要);因中止而未開工者不計入完成段數
  *
  * @param {Object} reports 輸入子階段名 → report 之對照物件
  * @returns {String} 回傳摘要字串，如「2/3 段完成（in 3、out 3、fail 1）」
@@ -138,7 +165,7 @@ export function aggStats(reports) {
  */
 export function genericSummary(reports) {
     const names = Object.keys(reports)
-    const okCount = names.filter((n) => reports[n]?.ok !== false).length
+    const okCount = names.filter((n) => reports[n]?.ok !== false).length - idleNames(reports).length
     const a = aggStats(reports)
     return `${okCount}/${names.length} 段完成（in ${a.in}、out ${a.out}、fail ${a.fail}）`
 }
@@ -157,7 +184,7 @@ export function failedNames(reports) {
 }
 
 /**
- * 組摘要:全數成功才用固定格式摘要;有子階段失敗時一律改走通用摘要並列出失敗者。
+ * 組摘要:全數成功才用固定格式摘要;有子階段失敗、或因中止而未開工時一律改走通用摘要並列出其名。
  *
  * 【不能只看 detail 是否存在】失敗時 stdReport 之 detail 是 {}——truthy,固定格式會印出 undefined 而把失敗掩蓋成看似正常的一行。
  * 【部分失敗亦要在人讀路徑看得見】子階段沒倒但 stats.fail>0 時於句尾附註「｜失敗 N」(不改既有格式)
@@ -176,10 +203,12 @@ export function failedNames(reports) {
  */
 export function summaryOf(reports, fixedFormat) {
     const failed = failedNames(reports)
-    if (failed.length > 0) return `${genericSummary(reports)}｜失敗：${failed.join('、')}`
-    const s = fixedFormat() || genericSummary(reports)
+    const idle = idleNames(reports)
+    const tail = idle.length ? `｜已中止，未開工：${idle.join('、')}` : ''
+    if (failed.length > 0) return `${genericSummary(reports)}｜失敗：${failed.join('、')}${tail}`
+    const s = (idle.length ? '' : fixedFormat()) || genericSummary(reports)
     const fail = aggStats(reports).fail
-    return fail > 0 ? `${s}｜失敗 ${fail}` : s
+    return `${s}${fail > 0 ? `｜失敗 ${fail}` : ''}${tail}`
 }
 
 /**
@@ -215,8 +244,8 @@ export function objectReport(reports, summary) {
  * // => true
  */
 export function captureSummaryOf(reports) {
-    // 停用之子階段(enabled:false 之 { disabled:true })無數字:輪抓或補全文停用即退用通用摘要;其餘停用者該段不附
-    const on = (r) => (r?.detail && !r.detail.disabled ? r.detail : null)
+    // 停用或因中止而未開工之子階段({ disabled:true }、{ aborted:true })無數字:輪抓或補全文如此即退用通用摘要;其餘者該段不附
+    const on = (r) => (r?.detail && !r.detail.disabled && !r.detail.aborted ? r.detail : null)
     const lf = on(reports.listFetch)
     const df = on(reports.detailFetch)
     const xp = on(reports.expand)
@@ -237,8 +266,8 @@ export function captureSummaryOf(reports) {
 /**
  * 抓取物件:hygiene → seedSync → listFetch → detailFetch → docMaintain → expand → areas。
  *
- * @param {Object} [opt={}] 輸入設定物件，非物件時視為{}
- * @param {Array} [opt.stages] 輸入整組重排之子階段陣列(混入自寫 {name, run(ctx)} 單元)，給了即取代下列內建子階段
+ * @param {Object} [opt={}] 輸入設定物件
+ * @param {Array} [opt.stages] 輸入整組重排之子階段陣列(非空;混入自寫 {name, run(ctx)} 單元)，給了即取代下列內建子階段(下列各 opt 不起作用,仍於建構時檢核)
  * @param {Object} [opt.hygiene] 輸入透傳給 stageHygiene 之 opt(孤兒瀏覽器回收;預設依 settings.capture.browser.hygiene)
  * @param {Object} [opt.seedSync] 輸入透傳給 stageSeedSync 之 opt
  * @param {Object} [opt.listFetch] 輸入透傳給 stageListFetch 之 opt(filter/toRecord/itemsPerSource 亦供 expand 之入庫閘門沿用)
@@ -249,6 +278,8 @@ export function captureSummaryOf(reports) {
  * @param {String} [opt.name='抓取'] 輸入階段名稱
  * @param {String} [opt.onError='continue'] 輸入階段失敗處置，'continue'／'abort'
  * @returns {Object} 回傳階段物件 { name, onError, run(ctx) }
+ * @throws {Error} opt 非物件、opt.stages 給了而不合判準(同總組裝之 cfg.stages)、各子階段之 opt 給了而非物件(要停用者給 { enabled:false })、opt.enabled 給了而非布林、
+ *   或各子階段工廠拒絕其 opt 時拋出
  * @example
  * need test in nodejs.
  *
@@ -259,28 +290,34 @@ export function captureSummaryOf(reports) {
 export function createCaptureObject(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    //   各子階段之 opt 給了而非物件即拋:areas:false 等若視為未給,想停用之子階段照跑
+    const rd = strictReader('createCaptureObject', opt)
+    const sub = Object.fromEntries(CAPTURE_STAGE_KEYS.map((k) => [k, rd.strict(k, null, isParamObj, 'an object') ?? {}]))
+    boolOf(rd, 'enabled', null) // 由管道讀(stageFields 原樣帶出);無效者不得視為啟用
+    opt = opt ?? {}
+    //   子階段之整組覆寫同總組裝之判準:false、空字串若視為未給,內建子階段照跑
+    checkStageConfig(opt.stages, undefined, CAPTURE_STAGE_KEYS)
 
-    const lf = opt.listFetch || {}
-    const stages = opt.stages || [
+    const lf = sub.listFetch
+    //   opt.stages 給了者,內建子階段與其 opt 不起作用而仍照建:給錯者一樣於建構時拋
+    const builtin = [
         // 孤兒瀏覽器回收:持鎖後、本輪瀏覽器啟動前(settings.capture.browser.hygiene 開啟才動作)
-        stageHygiene(opt.hygiene || {}),
-        stageSeedSync(opt.seedSync || {}),
+        stageHygiene(sub.hygiene),
+        stageSeedSync(sub.seedSync),
         stageListFetch(lf),
-        stageDetailFetch(opt.detailFetch || {}),
-        stageDocMaintain(opt.docMaintain || {}),
+        stageDetailFetch(sub.detailFetch),
+        stageDocMaintain(sub.docMaintain),
         // 探測入庫與輪抓走同一閘門(stores/ingestGate):安裝方給 listFetch 的 filter/toRecord/itemsPerSource
         // 對探測文件同樣生效;要分開治理時明給 opt.expand.ingest
-        stageExpand({ ingest: { filter: lf.filter, toRecord: lf.toRecord, itemsPerSource: lf.itemsPerSource }, ...(opt.expand || {}) }),
+        stageExpand({ ingest: { filter: lf.filter, toRecord: lf.toRecord, itemsPerSource: lf.itemsPerSource }, ...sub.expand }),
         // 領域清單:品質回饋、自動發現(每日至多一次 AI)、來源同步、投影——排最末,AI 不阻塞抓取
-        stageAreas(opt.areas || {}),
+        stageAreas(sub.areas),
     ]
+    const stages = opt.stages ?? builtin
     return {
         ...stageFields(opt, { name: CAPTURE_REPORT_KEYS.stage }),
-        run: async (ctx) => {
-            const reports = await runSubStages(stages, ctx)
+        run: async (ctx, runOpt) => {
+            const reports = await runSubStages(stages, ctx, runOpt)
             return objectReport(reports, summaryOf(reports, () => captureSummaryOf(reports)))
         },
     }

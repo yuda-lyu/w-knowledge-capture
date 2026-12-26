@@ -11,7 +11,6 @@
 //   回傳之 folds 供呼叫端以同一組折疊設定其自身之單例(下游之概念分群鍵),兩邊之線索鍵／概念鍵才一致。
 
 import * as OpenCC from 'opencc-js'
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
@@ -29,6 +28,7 @@ import { checkSeedSources, checkGridTopics } from './fetchers/endpoints.mjs'
 import { DEFAULT_SITE_ADAPTERS, mergeSiteAdapters } from './fetchers/siteAdapters.mjs'
 import { createContentGate } from './stores/contentGate.mjs'
 import { createAreaDomain } from './domain/areaDomain.mjs'
+import { isParamObj } from './core/util/paramObj.mjs'
 
 /**
  * 抓取所用之集合(對外名;抓取子階段讀寫者):總組裝之開集合須至少含這些(下游之總組裝另加其自身之集合)
@@ -57,14 +57,14 @@ export const CAPTURE_DATA_KEYS = Object.freeze(['seedSources', 'gridTopics', 'vo
  */
 export function resolveCaptureData(d) {
     if (!given(d)) d = {}
-    if (!isobj(d)) throw new Error(`cfg.data 須為物件 { ${CAPTURE_DATA_KEYS.join(', ')} }`)
+    if (!isParamObj(d)) throw new Error(`cfg.data 須為物件 { ${CAPTURE_DATA_KEYS.join(', ')} }`)
     for (const k of ['seedSources', 'gridTopics']) {
         if (given(d[k]) && !isarr(d[k])) throw new Error(`cfg.data.${k} 須為陣列`)
     }
     // 逐項形狀亦於建構期驗(與種子展開、種子領域同步同一判準):形狀錯之項於執行期會建出垃圾領域並對外查詢,或使整段輪抓失敗
     checkSeedSources(d.seedSources)
     checkGridTopics(d.gridTopics)
-    if (given(d.vocab) && !isobj(d.vocab)) throw new Error('cfg.data.vocab 須為物件（詞彙覆寫 { domain?, kbLabel?, conceptRenames?, conceptAliases? }，鍵見 core/vocab/vocabDefault）')
+    if (given(d.vocab) && !isParamObj(d.vocab)) throw new Error('cfg.data.vocab 須為物件（詞彙覆寫 { domain?, kbLabel?, conceptRenames?, conceptAliases? }，鍵見 core/vocab/vocabDefault）')
     return {
         seedSources: d.seedSources || [],
         gridTopics: d.gridTopics || [],
@@ -94,7 +94,7 @@ export function conceptFoldsOf(conceptFold, locale) {
     }
     if (conceptFold === false) return { fold: null, clueFold: null }
     if (isfun(conceptFold)) return { fold: conceptFold, clueFold: conceptFold }
-    if (conceptFold !== true && isobj(locale) && locale.han === false) return { fold: null, clueFold: null }
+    if (conceptFold !== true && isParamObj(locale) && locale.han === false) return { fold: null, clueFold: null }
     return { fold: OpenCC.Converter({ from: 'tw', to: 'cn' }), clueFold: OpenCC.Converter({ from: 'cn', to: 'tw' }) }
 }
 
@@ -147,7 +147,7 @@ export function captureIdentityOf(dedup) {
  * // => { netGuard: null, isNetDown: null }
  */
 export function captureNetGuardOf(netGuardCfg, capture) {
-    if (given(netGuardCfg) && !isobj(netGuardCfg)) throw new Error('cfg.netGuard 須為網路判斷器物件 { check, confirmDown, isDown, describe } 或 null（不判斷）')
+    if (given(netGuardCfg) && !isParamObj(netGuardCfg)) throw new Error('cfg.netGuard 須為網路判斷器物件 { check, confirmDown, isDown, describe } 或 null（不判斷）')
     const netGuard = netGuardCfg === null
         ? null
         : (netGuardCfg || createNetGuard({ urls: netProbeUrlsOf(capture), timeoutMs: capture.network.probeTimeoutMs }))
@@ -177,10 +177,10 @@ export function captureNetGuardOf(netGuardCfg, capture) {
  * console.log(rt.registry.label())
  */
 export function createCaptureRuntime(cfg, settings, opt = {}) {
-    if (!isobj(cfg)) cfg = {}
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(cfg)) cfg = {}
+    if (!isParamObj(opt)) opt = {}
     const cap = settings?.capture
-    if (!isobj(cap)) throw new Error('createCaptureRuntime 需要解析後之 settings(含 capture)')
+    if (!isParamObj(cap)) throw new Error('createCaptureRuntime 需要解析後之 settings(含 capture)')
 
     // ── 語言設定(cfg.lang;core/locale):輸出語言之稱呼、字形政策、折疊方向、slug 政策——各工作之執行期件同讀此一份 ──
     const locale = resolveLocale(cfg.lang)
@@ -196,7 +196,7 @@ export function createCaptureRuntime(cfg, settings, opt = {}) {
     toPatterns(cap.articles.skipTitlePatterns, 'settings.capture.articles.skipTitlePatterns')
 
     // ── 詞彙(kbLabel／domain／概念別名之設定錯誤在建構期即爆)與文字折疊(線索鍵、領域候選之概念鍵)──
-    const vocab = resolveVocab(isobj(opt.vocab) ? opt.vocab : data.vocab)
+    const vocab = resolveVocab(isParamObj(opt.vocab) ? opt.vocab : data.vocab)
     const folds = applyConceptFold(cfg.conceptFold, vocab, locale)
 
     // ── 站台 adapter:安裝方 cfg.siteAdapters 同 id 置換本套件自帶、其餘排前;不合契約者啟動期拋錯;合併結果再由 w-fetch-web 排在其內建清單之前。

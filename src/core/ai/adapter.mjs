@@ -93,8 +93,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import ispint from 'wsemi/src/ispint.mjs'
-import cint from 'wsemi/src/cint.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import strFindSimilar from 'wsemi/src/strFindSimilar.mjs'
 import buildOutputValidator from 'wsemi/src/buildOutputValidator.mjs'
 import dispatchAiFallback from 'w-dispatch-ai/src/dispatchAiFallback.mjs'
@@ -112,6 +111,7 @@ import { createPoolQuota, defaultOpencodeLog } from './poolQuota.mjs'
 import { pickJsonReply } from './jsonReply.mjs'
 import { createProviderHealth } from './providerHealth.mjs'
 import { fitChain, maxPromptCharsOf } from './capability.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /**
  * 限流／額度用盡字樣(冷卻偵測之單一來源;只收實際觀察到者,未見過的不猜)
@@ -188,12 +188,12 @@ function coolDetect(r) {
 const posNum = (v) => (Number.isFinite(v) && v > 0 ? v : null)
 
 /**
- * 設定值之正整數(席位 budgetMs 等:非正整數視為未給;與 w-dispatch-ai 之設定值同一判準 ispint／cint)
+ * 設定值之正整數(席位 budgetMs 等:非正整數視為未給;與 w-dispatch-ai 之設定值同一判準 iseint)
  *
  * @param {*} v 輸入任意值
  * @returns {Integer|null} 回傳正整數或 null
  */
-const pintOrNull = (v) => (ispint(v) ? cint(v) : null)
+const pintOrNull = (v) => (iseint(v, { use: 'count', min: 1 }) ? Number(v) : null)
 
 /** 上游(w-dispatch-ai 之 dispatchAiFallback)之單次嘗試最低剩餘預算之預設毫秒數(呼叫端未給 minAttemptMs 時上游所用之值) */
 const UPSTREAM_MIN_ATTEMPT_MS = 20_000
@@ -394,18 +394,18 @@ function intersectEntryValidate(entry, validate) {
 export function createAiAdapter(opt) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
 
     const { ai, envFile, env, workspace, clock } = opt
-    if (!isobj(ai) || !isestr(workspace)) {
+    if (!isParamObj(ai) || !isestr(workspace)) {
         throw new Error('createAiAdapter 需要 { ai(settings.ai), workspace(AI 子進程工作目錄) }；金鑰以 envFile 或 env 給（皆未給則讀 process.env）')
     }
     if (envFile !== undefined && envFile !== null && !isestr(envFile)) {
         throw new Error('createAiAdapter 之 envFile 須為金鑰檔路徑字串')
     }
-    if (env !== undefined && env !== null && !isobj(env)) {
+    if (env !== undefined && env !== null && !isParamObj(env)) {
         throw new Error('createAiAdapter 之 env 須為物件 { 變數名: 逗號分隔之金鑰 }')
     }
     for (const k of ['acceptTruncated', 'preview', 'capability', 'workflow']) {
@@ -424,15 +424,15 @@ export function createAiAdapter(opt) {
     if (providerPick && !(isarr(providerPick) && providerPick.length > 0 && providerPick.every(isestr))) {
         throw new Error('createAiAdapter 之 providerPick 須為條目 id 之非空字串陣列')
     }
-    if (given(opt.exes) && !isobj(opt.exes)) {
+    if (given(opt.exes) && !isParamObj(opt.exes)) {
         throw new Error('createAiAdapter 之 exes 須為物件 { kind: CLI 執行檔路徑 }')
     }
     const persistStore = given(opt.persistStore) ? opt.persistStore : null
-    if (persistStore && !(isobj(persistStore) && isfun(persistStore.get) && isfun(persistStore.set))) {
+    if (persistStore && !(isParamObj(persistStore) && isfun(persistStore.get) && isfun(persistStore.set))) {
         throw new Error('createAiAdapter 之 persistStore 須為 { get(), set(state) }')
     }
     const usageCounter = given(opt.usageCounter) ? opt.usageCounter : null
-    if (usageCounter && !(isobj(usageCounter) && isfun(usageCounter.onEvent) && isfun(usageCounter.today))) {
+    if (usageCounter && !(isParamObj(usageCounter) && isfun(usageCounter.onEvent) && isfun(usageCounter.today))) {
         throw new Error('createAiAdapter 之 usageCounter 須為 { onEvent(ev), today() }')
     }
     const isNetDown = isfun(opt.isNetDown) ? opt.isNetDown : null
@@ -445,9 +445,9 @@ export function createAiAdapter(opt) {
         catalogue: opt.catalogue,
         extraProviders: ai.extraProviders,
         ...(providerPick ? { pick: providerPick } : {}),
-        ...(isobj(env) ? { env } : {}),
+        ...(isParamObj(env) ? { env } : {}),
         ...(isestr(envFile) ? { envFile } : {}),
-        ...(isobj(opt.exes) ? { exes: opt.exes } : {}),
+        ...(isParamObj(opt.exes) ? { exes: opt.exes } : {}),
         providerTimeouts: ai.providerTimeouts,
         timeoutMs: ai.timeoutMs,
     })
@@ -472,7 +472,7 @@ export function createAiAdapter(opt) {
     //    經 w-dispatch-ai 之 coolEntry 以 reason 'quota' 寫進 cooling(固定視窗 cooldownMs、不動 n;視窗內只更新時刻)——與逾時冷卻同一機制,
     //    降至鏈尾、不移除,至每日重置止;本行程見其成交即停。opencode CLI 撞額度上限時不返回、自行退避到被逾時砍掉,不先避開就每個行程各等一次逾時。
     //    ai.cooldownMs 為 0(不冷卻)時不寫(遞補層不依冷卻重排,寫了亦無效果) ──
-    const ocCfg = isobj(ai.pools?.oc) ? ai.pools.oc : null
+    const ocCfg = isParamObj(ai.pools?.oc) ? ai.pools.oc : null
     const ocModels = ocCfg ? Object.entries(resolved.table).filter(([, e]) => e?.kind === 'opencode' && isestr(e?.model)).map(([id, e]) => ({ id, model: e.model })) : []
     const ocModelOf = new Map(ocModels.map((x) => [x.id, x.model]))
     const resetUtcHour = ocCfg?.resetUtcHour ?? 0
@@ -550,7 +550,7 @@ export function createAiAdapter(opt) {
         : null
 
     // ── 能力預篩(ai/capability;檔頭):逐 id 上限恆生效,條目與 kind 之固有上限於 capability 開啟時才計 ──
-    const providerLimits = isobj(ai.providerLimits) ? ai.providerLimits : {}
+    const providerLimits = isParamObj(ai.providerLimits) ? ai.providerLimits : {}
     const fitOpt = { inherent: opt.capability === true }
     const onOversize = isfun(opt.onOversize) ? opt.onOversize : null
     const oversizeSeen = new Set()
@@ -663,7 +663,7 @@ export function createAiAdapter(opt) {
         // 去重:首選同時出現在遞補鏈時不重試同一家
         const names = [...new Set([spec?.use, ...(isarr(spec?.fallback) ? spec.fallback : [])].filter(isestr))]
         if (!names.length) throw new Error(`席位缺 use：${JSON.stringify(spec)}`)
-        const bad = names.filter((n) => !resolved.table[n])
+        const bad = names.filter((n) => !Object.hasOwn(resolved.table, n) || !resolved.table[n])
         if (bad.length) {
             const why = bad.map((n) => {
                 if (skippedOf.has(n)) return `${n}（缺金鑰 ${skippedOf.get(n)}）`
@@ -690,7 +690,7 @@ export function createAiAdapter(opt) {
     function validateSeats(seats) {
         const problems = []
         const warnings = []
-        for (const [name, spec] of Object.entries(isobj(seats) ? seats : {})) {
+        for (const [name, spec] of Object.entries(isParamObj(seats) ? seats : {})) {
             const p = seatProblem(spec)
             if (p) {
                 problems.push(`${name} → ${p}`)
@@ -813,7 +813,7 @@ export function createAiAdapter(opt) {
         if (!isestr(prompt) || !isfun(check)) {
             return fail('callJson 需要 prompt（非空字串）與 check（函數）')
         }
-        if (!isobj(callOpt)) {
+        if (!isParamObj(callOpt)) {
             callOpt = {}
         }
 
@@ -901,7 +901,7 @@ export function createAiAdapter(opt) {
      * @param {*} x 輸入規格物件(runFanout 之席位或整合規格)
      * @returns {*} 回傳規格(含 onEvent 鍵者為淺拷貝)
      */
-    const withChainedOnEvent = (x) => (isobj(x) && Object.prototype.hasOwnProperty.call(x, 'onEvent') ? { ...x, onEvent: chainOnEvent(x.onEvent) } : x)
+    const withChainedOnEvent = (x) => (isParamObj(x) && Object.prototype.hasOwnProperty.call(x, 'onEvent') ? { ...x, onEvent: chainOnEvent(x.onEvent) } : x)
 
     /**
      * 標為本機網路不通(不計此次之失敗;檔頭【工作流入口】④)
@@ -941,7 +941,7 @@ export function createAiAdapter(opt) {
          * @returns {Promise} 回傳 Promise，resolve 回傳 callAiWithFallback 之結果；整鏈皆敗且本機網路不通者另帶 skipped:true、netDown:true
          */
         const callAi = async (prompt, o) => {
-            const oo = isobj(o) ? o : {}
+            const oo = isParamObj(o) ? o : {}
             ensureWorkspace()
             const r = await wkf.callAi(prompt, { ...oo, onEvent: chainOnEvent(oo.onEvent) })
             if (chainFailed(r) && !stopRequested(oo.shouldStop) && await netDownNow()) return markNetDown(r)
@@ -955,13 +955,13 @@ export function createAiAdapter(opt) {
          *   其中整鏈皆敗之席位／整合結果各帶 skipped:true、netDown:true
          */
         const runFanout = async (o) => {
-            const oo = isobj(o) ? o : {}
-            const callOpt = isobj(oo.callOpt) ? oo.callOpt : {}
+            const oo = isParamObj(o) ? o : {}
+            const callOpt = isParamObj(oo.callOpt) ? oo.callOpt : {}
             ensureWorkspace()
             const r = await wkf.runFanout({
                 ...oo,
                 ...(isarr(oo.agents) ? { agents: oo.agents.map(withChainedOnEvent) } : {}),
-                ...(isobj(oo.integrate) ? { integrate: withChainedOnEvent(oo.integrate) } : {}),
+                ...(isParamObj(oo.integrate) ? { integrate: withChainedOnEvent(oo.integrate) } : {}),
                 callOpt: { ...callOpt, onEvent: chainOnEvent(callOpt.onEvent) },
             })
             if (!isobj(r) || r.ok === true || stopRequested(callOpt.shouldStop)) return r

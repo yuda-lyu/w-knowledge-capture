@@ -9,15 +9,16 @@
 //   judged／yielded 落在來源記錄上（同一次文件掃描，不另加成本），輪抓挑選時把「樣本足量且產出率
 //   低於門檻」者排到同層級之末——降序不停用，記錄與名額都不丟。
 
+// 【門檻從嚴】(core/captureOptions)名額、間隔、門檻、冷卻天數給了而無效一律拋,先於任何讀寫——當成未給即不設限(取全部來源、永不停用),
+//   或以 0 篇為樣本足量而停用全部來源。未給(undefined、null)才用預設。
+
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import isnum from 'wsemi/src/isnum.mjs'
-import isp0int from 'wsemi/src/isp0int.mjs'
-import cdbl from 'wsemi/src/cdbl.mjs'
-import cint from 'wsemi/src/cint.mjs'
-import { msOfTimeTZ, msOfTimeTZParam } from '../core/util/values.mjs'
+import { msOfTimeTZ, msOfTimeTZParam, cmp } from '../core/util/values.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
+import { strictReader, countOf, numOf, funOf } from '../core/captureOptions.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /**
  * 把種子來源補進集合（已存在者不動統計），並同步宣告欄位。
@@ -83,9 +84,9 @@ export async function ensureSeedSources(sources, seeds, declaredFields = ['tier'
  * 低產出判定：樣本足量（judged ≥ minJudged）且產出率低於 lowYieldRate；統計缺席者不判
  *
  * @param {Object} src 輸入來源記錄，需含 judged／yielded 統計欄位（缺席視為 0）
- * @param {Object} [opt={}] 輸入設定物件，非物件則回退為 {}
- * @param {Number} [opt.lowYieldRate] 輸入產出率門檻（0～1），未給或非正數即不判定為低產出
- * @param {Integer} [opt.minJudged=6] 輸入樣本足量之最少已判定篇數
+ * @param {Object} [opt={}] 輸入設定物件
+ * @param {Number} [opt.lowYieldRate=0] 輸入產出率門檻（0～1），未給或 0 即不判定為低產出
+ * @param {Integer} [opt.minJudged=6] 輸入樣本足量之最少已判定篇數(正整數)
  * @returns {Boolean} 回傳是否為低產出來源
  * @example
  * console.log(isLowYield({ judged: 10, yielded: 1 }, { lowYieldRate: 0.3, minJudged: 6 }))
@@ -95,32 +96,39 @@ export async function ensureSeedSources(sources, seeds, declaredFields = ['tier'
  * // => false
  */
 export function isLowYield(src, opt = {}) {
+    return lowYieldFnOf(strictReader('isLowYield', opt))(src)
+}
 
-    //check
-    if (!isobj(opt)) {
-        opt = {}
+/**
+ * 低產出之判定函數(門檻先驗一次;輪抓挑選之排序逐對比較,不逐次重驗)
+ *
+ * @param {Function} rd 輸入 strictReader 之產物(讀 lowYieldRate、minJudged)
+ * @returns {Function} 回傳 (來源記錄) => Boolean
+ * @throws {Error} lowYieldRate、minJudged 給了而無效時拋出
+ */
+function lowYieldFnOf(rd) {
+    const rate = numOf(rd, 'lowYieldRate', 0)
+    const minJudged = countOf(rd, 'minJudged', 6)
+    return (src) => {
+        if (!(rate > 0)) return false
+        const judged = Number(src?.judged) || 0
+        if (judged < minJudged) return false
+        return (Number(src?.yielded) || 0) / judged < rate
     }
-    const { lowYieldRate, minJudged } = opt
-
-    const rate = Number(lowYieldRate)
-    if (!(rate > 0)) return false
-    const judged = Number(src?.judged) || 0
-    if (judged < (minJudged ?? 6)) return false
-    return (Number(src?.yielded) || 0) / judged < rate
 }
 
 /**
  * 挑出本輪要抓的來源：先 tier，同層級內低產出者排末，再 lastFetchAt（最舊優先）；且需超過最短重抓間隔。
  *
  * @param {Object} sources 輸入來源集合，需具 select 方法
- * @param {Object} [opt={}] 輸入設定物件，非物件則回退為 {}
- * @param {Integer} [opt.limit] 輸入本輪最多取幾筆，非非負整數(含未給)即不限（全取語意，與 frontierPolicy 之 pickClues 同一規則）
- * @param {Integer} [opt.minIntervalMs=0] 輸入最短重抓間隔毫秒數，非數值(含未給)視為 0（不設間隔，已抓過者亦到期）
- * @param {Number} [opt.lowYieldRate] 輸入產出率門檻，未給或 0 即不降序
- * @param {Integer} [opt.minJudged] 輸入樣本足量之最少已判定篇數
+ * @param {Object} [opt={}] 輸入設定物件
+ * @param {Integer} [opt.limit] 輸入本輪最多取幾筆(非負整數或其數字字串;0＝不取)，未給即不限（全取語意，與 frontierPolicy 之 pickClues 同一規則）
+ * @param {Number} [opt.minIntervalMs=0] 輸入最短重抓間隔毫秒數(非負有限數)，未給視為 0（不設間隔，已抓過者亦到期）
+ * @param {Number} [opt.lowYieldRate=0] 輸入產出率門檻，未給或 0 即不降序
+ * @param {Integer} [opt.minJudged=6] 輸入樣本足量之最少已判定篇數(正整數)
  * @param {Function} [opt.filter] 輸入額外篩選 (src)=>Boolean(如只挑 grid 或排除 grid;grid 與 rss 分名額挑選用)
  * @returns {Promise} 回傳 Promise，resolve 回傳到期來源陣列（依優先序排序後取前 limit 筆）；已停用(enabled false)或暫停(paused true)者不列
- * @throws {Error} sources 缺 select 方法時拋出
+ * @throws {Error} sources 缺 select 方法、opt 非物件、opt 之鍵給了而無效(invalid opt.<鍵>: must be …)時拋出(先於讀集合)
  * @example
  * const sources = {
  *     select: async () => [
@@ -141,21 +149,16 @@ export async function pickDueSources(sources, opt = {}) {
     if (!isfun(sources?.select)) {
         throw new Error('pickDueSources 需要 sources 集合（具 select 方法）')
     }
-    if (!isobj(opt)) {
-        opt = {}
-    }
-    const { limit, lowYieldRate, minJudged } = opt
+    const rd = strictReader('pickDueSources', opt)
+    const limit = countOf(rd, 'limit', Infinity, 0)
     // 未給 minIntervalMs 時須視為 0:否則 `now - t >= undefined` 恆為 false,已抓過之來源永不到期(只剩從未抓過者);
     // 管線內呼叫端一律帶 settings.capture.sources.minIntervalMs,故只影響直接呼叫本函數者
-    let minIntervalMs = opt.minIntervalMs
-    if (!isnum(minIntervalMs)) {
-        minIntervalMs = 0
-    }
-    minIntervalMs = cdbl(minIntervalMs)
+    const minIntervalMs = numOf(rd, 'minIntervalMs', 0)
+    const extra = funOf(rd, 'filter')
+    const lowYield = lowYieldFnOf(rd)
 
     const all = await sources.select()
     const now = Date.now()
-    const extra = typeof opt.filter === 'function' ? opt.filter : null
     const due = all.filter((s) => {
         // enabled 歸品質政策(連敗／連空／零產出)單一擁有;paused 歸種子與領域同步單一擁有(領域暫停／退役、種子檔已移除)——
         //   兩欄各有其寫入者,互不覆寫(領域暫停若寫 enabled 即成第三個寫入者,恢復時會把品質政策停掉的打開)
@@ -165,14 +168,11 @@ export async function pickDueSources(sources, opt = {}) {
         const t = Date.parse(s.lastFetchAt)
         return !Number.isFinite(t) || now - t >= minIntervalMs
     })
-    const demoted = (s) => (isLowYield(s, { lowYieldRate, minJudged }) ? 1 : 0)
+    const demoted = (s) => (lowYield(s) ? 1 : 0)
     due.sort((a, b) => ((a.tier || 2) - (b.tier || 2)) ||
     (demoted(a) - demoted(b)) ||
-    String(a.lastFetchAt || '').localeCompare(String(b.lastFetchAt || '')))
-    if (!isp0int(limit)) {
-        return due
-    }
-    return due.slice(0, cint(limit))
+    cmp(String(a.lastFetchAt || ''), String(b.lastFetchAt || '')))
+    return due.slice(0, limit)
 }
 
 /**
@@ -186,14 +186,14 @@ export async function pickDueSources(sources, opt = {}) {
  * @param {Object} sources 輸入來源集合，需具 patch 方法
  * @param {Object} src 輸入來源記錄
  * @param {Object} outcome 輸入本輪結果物件，需含 ok（Boolean），可含 itemCount(Number)、error(String)
- * @param {Object} [cfg={}] 輸入設定物件，非物件則回退為 {}
+ * @param {Object} [cfg={}] 輸入設定物件
  * @param {String} [cfg.nowIso] 輸入現在時刻 ISO 字串
- * @param {Integer} [cfg.maxConsecFails=8] 輸入連續失敗幾次即停用(0＝永不因連敗停用)
- * @param {Integer} [cfg.maxConsecEmpty=5] 輸入自動衍生來源連續空回幾次即停用
+ * @param {Integer} [cfg.maxConsecFails=8] 輸入連續失敗幾次即停用(非負整數;0＝永不因連敗停用)
+ * @param {Integer} [cfg.maxConsecEmpty=5] 輸入自動衍生來源連續空回幾次即停用(非負整數;0＝永不因連空停用)
  * @param {Function} [cfg.isAutoSource] 輸入判斷是否為自動衍生來源之函數，簽名 (src)=>Boolean
  * @param {Object} [cfg.extraPatch] 輸入成功時一併寫入之額外欄位物件(逐來源狀態推進,如 grid 翻頁;失敗時不套用)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { disabled:Boolean, reason:String }
- * @throws {Error} sources 缺 patch 方法，或 outcome 非物件時拋出
+ * @throws {Error} sources 缺 patch 方法、outcome 非物件、cfg 非物件、maxConsecFails、maxConsecEmpty、isAutoSource 給了而無效(invalid cfg.<鍵>: must be …)時拋出(不寫入)
  * @example
  * const rows = new Map([['s1', { id: 's1', failCount: 7 }], ['s2', { id: 's2', failCount: 3 }]])
  * const sources = { patch: async (id, fields) => { Object.assign(rows.get(id), fields) } }
@@ -210,12 +210,11 @@ export async function recordSourceOutcome(sources, src, outcome, cfg = {}) {
     if (!isfun(sources?.patch)) {
         throw new Error('recordSourceOutcome 需要 sources 集合（具 patch 方法）')
     }
-    if (!isobj(outcome)) {
+    if (!isParamObj(outcome)) {
         throw new Error('recordSourceOutcome 需要 outcome 物件（{ ok, itemCount?, error? }）')
     }
-    if (!isobj(cfg)) {
-        cfg = {}
-    }
+    strictReader('recordSourceOutcome', cfg, 'cfg')
+    cfg = cfg ?? {}
 
     const nowIso = cfg.nowIso
     // 停用時記時刻與原因(冷卻重探之起點,reprobeSources);停用條件以本輪計數後之記錄交 sourceStopReasonOf(與符合度掃描 CS5 同一判定)
@@ -252,7 +251,7 @@ export async function recordSourceOutcome(sources, src, outcome, cfg = {}) {
  *   零產出另由 cullZeroYieldSources 以文件統計判(本函數不判)
  *
  * @param {Object} src 輸入來源記錄(讀 failCount、emptyCount)
- * @param {Object} [cfg={}] 輸入 { maxConsecFails=8, maxConsecEmpty=5, isAutoSource }
+ * @param {Object} [cfg={}] 輸入 { maxConsecFails=8, maxConsecEmpty=5, isAutoSource }(給了而無效即拋 invalid cfg.<鍵>: must be …)
  * @returns {String} 回傳停用原因;未達條件回 ''
  * @example
  * console.log(sourceStopReasonOf({ failCount: 8 }, { maxConsecFails: 8 }))
@@ -262,15 +261,16 @@ export async function recordSourceOutcome(sources, src, outcome, cfg = {}) {
  * // =>
  */
 export function sourceStopReasonOf(src, cfg = {}) {
-    if (!isobj(cfg)) cfg = {}
+    const rd = strictReader('sourceStopReasonOf', cfg, 'cfg')
+    const isAuto = funOf(rd, 'isAutoSource')
     const failCount = Number(src?.failCount) || 0
     // maxConsecFails 0＝永不因連敗停用(零件庫用法:來源由使用端管理)
-    const maxFails = cfg.maxConsecFails ?? 8
+    const maxFails = countOf(rd, 'maxConsecFails', 8, 0)
     if (maxFails > 0 && failCount >= maxFails) return `連續失敗 ${failCount} 次`
     // 空回計數只針對自動衍生來源(種子來源一時無新文不停用)
     const emptyCount = Number(src?.emptyCount) || 0
-    const maxEmpty = cfg.maxConsecEmpty ?? 5
-    if (maxEmpty > 0 && emptyCount >= maxEmpty && !!cfg.isAutoSource?.(src)) return `連續 ${emptyCount} 次無資料`
+    const maxEmpty = countOf(rd, 'maxConsecEmpty', 5, 0)
+    if (maxEmpty > 0 && emptyCount >= maxEmpty && !!isAuto?.(src)) return `連續 ${emptyCount} 次無資料`
     return ''
 }
 
@@ -325,7 +325,7 @@ export function sourceRecordProblems(src) {
  */
 export async function recordSourceChainFail(sources, src, cfg = {}) {
     if (!isfun(sources?.patch)) throw new Error('recordSourceChainFail 需要 sources 集合（具 patch 方法）')
-    if (!isobj(cfg)) cfg = {}
+    if (!isParamObj(cfg)) cfg = {}
     const chainFails = (Number(src?.chainFails) || 0) + 1
     await sources.patch(src.id, { lastFetchAt: cfg.nowIso, chainFails, lastError: cutAtChar(cfg.error || '', 200) })
     return { chainFails }
@@ -341,12 +341,12 @@ export async function recordSourceChainFail(sources, src, cfg = {}) {
  *
  * @param {Object} sources 輸入來源集合，需具 select／patch 方法
  * @param {Function} judgeOf 輸入每來源的判定統計函數，簽名 (src)=>{judged:Number, yielded:Number}|null
- * @param {Object} [cfg={}] 輸入設定物件，非物件則回退為 {}
- * @param {Integer} [cfg.minJudged=6] 輸入樣本足量之最少已判定篇數
+ * @param {Object} [cfg={}] 輸入設定物件
+ * @param {Integer} [cfg.minJudged=6] 輸入樣本足量之最少已判定篇數(正整數)
  * @param {String} [cfg.nowIso=''] 輸入現在時刻(停用時刻,冷卻重探之起點)
  * @param {Object} [cfg.log] 輸入 logger 物件（用 warn 記錄自動停用）
  * @returns {Promise} 回傳 Promise，resolve 回傳 { culled:Integer, synced:Integer }
- * @throws {Error} sources 缺 select／patch 方法，或 judgeOf 非函數時拋出
+ * @throws {Error} sources 缺 select／patch 方法、judgeOf 非函數、cfg 非物件、cfg.minJudged 給了而非正整數時拋出(先於讀集合)
  * @example
  * const rows = new Map([['s1', { id: 's1', name: '示範站', enabled: true }], ['s2', { id: 's2', name: '產出站', enabled: true }]])
  * const sources = {
@@ -368,11 +368,9 @@ export async function cullZeroYieldSources(sources, judgeOf, cfg = {}) {
     if (!isfun(judgeOf)) {
         throw new Error('cullZeroYieldSources 需要 judgeOf 函數')
     }
-    if (!isobj(cfg)) {
-        cfg = {}
-    }
+    const minJudged = countOf(strictReader('cullZeroYieldSources', cfg, 'cfg'), 'minJudged', 6)
+    cfg = cfg ?? {}
 
-    const minJudged = cfg.minJudged ?? 6
     let culled = 0
     let synced = 0
     for (const s of await sources.select()) {
@@ -443,11 +441,11 @@ export const freshWindowPatch = (nowIso) => ({ windowFrom: nowIso || '', failCou
  * @param {Object} sources 輸入來源集合，需具 select／patch 方法
  * @param {Object} [cfg={}] 輸入設定物件
  * @param {String} [cfg.nowIso] 輸入現在時刻(帶時差之時刻字串;未給或空字串回空結果)
- * @param {Number} [cfg.reprobeDays=0] 輸入基本冷卻天數(0＝不重探)
- * @param {Integer} [cfg.reprobePerRun=0] 輸入每輪至多重探數(0＝不重探)
+ * @param {Number} [cfg.reprobeDays=0] 輸入基本冷卻天數(非負有限數;0＝不重探)
+ * @param {Integer} [cfg.reprobePerRun=0] 輸入每輪至多重探數(非負整數;0＝不重探)
  * @param {Object} [cfg.log] 輸入 logger 物件(info 記錄重探)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { reprobed:Array(來源 id), stamped:Integer(補記停用時刻數), due:Integer(冷卻已滿數) }
- * @throws {Error} sources 缺 select／patch 方法;cfg.nowIso 給了而非帶時差之時刻字串(invalid cfg.nowIso: …)時拋出
+ * @throws {Error} sources 缺 select／patch 方法;cfg 非物件、reprobeDays、reprobePerRun 給了而無效、cfg.nowIso 給了而非帶時差之時刻字串(invalid cfg.nowIso: …)時拋出
  * @example
  * const rows = new Map([['s1', { id: 's1', name: '示範站', enabled: false, disabledAt: '2026-01-01T00:00:00Z', reprobes: 0 }]])
  * const sources = {
@@ -465,13 +463,12 @@ export async function reprobeSources(sources, cfg = {}) {
     if (!isfun(sources?.select) || !isfun(sources?.patch)) {
         throw new Error('reprobeSources 需要 sources 集合（具 select/patch 方法）')
     }
-    if (!isobj(cfg)) {
-        cfg = {}
-    }
+    const rd = strictReader('reprobeSources', cfg, 'cfg')
+    const days = numOf(rd, 'reprobeDays', 0)
+    const perRun = countOf(rd, 'reprobePerRun', 0, 0)
+    cfg = cfg ?? {}
 
     const out = { reprobed: [], stamped: 0, due: 0 }
-    const days = Number(cfg.reprobeDays) || 0
-    const perRun = Number(cfg.reprobePerRun) || 0
     // 現在時刻給了即驗(停用重探時亦同):不合即拋,先於讀集合。取一次:驗的值即寫入的值
     const nowIso = cfg.nowIso
     const nowMs = msOfTimeTZParam(nowIso, 'cfg.nowIso')
@@ -487,7 +484,7 @@ export async function reprobeSources(sources, cfg = {}) {
         if (reprobeDue(s.disabledAt, s.reprobes, nowMs, days)) due.push(s)
     }
     out.due = due.length
-    due.sort((a, b) => String(a.disabledAt).localeCompare(String(b.disabledAt)) || String(a.id).localeCompare(String(b.id)))
+    due.sort((a, b) => cmp(String(a.disabledAt), String(b.disabledAt)) || cmp(String(a.id), String(b.id)))
     for (const s of due.slice(0, perRun)) {
         await sources.patch(s.id, { enabled: true, ...freshWindowPatch(nowIso), reprobes: (Number(s.reprobes) || 0) + 1, reprobedAt: nowIso })
         out.reprobed.push(s.id)

@@ -12,15 +12,17 @@
 //   狀態 evicted、記錄保留（去重憑證）；日後再被提及即累加 hits 並復活為 pending——
 //   淘汰的是「至今只被提過一次的冷門線索」，不是資訊本身。
 
-import isobj from 'wsemi/src/isobj.mjs'
+// 【上限從嚴】(core/captureOptions)取件上限、待探索上限、重試與重探次數、型別清單給了而無效一律拋,先於任何讀寫——當成未給即不設限(取全部線索、
+//   不淘汰),或改用預設之型別清單。未給(undefined、null)才用預設。
+
 import isfun from 'wsemi/src/isfun.mjs'
-import isp0int from 'wsemi/src/isp0int.mjs'
-import cint from 'wsemi/src/cint.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import { sha1, normalizeClue, cutAtChar } from '../util/text.mjs'
 import { normalizeUrl } from '../util/web.mjs'
 import { scriptOf } from '../locale.mjs'
 import { backoffUntil, inBackoff } from './docPolicy.mjs'
-import { msOfTimeTZParam } from '../util/values.mjs'
+import { msOfTimeTZParam, cmp } from '../util/values.mjs'
+import { strictReader, countOf, numOf, strListOf, isParamObj } from '../captureOptions.mjs'
 
 /**
  * 線索去重鍵（折疊後）：keyword/topic 走 normalizeClue（固定之線索折疊，與概念分群脫鉤），site 走 normalizeUrl
@@ -62,26 +64,25 @@ const CLUE_REFS_MAX = 10
 export function cluePriority(a, b) {
     return (b.hits || 1) - (a.hits || 1) ||
     skipDerived(a) - skipDerived(b) ||
-    String(a.addedAt || '').localeCompare(String(b.addedAt || ''))
+    cmp(String(a.addedAt || ''), String(b.addedAt || ''))
 }
 
 /**
  * 線索格式之判定規則(寫入 saveClues 與符合度掃描 CS9 同一份;取 cfg 之 types／maxValueLen／groundText)
  *
- * @param {Object} [cfg={}] 輸入設定物件(同 saveClues 之 cfg)，非物件則回退為 {}
+ * @param {Object} [cfg={}] 輸入設定物件(同 saveClues 之 cfg)
  * @returns {Object} 回傳 { types:Array, maxLen:Integer, siteGrounded:(url)=>Boolean(材料未給 → 恆真) }
+ * @throws {Error} cfg 非物件、cfg.types 給了而非非空字串之陣列、cfg.maxValueLen 給了而非正整數、cfg.groundText 給了而非字串(當成未給即不檢 CS11)時拋出(invalid cfg.<鍵>: must be …)
  * @example
  * console.log(clueRulesOf({}).maxLen)
  * // => 120
  */
 export function clueRulesOf(cfg = {}) {
-    if (!isobj(cfg)) {
-        cfg = {}
-    }
-    const ground = typeof cfg.groundText === 'string' ? cfg.groundText.toLowerCase() : null
+    const rd = strictReader('clueRulesOf', cfg, 'cfg')
+    const ground = rd.strict('groundText', null, (v) => typeof v === 'string', 'a string')?.toLowerCase() ?? null
     return {
-        types: cfg.types || ['keyword', 'topic', 'site'],
-        maxLen: cfg.maxValueLen ?? 120,
+        types: strListOf(rd, 'types', 'cfg') ?? ['keyword', 'topic', 'site'],
+        maxLen: countOf(rd, 'maxValueLen', 120),
         // 網址或其主機(去 www.)見於材料;材料未給 → 不檢
         siteGrounded: (url) => {
             if (ground === null) return true
@@ -124,16 +125,16 @@ export function clueDropOf(e, rules) {
  *
  * @param {Object} frontier 輸入 frontier 集合，需具 get／patch／insertNew 方法
  * @param {Array} clues 輸入線索陣列 [{type, value, why}]；type 白名單由 cfg.types 決定
- * @param {Object} [cfg={}] 輸入設定物件，非物件則回退為 {}
- * @param {Array} [cfg.types=['keyword','topic','site']] 輸入合法型別白名單字串陣列
+ * @param {Object} [cfg={}] 輸入設定物件
+ * @param {Array} [cfg.types=['keyword','topic','site']] 輸入合法型別白名單(非空字串之陣列;空陣列＝一種都不收)
  * @param {String} [cfg.fromRef] 輸入本批線索之來源標記（如 'skip:<docId>'）
  * @param {String} [cfg.nowIso] 輸入現在時刻 ISO 字串
- * @param {Integer} [cfg.maxValueLen=120] 輸入線索值最大長度，超過即略過
+ * @param {Integer} [cfg.maxValueLen=120] 輸入線索值最大長度(正整數)，超過即略過
  * @param {String} [cfg.groundText] 輸入送給 AI 之材料(給了即檢 CS11:site 線索之網址或其主機須見於材料,否則不入庫——防模型自編網址)
  * @param {Object} [cfg.locale] 輸入語言設定或字形政策(core/locale;CS12 之值轉正體依之——非繁體中文之語言不轉;未給＝臺灣正體)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { addCount:Integer, merged:Integer, revived:Integer,
  *   dropped:{ type, empty, long, site, ungrounded }(未入庫者,逐因計數;檢定標準 CS9／CS11), toTw:Integer(值轉正體者;CS12) }
- * @throws {Error} frontier 缺 get／patch／insertNew 方法、或 cfg.locale 不合時拋出
+ * @throws {Error} frontier 缺 get／patch／insertNew 方法、cfg 非物件、cfg.types、cfg.maxValueLen 給了而無效、或 cfg.locale 不合時拋出(先於任何讀寫)
  * @example
  * let rows = new Map()
  * let frontier = {
@@ -152,9 +153,8 @@ export async function saveClues(frontier, clues, cfg = {}) {
     if (!isfun(frontier?.get) || !isfun(frontier?.patch) || !isfun(frontier?.insertNew)) {
         throw new Error('saveClues 需要 frontier 集合（具 get/patch/insertNew 方法）')
     }
-    if (!isobj(cfg)) {
-        cfg = {}
-    }
+    const rules = clueRulesOf(cfg)
+    cfg = cfg ?? {}
     const script = scriptOf(cfg.locale, 'saveClues 之 cfg.locale')
 
     let addCount = 0
@@ -162,7 +162,6 @@ export async function saveClues(frontier, clues, cfg = {}) {
     let revived = 0
     let tw = 0
     const dropped = { type: 0, empty: 0, long: 0, site: 0, ungrounded: 0 }
-    const rules = clueRulesOf(cfg)
     for (const e of clues || []) {
         const { drop, type, raw } = clueDropOf(e, rules)
         if (drop) {
@@ -214,11 +213,11 @@ export async function saveClues(frontier, clues, cfg = {}) {
  *   失敗之高 hits 線索若不退避,下一輪必再被挑中,兩輪即轉 failed
  *
  * @param {Object} frontier 輸入 frontier 集合，需具 select 方法
- * @param {Integer} [limit] 輸入本輪最多取幾筆，非非負整數則不限（取全部待消化線索）
+ * @param {Integer} [limit] 輸入本輪最多取幾筆(非負整數或其數字字串;0＝不取)，未給(undefined、null)則不限（取全部待消化線索）
  * @param {Object} [opt={}] 輸入設定物件
- * @param {Number} [opt.nowMs=Date.now()] 輸入現在時刻(毫秒;退避判斷)
+ * @param {Number} [opt.nowMs=Date.now()] 輸入現在時刻(毫秒,非負有限數;退避判斷)
  * @returns {Promise} 回傳 Promise，resolve 回傳依優先序排序後之線索陣列
- * @throws {Error} frontier 缺 select 方法時拋出
+ * @throws {Error} frontier 缺 select 方法、limit 給了而非非負整數(invalid limit: …)、opt 非物件、opt.nowMs 給了而無效時拋出(先於讀集合)
  * @example
  * let rows = [
  *     { id: 'c1', value: '黑洞光譜', status: 'pending', hits: 1, addedAt: '2026-09-01' },
@@ -235,13 +234,11 @@ export async function pickClues(frontier, limit, opt = {}) {
     if (!isfun(frontier?.select)) {
         throw new Error('pickClues 需要 frontier 集合（具 select 方法）')
     }
-    const nowMs = Number.isFinite(opt?.nowMs) ? opt.nowMs : Date.now()
+    const nowMs = numOf(strictReader('pickClues', opt), 'nowMs', undefined) ?? Date.now()
+    if (limit !== undefined && limit !== null && !iseint(limit, { use: 'count', min: 0 })) throw new Error('invalid limit: must be a non-negative integer')
 
     const pending = (await frontier.select({ status: 'pending' })).filter((c) => !inBackoff(c, nowMs)).sort(cluePriority)
-    if (!isp0int(limit)) {
-        return pending
-    }
-    return pending.slice(0, cint(limit))
+    return pending.slice(0, limit === undefined || limit === null ? Infinity : Number(limit))
 }
 
 /**
@@ -254,9 +251,9 @@ export async function pickClues(frontier, limit, opt = {}) {
  * @param {String} [cfg.nowIso] 輸入現在時刻(帶時差之時刻字串;退避期限之起點;未給或空字串不退避)
  * @param {String} [cfg.error] 輸入延後原因(記入 lastError，至多 150 字)
  * @param {String} [cfg.kind='endpoint'] 輸入延後種類，'chain'(逐線索鏈異常，累計 chainFails)／'endpoint'(探測端點故障)／'net'(本機網路不通)，後兩者累計 deferrals
- * @param {Number} [cfg.backoffHours=6] 輸入首次退避小時(第 n 次延後 backoffHours×4^(n-1) 小時)
+ * @param {Number} [cfg.backoffHours=6] 輸入首次退避小時(非負有限數;第 n 次延後 backoffHours×4^(n-1) 小時;0＝不退避)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { retryAt:String(退避期限 ISO), chainFails:Integer(延後後之鏈異常累計次數) }
- * @throws {Error} frontier 缺 patch 方法時拋出;cfg.nowIso 給了而非帶時差之時刻字串時拋出(invalid cfg.nowIso: …;不寫入)
+ * @throws {Error} frontier 缺 patch 方法時拋出;cfg 非物件、cfg.backoffHours 給了而無效、cfg.nowIso 給了而非帶時差之時刻字串時拋出(invalid cfg.<鍵>: …;不寫入)
  * @example
  * let frontier = { patch: async () => {} }
  * let cfg = { nowIso: '2026-09-01T00:00:00Z', kind: 'net', error: '網路不通' }
@@ -265,10 +262,11 @@ export async function pickClues(frontier, limit, opt = {}) {
  */
 export async function deferClue(frontier, clue, cfg = {}) {
     if (!isfun(frontier?.patch)) throw new Error('deferClue 需要 frontier 集合（具 patch 方法）')
-    if (!isobj(cfg)) cfg = {}
+    const backoffHours = numOf(strictReader('deferClue', cfg, 'cfg'), 'backoffHours', 6)
+    cfg = cfg ?? {}
     const kind = cfg.kind || 'endpoint'
     const n = kind === 'chain' ? (Number(clue.chainFails) || 0) + 1 : (Number(clue.deferrals) || 0) + 1
-    const retryAt = backoffUntil(msOfTimeTZParam(cfg.nowIso, 'cfg.nowIso'), n, cfg.backoffHours ?? 6)
+    const retryAt = backoffUntil(msOfTimeTZParam(cfg.nowIso, 'cfg.nowIso'), n, backoffHours)
     const patch = { retryAt, lastError: cutAtChar(cfg.error || '', 150), ...(kind === 'chain' ? { chainFails: n } : { deferrals: n }) }
     await frontier.patch(clue.id, patch)
     return { retryAt, chainFails: kind === 'chain' ? n : Number(clue.chainFails) || 0 }
@@ -279,13 +277,13 @@ export async function deferClue(frontier, clue, cfg = {}) {
  *   failed 若無任何回收路徑,因斷網或端點故障轉 failed 者即永久遺失;failedAt 未記者以首次觀察為起點(先補時刻)
  *
  * @param {Object} frontier 輸入 frontier 集合，需具 select／patch 方法
- * @param {Object} [cfg={}] 輸入設定物件，非物件則回退為 {}
- * @param {Number} [cfg.nowMs=Date.now()] 輸入現在時刻(毫秒;冷卻判斷)
+ * @param {Object} [cfg={}] 輸入設定物件
+ * @param {Number} [cfg.nowMs=Date.now()] 輸入現在時刻(毫秒,非負有限數;冷卻判斷)
  * @param {String} [cfg.nowIso] 輸入現在時刻 ISO 字串(記入 failedAt、reprobedAt)
- * @param {Number} [cfg.reprobeDays=0] 輸入基本冷卻天數，≤ 0 即不重探
- * @param {Integer} [cfg.perRun=0] 輸入本輪最多重探幾筆，≤ 0 即不重探
+ * @param {Number} [cfg.reprobeDays=0] 輸入基本冷卻天數(非負有限數)，0 即不重探
+ * @param {Integer} [cfg.perRun=0] 輸入本輪最多重探幾筆(非負整數)，0 即不重探
  * @returns {Promise} 回傳 Promise，resolve 回傳 { reprobed:Array(重探之線索，為重探前之記錄；已改回 pending、tries 歸零), stamped:Integer(補記 failedAt 者) }
- * @throws {Error} frontier 缺 select／patch 方法時拋出
+ * @throws {Error} frontier 缺 select／patch 方法、cfg 非物件、nowMs、reprobeDays、perRun 給了而無效(invalid cfg.<鍵>: must be …)時拋出(先於讀集合)
  * @example
  * let rows = new Map([['c1', { id: 'c1', status: 'failed', failedAt: '2026-08-01T00:00:00Z' }], ['c2', { id: 'c2', status: 'failed' }]])
  * let frontier = {
@@ -299,11 +297,11 @@ export async function deferClue(frontier, clue, cfg = {}) {
  */
 export async function reprobeFailedClues(frontier, cfg = {}) {
     if (!isfun(frontier?.select) || !isfun(frontier?.patch)) throw new Error('reprobeFailedClues 需要 frontier 集合（具 select/patch 方法）')
-    if (!isobj(cfg)) cfg = {}
-    const days = Number(cfg.reprobeDays) || 0
-    const perRun = Number.isInteger(cfg.perRun) ? cfg.perRun : 0
+    const rd = strictReader('reprobeFailedClues', cfg, 'cfg')
+    const days = numOf(rd, 'reprobeDays', 0)
+    const perRun = countOf(rd, 'perRun', 0, 0)
+    const nowMs = numOf(rd, 'nowMs', undefined) ?? Date.now()
     if (days <= 0 || perRun <= 0) return { reprobed: [], stamped: 0 }
-    const nowMs = Number.isFinite(cfg.nowMs) ? cfg.nowMs : Date.now()
     const failed = await frontier.select({ status: 'failed' })
     let stamped = 0
     const due = []
@@ -327,10 +325,10 @@ export async function reprobeFailedClues(frontier, cfg = {}) {
  *
  * @param {Object} frontier 輸入 frontier 集合，需具 select／patch 方法
  * @param {Object} cfg 輸入設定物件
- * @param {Integer} cfg.maxPending 輸入 pending 數量上限，≤ 0 即不設限
+ * @param {Integer} [cfg.maxPending=0] 輸入 pending 數量上限(非負整數)，0 即不設限
  * @param {String} [cfg.nowIso] 輸入現在時刻 ISO 字串(記入 evictedAt)
  * @returns {Promise} 回傳 Promise，resolve 回傳 {pending:Integer(淘汰後之 pending 數), evicted:Integer(本輪淘汰數)}
- * @throws {Error} frontier 缺 select／patch 方法時拋出
+ * @throws {Error} frontier 缺 select／patch 方法、cfg 非物件、cfg.maxPending 給了而非非負整數時拋出(先於讀集合)
  * @example
  * let rows = new Map([
  *     ['c1', { id: 'c1', status: 'pending', hits: 1, addedAt: '2026-09-01' }],
@@ -351,11 +349,11 @@ export async function enforceFrontierCap(frontier, cfg) {
         throw new Error('enforceFrontierCap 需要 frontier 集合（具 select/patch 方法）')
     }
 
-    const max = Number(cfg?.maxPending) || 0
+    const max = countOf(strictReader('enforceFrontierCap', cfg, 'cfg'), 'maxPending', 0, 0)
     const pending = await frontier.select({ status: 'pending' })
     if (max <= 0 || pending.length <= max) return { pending: pending.length, evicted: 0 }
     const victims = pending.slice().sort(cluePriority).slice(max)
-    for (const c of victims) await frontier.patch(c.id, { status: 'evicted', evictedAt: cfg.nowIso })
+    for (const c of victims) await frontier.patch(c.id, { status: 'evicted', evictedAt: cfg?.nowIso })
     return { pending: max, evicted: victims.length }
 }
 
@@ -367,10 +365,11 @@ export async function enforceFrontierCap(frontier, cfg) {
  * @param {Object} outcome 輸入本輪消化結果物件，需含 ok（Boolean），可含 resolved(String)、yieldDocs(Number)、error(String)
  * @param {Object} [cfg={}] 輸入設定物件，非物件則回退為 {}
  * @param {String} [cfg.nowIso] 輸入現在時刻(帶時差之時刻字串)
- * @param {Integer} [cfg.maxTries=2] 輸入最多重試幾次，達上限轉 failed
- * @param {Number} [cfg.backoffHours=0] 輸入失敗後之退避小時(retryAt;第 n 次失敗 backoffHours×4^(n-1);0＝不退避)
+ * @param {Integer} [cfg.maxTries=2] 輸入最多重試幾次(正整數)，達上限轉 failed
+ * @param {Number} [cfg.backoffHours=0] 輸入失敗後之退避小時(非負有限數;retryAt;第 n 次失敗 backoffHours×4^(n-1);0＝不退避)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { status:String('done'｜'failed'｜'pending') }
- * @throws {Error} frontier 缺 patch 方法，或 outcome 非物件時拋出;cfg.nowIso 給了而非帶時差之時刻字串時拋出(invalid cfg.nowIso: …;不寫入)
+ * @throws {Error} frontier 缺 patch 方法，或 outcome 非物件時拋出;cfg 非物件、cfg.maxTries、cfg.backoffHours 給了而無效、cfg.nowIso 給了而非帶時差之時刻字串時
+ *   拋出(invalid cfg.<鍵>: …;不寫入)
  * @example
  * let rows = new Map([['c1', { id: 'c1', status: 'pending', tries: 0 }]])
  * let frontier = { patch: async (id, p) => { Object.assign(rows.get(id), p) } }
@@ -386,12 +385,13 @@ export async function settleClue(frontier, clue, outcome, cfg = {}) {
     if (!isfun(frontier?.patch)) {
         throw new Error('settleClue 需要 frontier 集合（具 patch 方法）')
     }
-    if (!isobj(outcome)) {
+    if (!isParamObj(outcome)) {
         throw new Error('settleClue 需要 outcome 物件（{ ok, resolved?, yieldDocs?, error? }）')
     }
-    if (!isobj(cfg)) {
-        cfg = {}
-    }
+    const rd = strictReader('settleClue', cfg, 'cfg')
+    const maxTries = countOf(rd, 'maxTries', 2)
+    const backoffHours = numOf(rd, 'backoffHours', 0)
+    cfg = cfg ?? {}
     // 現在時刻先驗(各分支皆寫入它):給了而不合即拋,不寫入
     const nowMs = msOfTimeTZParam(cfg.nowIso, 'cfg.nowIso')
 
@@ -400,9 +400,9 @@ export async function settleClue(frontier, clue, outcome, cfg = {}) {
         await frontier.patch(clue.id, { status: 'done', tries, resolvedAt: cfg.nowIso, resolved: outcome.resolved || '', yieldDocs: outcome.yieldDocs ?? 0, ...(clue.retryAt ? { retryAt: '' } : {}) })
         return { status: 'done' }
     }
-    const status = tries >= (cfg.maxTries ?? 2) ? 'failed' : 'pending'
+    const status = tries >= maxTries ? 'failed' : 'pending'
     // 未達上限者退避(不在下一輪立即再試);轉 failed 者記 failedAt(冷卻重探之起點,reprobeFailedClues)
-    const retryAt = status === 'pending' ? backoffUntil(nowMs, tries, cfg.backoffHours || 0) : ''
+    const retryAt = status === 'pending' ? backoffUntil(nowMs, tries, backoffHours) : ''
     await frontier.patch(clue.id, { status, tries, lastError: cutAtChar(outcome.error || '', 150), ...(status === 'failed' ? { failedAt: cfg.nowIso, retryAt: '' } : (retryAt ? { retryAt } : {})) })
     return { status }
 }

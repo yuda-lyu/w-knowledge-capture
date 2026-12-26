@@ -20,10 +20,12 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { execFile } from 'child_process'
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
-import isfun from 'wsemi/src/isfun.mjs'
 import execProcessKillPid from 'wsemi/src/execProcessKillPid.mjs'
+import { strictReader, boolOf, funOf } from '../captureOptions.mjs'
+import { cutAtChar } from '../util/text.mjs'
+import { errText } from '../util/errText.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /** Playwright 暫存 profile 目錄名前綴 */
 export const PLAYWRIGHT_PROFILE_PREFIX = 'playwright_chromiumdev_profile-'
@@ -99,7 +101,7 @@ export function listProcessesWin() {
 export function findOrphans(procs, targets = HYGIENE_TARGETS_DEFAULT, opt = {}) {
     if (!isarr(procs)) procs = []
     if (!isarr(targets)) targets = HYGIENE_TARGETS_DEFAULT
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     const byPid = new Map(procs.map((p) => [p.pid, p]))
     const alive = new Set(isarr(opt.alivePids) ? opt.alivePids : [])
     const targetOf = (p) => targets.find((t) => t.image.test(p.name) && t.cmd.test(p.cmd))
@@ -126,15 +128,18 @@ export function findOrphans(procs, targets = HYGIENE_TARGETS_DEFAULT, opt = {}) 
 /**
  * 回收孤兒瀏覽器行程:列行程 → 找孤兒根 → 樹狀殺 → 重列回驗
  *
- * @param {Object} [opt={}] 輸入設定物件
+ * 會殺行程與刪目錄:opt 各鍵給了而無效一律先拋,不改用預設(否則替身給錯即列舉並殺真實行程、dryRun 給錯即真的殺)
+ *
+ * @param {Object} [opt={}] 輸入設定物件,只收下列各鍵
  * @param {Function} [opt.listProcesses=listProcessesWin] 輸入行程清單函數 async () => [{ name, pid, ppid, createdMs, cmd }]
  * @param {Function} [opt.killTree=execProcessKillPid] 輸入樹狀殺除函數 async (pid) => void
- * @param {Array} [opt.targets=HYGIENE_TARGETS_DEFAULT] 輸入目標定義
+ * @param {Array} [opt.targets=HYGIENE_TARGETS_DEFAULT] 輸入目標定義，空陣列＝一種都不回收
  * @param {Boolean} [opt.dryRun=false] 輸入只列不殺
  * @param {Function} [opt.filter] 輸入孤兒過濾函數 (orphan) => Boolean(如實網測試只回收本次測試期間誕生者:o.createdMs ≥ 開始時刻)
  * @param {String} [opt.tmpDir=os.tmpdir()] 輸入暫存目錄(孤兒 Chrome 之 profile 須為其直屬子目錄才刪;測試注入)
  * @param {Function} [opt.removeDir] 輸入刪目錄函數 (dir) => void(預設 fs.rmSync 遞迴;測試注入)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { scanned, orphans:Array, killed:Array, failed:Array, profiles:{ removed:Array, failed:Array }, skipped?:String }
+ * @throws {Error} opt 非物件、含不認得之鍵、或各鍵給了而無效(invalid opt.<鍵>: must be …)時拋出(先於列舉行程)
  * @example
  * // 以替身注入行程清單與殺除函數，不列舉真實行程、不殺任何行程
  * let procs = [{ name: 'chrome.exe', pid: 2, ppid: 1, createdMs: 10, cmd: 'chrome.exe playwright_chromiumdev_profile-x' }]
@@ -146,22 +151,27 @@ export function findOrphans(procs, targets = HYGIENE_TARGETS_DEFAULT, opt = {}) 
  * // => 1 [ 2 ] [ 2 ] 0
  */
 export async function sweepOrphanBrowsers(opt = {}) {
-    if (!isobj(opt)) opt = {}
-    const list = isfun(opt.listProcesses) ? opt.listProcesses : listProcessesWin
-    const kill = isfun(opt.killTree) ? opt.killTree : execProcessKillPid
-    const targets = isarr(opt.targets) ? opt.targets : HYGIENE_TARGETS_DEFAULT
+    const rd = strictReader('sweepOrphanBrowsers', opt, 'opt', ['listProcesses', 'killTree', 'targets', 'dryRun', 'filter', 'tmpDir', 'removeDir'])
+    const ownList = funOf(rd, 'listProcesses')
+    const list = ownList || listProcessesWin
+    const kill = funOf(rd, 'killTree') || execProcessKillPid
+    const targets = rd.strict('targets', HYGIENE_TARGETS_DEFAULT, isarr, 'an array')
+    const dryRun = boolOf(rd, 'dryRun', false)
+    const filter = funOf(rd, 'filter')
+    const tmpDir = rd.strictPath('tmpDir', os.tmpdir(), { nonBlank: true })
+    const removeDir = funOf(rd, 'removeDir') || ((d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 2 }))
     const profiles = { removed: [], failed: [] }
-    if (!isfun(opt.listProcesses) && process.platform !== 'win32') return { scanned: 0, orphans: [], killed: [], failed: [], profiles, skipped: '非 Windows：不動作' }
+    if (!ownList && process.platform !== 'win32') return { scanned: 0, orphans: [], killed: [], failed: [], profiles, skipped: '非 Windows：不動作' }
     const procs = await list()
-    const orphans = findOrphans(procs, targets).filter((o) => !isfun(opt.filter) || opt.filter(o))
-    if (opt.dryRun || !orphans.length) return { scanned: procs.length, orphans, killed: [], failed: [], profiles }
+    const orphans = findOrphans(procs, targets).filter((o) => !filter || filter(o))
+    if (dryRun || !orphans.length) return { scanned: procs.length, orphans, killed: [], failed: [], profiles }
     const errors = new Map()
     for (const o of orphans) {
         try {
             await kill(o.pid)
         }
         catch (e) {
-            errors.set(o.pid, String(e?.message || e).slice(0, 120))
+            errors.set(o.pid, cutAtChar(errText(e), 120))
         }
     }
     // 回驗:殺後重列,仍在者為失敗(taskkill 可能因權限或行程正在終止而無效)
@@ -173,8 +183,7 @@ export async function sweepOrphanBrowsers(opt = {}) {
         else killed.push(o)
     }
     // 已回驗殺除之孤兒 Chrome:刪其暫存 profile(只限暫存目錄之直屬子目錄且帶 Playwright 前綴;刪後回驗)
-    const tmpRoot = path.resolve(opt.tmpDir || os.tmpdir()).toLowerCase()
-    const removeDir = isfun(opt.removeDir) ? opt.removeDir : (d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 2 })
+    const tmpRoot = path.resolve(tmpDir).toLowerCase()
     for (const o of killed) {
         if (!o.profileDir) continue
         const abs = path.resolve(o.profileDir)
@@ -185,7 +194,7 @@ export async function sweepOrphanBrowsers(opt = {}) {
             else profiles.removed.push(abs)
         }
         catch (e) {
-            profiles.failed.push({ dir: abs, error: String(e?.message || e).slice(0, 120) })
+            profiles.failed.push({ dir: abs, error: cutAtChar(errText(e), 120) })
         }
     }
     return { scanned: procs.length, orphans, killed, failed, profiles }

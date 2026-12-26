@@ -4,12 +4,15 @@
 //   ②修法與判定同一定義:領域標籤 toTw、線索值 toTwKeepLinks(網址與 [[連結]] 不轉)
 //   ③種子領域不寫庫(標籤以種子為準,每輪同步覆寫)→ 列 unfixable
 //   ④線索鍵不得因此改變:轉換後之值算出之 clueKey 須等於記錄 id,否則列 unfixable(線索折疊未啟用時即如此)
-//   ⑤處置帳(帳協定)逐件先寫入、即記帳、再回驗;回退＝撤銷該次處置之效果——依帳逆序以回退防護還原(值＝after 者寫回、已＝before 者已完成、
+//   ⑤處置帳(帳協定)逐件先記帳列、再寫入、後回驗,寫入未生效者附作廢列;回退＝撤銷該次處置之效果——依帳逆序以回退防護還原(值＝after 者寫回、已＝before 者已完成、
 //     其後被改動或記錄不在 → 衝突:不覆寫、不記回退列,acceptCurrent 記取代列)並附寫回退列,讀帳排除已回退與被取代者;讀帳遇無法解析之列即拋
 //     (allowBad 才略過);本模組之列＝stds 含 CS12 之值列及 CS12_HOLD_OBJECT 之待判列與結案列(讀帳、連鎖斷言、回退同一判定)
 //   ⑥修不了者登錄使用者待判(鍵 CS12_HOLD_OBJECT:id:CS12;已有未結或已豁免者不重登;未開 holds 集合 → errors;登錄列記登錄前之記錄);已不再違反之
 //     未結登錄由預演列出(resolvable)、套用結案;回退:登錄列只動同一登錄(未結且 since＝帳列時刻)、結案列仍為該次所結者復原
-//   ⑦連鎖斷言:值列之現值＝帳列之 after;登錄列已登錄、結案列已結案
+//   ⑦連鎖斷言:值列之現值＝帳列之 after(帳列缺該欄之 after 者無從驗證,列為問題);登錄列已登錄、結案列已結案
+//   ⑧只結已確認者:只交領域或只交線索集合者,查無其物件之登錄不列 resolvable;套用結案前以現值確認(又違反者列 stale、無從確認者列 errors,皆不結案);
+//     修不了者登錄前同樣以現值確認(已改正或已不在者列 stale、不登錄)
+//   中斷後重跑另見 unit-capture-interrupt
 // 執行:自套件根 npx mocha test/unit-cs12fix.test.mjs(暫存 test/_tmp/cs12fix-<pid>,測完即刪;記憶體集合,不連網)
 
 import assert from 'node:assert/strict'
@@ -22,6 +25,7 @@ import { waiveHold } from '../src/core/stores/holds.mjs'
 import { auditCaptureStandards, CS12_HOLD_OBJECT } from '../src/standards/audit.mjs'
 import { clueKey } from '../src/core/stores/frontierPolicy.mjs'
 import { setConceptFold } from '../src/core/util/text.mjs'
+import { readJsonlRows } from '../src/core/util/jsonl.mjs'
 
 const AT = '2026-10-06T12:00:00+08:00'
 const cn2tw = OpenCC.Converter({ from: 'cn', to: 'tw' })
@@ -117,13 +121,15 @@ describe('unit-cs12fix', function() {
             assert.equal(plan.counts.violations, 1, 'site 線索不計')
         })
 
-        it('ids 只處置指定物件;limit 至多處置幾件(修不了者不計入,達上限即停);無效之 ids／limit 視為不限', async () => {
+        it('ids 只處置指定物件;limit 至多處置幾件(修不了者不計入,達上限即停);未給即不限、ids 為空陣列者一件都不處置、limit 給了而無效即拋', async () => {
             assert.deepEqual((await planCs12Fix(mk(), { ids: ['a1'] })).items.map((x) => x.id), ['a1'])
             assert.deepEqual((await planCs12Fix(mk(), { ids: ['zzz'] })).items, [])
-            assert.equal((await planCs12Fix(mk(), { ids: [] })).items.length, 2, '空陣列視同未給')
+            const none = await planCs12Fix(mk(), { ids: [] })
+            assert.deepEqual([none.items, none.unfixable], [[], []], '空陣列＝一項都不選')
             const one = await planCs12Fix(mk(), { limit: 1 })
             assert.deepEqual([one.items.map((x) => x.id), one.counts.violations], [['a1'], 3], 'violations 為掃描之全部違反')
-            for (const bad of [0, -1, 1.5, 'x', null]) assert.equal((await planCs12Fix(mk(), { limit: bad })).items.length, 2, `limit=${String(bad)}`)
+            for (const v of [undefined, null]) assert.equal((await planCs12Fix(mk(), { limit: v, ids: v })).items.length, 2, `limit=${String(v)}`)
+            for (const bad of [0, -1, 1.5, 'x']) await assert.rejects(() => planCs12Fix(mk(), { limit: bad }), /^Error: invalid opt\.limit: must be a positive integer$/, `limit=${String(bad)}`)
         })
 
         it('已豁免者不在處置範圍:掃描以登錄物件 CS12_HOLD_OBJECT 認 waived(此前未帶登錄物件,豁免永不生效);open 之登錄不豁免、他標準之豁免不適用', async () => {
@@ -137,10 +143,11 @@ describe('unit-cs12fix', function() {
             assert.equal((await planCs12Fix(mk({ holds: [waived('a1', { std: 'CS10' })] }))).items.length, 2)
         })
 
-        it('輸入檢核:stores 須含 areas 或 frontier(具 select);opt 非物件視為 {};只給其一亦可', async () => {
+        it('輸入檢核:stores 須含 areas 或 frontier(具 select);opt 給了而非一般物件拋錯;只給其一亦可', async () => {
             await assert.rejects(() => planCs12Fix({}), /planCs12Fix 需要 stores\.areas 或 stores\.frontier/)
             await assert.rejects(() => planCs12Fix(null), /需要 stores\.areas 或 stores\.frontier/)
-            for (const bad of [null, 'x', 5, []]) assert.equal((await planCs12Fix(mk(), bad)).items.length, 2)
+            for (const v of [undefined, null]) assert.equal((await planCs12Fix(mk(), v)).items.length, 2)
+            for (const bad of ['x', 5, []]) await assert.rejects(() => planCs12Fix(mk(), bad), /^Error: invalid opt: must be a readable object$/)
             assert.deepEqual((await planCs12Fix({ areas: memStore(AREAS()) })).items.map((x) => x.id), ['a1'])
             assert.deepEqual((await planCs12Fix({ frontier: memStore([clue(SIMP)]) })).items.map((x) => x.object), ['clue'])
         })
@@ -148,15 +155,15 @@ describe('unit-cs12fix', function() {
 
     describe('套用(applyCs12Fix)', function() {
 
-        it('逐件寫入正體值;處置帳逐件 { at, object, id, stds:[CS12], before, after };給 ledgerFile 者逐件附寫;重掃後無違反(種子除外,登錄待判)', async () => {
+        it('逐件寫入正體值;處置帳逐件 { at, seq, object, id, stds:[CS12], before, after };給 ledgerFile 者逐件附寫;重掃後無違反(種子除外,登錄待判)', async () => {
             const st = mk({ holds: [] })
             const file = ledgerPath()
             const r = await applyCs12Fix(st, await planCs12Fix(st), { at: AT, ledgerFile: file })
             assert.deepEqual([r.at, r.applied, r.fixed, r.stale, r.errors], [AT, { CS12: 2 }, ['a1', clueKey('keyword', SIMP)], [], []])
             assert.deepEqual(r.ledger, [
-                { at: AT, object: 'area', id: 'a1', stds: ['CS12'], before: { label: '机器学习因子' }, after: { label: '機器學習因子' } },
-                { at: AT, object: 'clue', id: clueKey('keyword', SIMP), stds: ['CS12'], before: { value: SIMP }, after: { value: TW } },
-                { at: AT, object: 'hold', id: `${CS12_HOLD_OBJECT}:a2:CS12`, stds: ['CS12'], before: { hold: null }, hold: `${CS12_HOLD_OBJECT}:a2:CS12` },
+                { at: AT, seq: 0, object: 'area', id: 'a1', stds: ['CS12'], before: { label: '机器学习因子' }, after: { label: '機器學習因子' } },
+                { at: AT, seq: 1, object: 'clue', id: clueKey('keyword', SIMP), stds: ['CS12'], before: { value: SIMP }, after: { value: TW } },
+                { at: AT, seq: 2, object: 'hold', id: `${CS12_HOLD_OBJECT}:a2:CS12`, stds: ['CS12'], before: { hold: null }, hold: `${CS12_HOLD_OBJECT}:a2:CS12` },
             ])
             assert.deepEqual(fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)), r.ledger)
             assert.equal((await st.areas.get('a1')).label, '機器學習因子')
@@ -181,9 +188,19 @@ describe('unit-cs12fix', function() {
             assert.deepEqual([r.fixed, r.stale, r.errors.map((e) => [e.id, e.object])], [[], [clueKey('keyword', SIMP)], [['a1', 'area'], ['a2', CS12_HOLD_OBJECT]]], 'a2:修不了而未開 holds 集合')
             assert.match(r.errors[0].error, /種子領域/)
             assert.equal((await st2.areas.get('a1')).label, '机器学习因子')
+            // 預演之後線索已消化、領域經使用者豁免:不再是處置對象;計畫內重複者 stale 只列一次
+            const key = clueKey('keyword', SIMP)
+            const st3 = mk({ holds: [] })
+            const plan3 = await planCs12Fix(st3)
+            const was = [plan3.items.map((x) => x.id), plan3.unfixable.map((x) => x.id)]
+            await st3.frontier.patch(key, { status: 'done' })
+            await st3.holds.replace({ id: `${CS12_HOLD_OBJECT}:a1:CS12`, object: CS12_HOLD_OBJECT, oid: 'a1', std: 'CS12', status: 'waived' })
+            const before = dumpOf(st3)
+            const r3 = await applyCs12Fix(st3, { ...plan3, items: [...plan3.items, ...plan3.items], unfixable: [] }, { at: AT })
+            assert.deepEqual([was, r3.fixed, r3.stale, r3.errors, r3.ledger, dumpOf(st3) === before], [[['a1', key], ['a2']], [], ['a1', key], [], [], true])
         })
 
-        it('回驗失敗(寫入後讀回不符)→ 記入 errors、不列 fixed;入帳已先寫,可回退;件與件互相隔離', async () => {
+        it('回驗失敗(寫入後讀回不符)→ 記入 errors、不列 fixed;寫入未生效者之帳列作廢;件與件互相隔離', async () => {
             const st = mk({ holds: [] })
             const plan = await planCs12Fix(st)
             st.areas.patch = async () => {} // 領域寫不進去
@@ -191,13 +208,15 @@ describe('unit-cs12fix', function() {
             const r = await applyCs12Fix(st, plan, { at: AT, ledgerFile: file })
             assert.deepEqual([r.fixed, r.errors.map((e) => e.id)], [[clueKey('keyword', SIMP)], ['a1']])
             assert.match(r.errors[0].error, /寫入後回驗不符/)
-            assert.deepEqual(readCs12Ledger(file).map((x) => x.object), ['area', 'clue', 'hold'], '先寫入、即記帳、再回驗:失敗者亦留帳')
+            assert.deepEqual([readCs12Ledger(file).map((x) => x.object), r.ledger.map((x) => x.object)], [['clue', 'hold'], ['clue', 'hold']], '沒有發生過之處置不列於帳')
+            assert.deepEqual(readJsonlRows(file)[1], { voided: 'write-failed', at: AT, rollbackOf: AT, rollbackOfSeq: 0, object: 'area', id: 'a1' }, '作廢列緊接其後,對應該列之序號')
         })
 
-        it('計畫為空或缺、缺集合、不明物件:不寫;缺集合與不明物件記 errors;opt 非物件視為 {}', async () => {
+        it('計畫為空或缺、缺集合、不明物件:不寫;缺集合與不明物件記 errors;opt 給了而非一般物件拋錯', async () => {
             const st = mk()
             for (const plan of [null, undefined, {}, { items: 'x' }, { items: [] }]) {
-                const r = await applyCs12Fix(st, plan, 'bad')
+                await assert.rejects(() => applyCs12Fix(st, plan, 'bad'), /^Error: invalid opt: must be a readable object$/)
+                const r = await applyCs12Fix(st, plan)
                 assert.deepEqual([r.applied, r.fixed, r.stale, r.errors], [{ CS12: 0 }, [], [], []], JSON.stringify(plan))
             }
             const r = await applyCs12Fix({ areas: memStore(AREAS()) }, { items: [{ object: 'clue', id: 'c' }, { object: 'doc', id: 'd' }] }, { at: AT })
@@ -317,7 +336,7 @@ describe('unit-cs12fix', function() {
             assert.deepEqual([h.object, h.oid, h.std, h.status, h.owner, h.next, h.since, h.tries], [CS12_HOLD_OBJECT, 'a2', 'CS12', 'open', 'user', CS12_HOLD_NEXT, AT, 0])
             assert.equal(h.reason, `存量修不了（CS12）：${SEED_WHY}`)
             assert.equal(h.deadline, new Date(Date.parse(AT) + CS12_HOLD_DEADLINE_DAYS * 86400000).toISOString())
-            assert.deepEqual(r.ledger.at(-1), { at: AT, object: 'hold', id: hk('a2'), stds: ['CS12'], before: { hold: null }, hold: hk('a2') })
+            assert.deepEqual(r.ledger.at(-1), { at: AT, seq: 2, object: 'hold', id: hk('a2'), stds: ['CS12'], before: { hold: null }, hold: hk('a2') })
             assert.deepEqual(readCs12Ledger(file), r.ledger)
             const again = await applyCs12Fix(st, plan, { at: '2026-10-07T00:00:00Z' })
             assert.deepEqual([again.held, again.alreadyHeld, again.ledger], [[], [hk('a2')], []], '已未結:不重登、不記帳')
@@ -355,6 +374,42 @@ describe('unit-cs12fix', function() {
             assert.deepEqual(rows.map((x) => [x.id, x.stds, x.before.hold.status, x.hold]), [[hk('a3'), ['CS12'], 'open', hk('a3')], [hk('gone'), ['CS12'], 'open', hk('gone')]])
             const again = await applyCs12Fix(st, plan, { at: '2026-10-07T00:00:00Z' })
             assert.deepEqual([again.resolved, again.ledger.filter((x) => x.object === 'hold-resolved')], [[], []], '非未結者不動、不記')
+        })
+
+        it('只結已確認者(⑧):只交一個集合者不列另一集合之登錄;套用前又違反者不結案(列 stale);無從確認者列 errors;修不了而已改正或已不在者不登錄', async () => {
+            const open = (oid) => ({ id: hk(oid), object: CS12_HOLD_OBJECT, oid, std: 'CS12', status: 'open', reason: 'r', next: 'n', owner: 'user', since: 'T0', at: 'T0', tries: 0, ctx: {} })
+            const cid = clueKey('keyword', SIMP)
+            const st = mk({ areas: [{ id: 'a1', label: '机器学习因子', origin: 'seed' }, { id: 'a3', label: '動量策略', origin: 'auto' }], frontier: [clue(SIMP)], holds: [open('a1'), open('a3'), open(cid)] })
+            const idsOf = async (s) => (await planCs12Fix(s)).resolvable.map((x) => x.id)
+            assert.deepEqual(await idsOf({ frontier: st.frontier, holds: st.holds }), [], '領域未受檢:a1 仍違反、a3 無從得知,皆不列')
+            assert.deepEqual(await idsOf({ areas: st.areas, holds: st.holds }), ['a3'], '線索未受檢;a3 查得到且已合格')
+            assert.deepEqual(await idsOf(st), ['a3'], '兩集合皆開')
+            // 預演後又違反
+            const plan = await planCs12Fix(st)
+            await st.areas.patch('a3', { label: '动量策略' })
+            const r = await applyCs12Fix(st, { resolvable: plan.resolvable }, { at: AT })
+            assert.deepEqual([r.resolved, r.stale, r.errors, r.ledger, (await st.holds.get(hk('a3'))).status], [[], ['a3'], [], [], 'open'])
+            // 無從確認:只交一個集合而查無該物件
+            const lack = await applyCs12Fix({ frontier: st.frontier, holds: st.holds }, { resolvable: plan.resolvable }, { at: AT })
+            assert.deepEqual([lack.resolved, lack.errors.map((e) => [e.id, e.object]), (await st.holds.get(hk('a3'))).status], [[], [[hk('a3'), CS12_HOLD_OBJECT]], 'open'])
+            assert.match(lack.errors[0].error, /areas 與 frontier 集合未皆開啟而查無此物件，無從確認已不再違反，待判未結案/)
+            // 修不了者:預演後種子之標籤已改正,或記錄已不在
+            for (const edit of [(s) => s.areas.patch('a2', { label: '量化數據' }), (s) => s.areas.del('a2')]) {
+                const s2 = mk({ holds: [] })
+                const p2 = await planCs12Fix(s2)
+                assert.deepEqual(p2.unfixable.map((x) => x.id), ['a2'], '前提')
+                await edit(s2)
+                const r2 = await applyCs12Fix(s2, { unfixable: p2.unfixable }, { at: AT })
+                assert.deepEqual([r2.held, r2.stale, r2.errors, s2.holds._dump().length], [[], ['a2'], [], 0])
+            }
+        })
+
+        it('連鎖斷言(⑦):值列缺 after 或缺該欄之 after 者列為問題,不得計為通過(現值亦為空者尤然)', async () => {
+            const st = mk({ areas: [{ id: 'x', origin: 'auto' }] })
+            const base = { at: AT, object: 'area', id: 'x', stds: ['CS12'], before: { label: '甲' } }
+            for (const after of [undefined, null, {}, { value: '乙' }, { label: null }]) {
+                assert.deepEqual(await verifyCs12Chain(st, [{ ...base, after }]), { checked: 1, problems: ['area x：帳列缺 after 之 label（處置後之值），無從驗證'] }, JSON.stringify(after))
+            }
         })
 
         it('連鎖斷言(verifyCs12Chain):套用後無問題;值被他處改寫、記錄不在、待判未登錄、結案列仍未結者列出;只驗本模組之列', async () => {

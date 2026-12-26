@@ -1,9 +1,10 @@
 // stockLedger.mjs — 存量處置帳(JSONL)之讀寫協定(唯一一份;四工作之存量處置與使用端之連鎖處置寫同一本帳)
 //
 // 【一本帳】帳檔為 dirs.state 下之 STOCK_LEDGER_FILE(呼叫端可明給路徑);每列 { at, object, id, stds, before, … }(其餘欄位屬寫列之工作);
-//   回退列 { at, rollbackOf:被回退列之 at, object, id }——讀帳據以排除已回退者(鍵 `at|object|id`)。各工作只讀「本工作之列」(keep 判定)。
-// 【先寫入、即記帳、再回驗】寫列於每件寫入後立即附寫(中途中止亦留已寫者——回退依帳還原);目錄於首次寫入時建立(無列即不建)。
-//   未給帳檔(空字串)者照收列於記憶體、不落檔(帳為選用之處置)。
+//   回退列 { at, rollbackOf:被回退列之 at, object, id }——讀帳據以排除已回退者:每一回退列只抵銷其前之一列(同 at、同物件、同 id;由檔內最後一列起;
+//   見【一列回退列抵銷一列】)。各工作只讀「本工作之列」(keep 判定)。
+// 【逐列附寫】每列立即附寫;目錄於首次寫入時建立(無列即不建)。未給帳檔(空字串)者照收列於記憶體、不落檔(帳為選用之處置)。
+//   帳列與寫入之先後屬各工作:一律先記帳列再寫(見【先記後寫之作廢列與 seq】)——先寫後記者,於兩步之間中止即留下帳上沒有之改動,無從回退。
 // 【壞行即拒(fail-closed)】讀帳回報無法解析或非物件之列(行號與原因;含檔尾截斷——截斷之列其處置前之值已失,略過即無從還原、亦無人知道)。
 //   各工作之讀帳(stockLedgerRowsOf)遇壞行即拋,呼叫端確認後明給 allowBad 才略過。
 // 【時刻】since 以時刻比較(時區表示可不同;任一無法解析時依字面);at 取某次套用之列(字面相等:同一次套用之列 at 相同)。
@@ -13,16 +14,25 @@
 //   不列於 before、處置後不存在者不列於 after(回退時刪除而非寫 null)。回退逐單位比現值:＝before → 已回到處置前(冪等);＝after → 寫回 before;
 //   皆不是 → 其後被改動(衝突:不覆寫、不記回退列,該列仍列於帳;使用者明示「接受現值」者記取代列 { accepted:'current' }——appendRollbackRow 之 extra)。
 //   記錄已不在者亦為衝突(不復活)。缺 after 之值列即拋(無從判定其後是否被改動)。待判之登錄列與結案列另見 core/stores/holds(登錄身分)。
-// 【先記後寫之作廢列與 seq】先記帳列再寫入之工作(整份狀態之值列),寫入失敗即附寫作廢列(appendRollbackRow 之 extra { voided })使該列不再列於帳——同一次套用
+// 【先記後寫之作廢列與 seq】先記帳列再寫入,寫入失敗即附寫作廢列(appendRollbackRow 之 extra { voided })使該列不再列於帳——同一次套用
 //   (同 at)對同一物件可有多列(先記之列與其作廢、待判列與核心列),故寫列器可開 seq(opt.seq:true,每列 { at, seq, … }),回退列與作廢列帶
-//   rollbackOfSeq 精確對應那一列;未開 seq 之工作維持 { at, object, id } 對應(列形狀不變)。
+//   rollbackOfSeq 精確對應那一列;未開 seq 者維持 { at, object, id } 對應(列形狀不變)。同一時刻可有多次套用:序號由帳內同一 at 既有之最大
+//   序號加 1 起算(沒有則 0),故同一 at 之各列序號不重複;帳檔讀不到(非不存在)即拋——不知既有之序號,續寫會使回退對錯列。
+//   起始序號於建立寫列器時取一次:同一 at 之兩個寫列器不得交錯寫(執行鎖由呼叫端取)。
+// 【一列回退列抵銷一列】依檔內順序逐列讀:遇回退列即抵銷其前尚未抵銷之一列——帶 rollbackOfSeq 者為該 at、該序號、同物件同 id 者;未帶者為同 at、
+//   同物件、同 id 之最後一列(先取未帶 seq 者:未帶 rollbackOfSeq 之回退列出自未帶 seq 之列)。同一時刻對同一物件處置兩次(甲→乙、乙→丙)而只回退
+//   後一次者,前一次仍列於帳,可再回退。對應不到者略過。
 
 import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import { strOf as s, sameValue, msOfTimeTZ, msOfTimeTZParam } from '../util/values.mjs'
+import { cutAtChar } from '../util/text.mjs'
 import { readJsonlRows, appendJsonlRow } from '../util/jsonl.mjs'
+import { strictReader, funOf, boolOf, valueOf, ledgerFileOf } from '../captureOptions.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /**
  * 存量處置帳之檔名(dirs.state 下;四工作與使用端同一本帳)
@@ -38,29 +48,39 @@ export const STOCK_LEDGER_FILE = 'stock-fix.jsonl'
  * @param {Object} opt 輸入設定物件(讀 ledgerFile)
  * @param {String} where 輸入呼叫處之名稱(錯誤訊息用)
  * @returns {String} 回傳處置帳路徑
- * @throws {Error} 兩者皆未給時拋出(寫入須可回退與稽核)
+ * @throws {Error} 兩者皆未給時拋出(寫入須可回退與稽核);opt.ledgerFile 給了而非非空白字串時拋出(invalid opt.ledgerFile: …)——退回預設之帳檔,帳列即不在呼叫端所指之處
  * @example
  * console.log(stockLedgerFileOf({ dirs: { state: '/kb/state' } }, {}, 'apply').replace(/\\/g, '/'))
  * // => /kb/state/stock-fix.jsonl
  */
 export function stockLedgerFileOf(deps, opt, where) {
-    if (isestr(opt?.ledgerFile)) return opt.ledgerFile
+    const own = ledgerFileOf(strictReader('stockLedgerFileOf', opt))
+    if (own) return own
     if (isestr(deps?.dirs?.state)) return path.join(deps.dirs.state, STOCK_LEDGER_FILE)
     throw new Error(`${where} 需要處置帳之路徑（opt.ledgerFile 或 deps.dirs.state）——寫入須記帳，否則無從回退與稽核`)
 }
 
 /**
- * 處置之時刻:opt.at 優先,其次 deps.clock.iso8(),再無則現在
+ * 處置之時刻:opt.at 優先,其次 deps.clock.iso8(),再無則現在(未給＝undefined、null、空字串)
  *
- * @param {Object} deps 輸入依賴物件(讀 clock.iso8)
+ * @param {Object} deps 輸入依賴物件(讀 clock.iso8;回 undefined、null、空字串者取現在)
  * @param {Object} opt 輸入設定物件(讀 at)
  * @returns {String} 回傳 ISO 時刻
+ * @throws {Error} opt.at 給了而非字串(invalid opt.at: …)、或未給 opt.at 而 deps.clock.iso8() 回其他而非帶時差之時刻字串(invalid deps.clock.iso8(): …)時拋出——
+ *   改取主機之時間會使帳列之時刻與呼叫端所知者不同,其後以時刻取列即對不上
  * @example
  * console.log(stockAtOf({}, { at: '2026-09-01T00:00:00Z' }), stockAtOf({ clock: { iso8: () => '2026-09-02T08:00:00+08:00' } }, {}))
  * // => 2026-09-01T00:00:00Z 2026-09-02T08:00:00+08:00
  */
 export function stockAtOf(deps, opt) {
-    return isestr(opt?.at) ? opt.at : (deps?.clock?.iso8?.() || new Date().toISOString())
+    const own = opt?.at
+    if (own !== undefined && own !== null && own !== '') {
+        if (!isestr(own)) throw new Error('invalid opt.at: must be a non-empty string')
+        return own
+    }
+    const now = deps?.clock?.iso8?.()
+    msOfTimeTZParam(now, 'deps.clock.iso8()')
+    return isestr(now) ? now : new Date().toISOString()
 }
 
 /**
@@ -78,15 +98,48 @@ function notBefore(a, b) {
 }
 
 /**
+ * 已被回退(含作廢、接受現值)之列(檔頭【一列回退列抵銷一列】)
+ *
+ * @param {Array} all 輸入帳檔之全部列(依檔內順序)
+ * @returns {Set} 回傳被抵銷之列(同一參照)
+ */
+function undoneRowsOf(all) {
+    const undone = new Set()
+    const plain = new Map() // 未帶 seq 之列:鍵 → 尚未抵銷者(依檔內順序)
+    const seqs = new Map() // 帶 seq 之列:同上
+    const keyOf = (at, r) => `${at}|${r.object}|${r.id}`
+    for (const r of all) {
+        if (!r.rollbackOf) {
+            const m = Number.isInteger(r.seq) ? seqs : plain
+            const k = keyOf(r.at, r)
+            if (m.has(k)) m.get(k).push(r)
+            else m.set(k, [r])
+            continue
+        }
+        const k = keyOf(r.rollbackOf, r)
+        if (Number.isInteger(r.rollbackOfSeq)) {
+            const list = seqs.get(k) || []
+            const i = list.findLastIndex((x) => x.seq === r.rollbackOfSeq)
+            if (i >= 0) undone.add(list.splice(i, 1)[0])
+            continue
+        }
+        const list = plain.get(k)?.length ? plain.get(k) : seqs.get(k)
+        if (list?.length) undone.add(list.pop())
+    }
+    return undone
+}
+
+/**
  * 解析處置帳:未回退之處置列(回退列與已被回退者不列;keep 判定本工作之列;since／at 之篩選)與無法解析之列
  *
  * @param {String} file 輸入處置帳絕對路徑(不存在或非字串 → 無列)
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Function} [opt.keep] 輸入 (列) => Boolean,只留本工作之列(未給＝全部)
  * @param {String} [opt.since] 輸入只取此時刻起之列(帶時差之時刻字串;以時刻比較,列之 at 非帶時差者依字面;未給〔undefined、null、空字串〕不篩)
- * @param {String} [opt.at] 輸入只取此時刻之列(某次套用;字面相等)
+ * @param {String} [opt.at] 輸入只取此時刻之列(某次套用;字面相等;未給〔undefined、null〕不篩)
  * @returns {Object} 回傳 { rows:Array(依檔內順序), bad:[{ line:行號(1 起), error }] }
- * @throws {Error} since 給了而非帶時差之時刻字串時拋出(invalid opt.since: …)
+ * @throws {Error} opt 給了而非一般物件(invalid opt: …)或含不認得之鍵、since 給了而非帶時差之時刻字串(invalid opt.since: …)、at 給了而非非空字串
+ *   (invalid opt.at: …)、keep 給了而非函數(invalid opt.keep: …)時拋出,先於讀帳——當成未給會回全部之列,交回退即撤銷每一次處置
  * @example
  * import fs from 'fs'
  * let file = './state/demo-ledger.jsonl'
@@ -100,20 +153,20 @@ function notBefore(a, b) {
  * // => [ { at: '2026-09-01T00:00:00Z', object: 'doc', id: 'd1' } ] [ 3 ]
  */
 export function parseStockLedger(file, opt = {}) {
-    if (!isobj(opt)) opt = {}
-    // since 先驗(先於讀帳):給了而不合即拋——當成未給會回全部列,回退即擴及不該回退者。取一次:驗的值即篩選的值
-    const since = opt.since
+    // 篩選之鍵先驗(先於讀帳):給了而不合即拋——當成未給會回全部列,回退即擴及不該回退者。各取一次:驗的值即篩選的值
+    const rd = strictReader('parseStockLedger', opt, 'opt', ['keep', 'since', 'at'])
+    const since = valueOf(rd, 'since')
     msOfTimeTZParam(since, 'opt.since')
+    const at = rd.strict('at', null, isestr, 'a non-empty string')
+    const keep = funOf(rd, 'keep') ?? (() => true)
     if (!isestr(file)) return { rows: [], bad: [] }
     // 讀法為 JSONL 共用件(缺檔空、壞行逐行回報;讀取失敗拋)——壞行之處置(拒或略過)在本層
     const bad = []
     const all = readJsonlRows(file, { onBad: (b) => bad.push(b) })
-    // 回退列(含作廢列、取代列)之對應:帶 rollbackOfSeq 者精確對應該 at 之第 seq 列;否則對應該 at 之同物件同 id 之列(檔頭【seq】)
-    const undone = new Set(all.filter((r) => r.rollbackOf).map((r) => (Number.isInteger(r.rollbackOfSeq) ? `${r.rollbackOf}|#${r.rollbackOfSeq}` : `${r.rollbackOf}|${r.object}|${r.id}`)))
-    const isUndone = (r) => undone.has(`${r.at}|${r.object}|${r.id}`) || (Number.isInteger(r.seq) && undone.has(`${r.at}|#${r.seq}`))
-    const keep = isfun(opt.keep) ? opt.keep : () => true
-    const rows = all.filter((r) => !r.rollbackOf && !isUndone(r) && keep(r) &&
-        (!isestr(since) || notBefore(s(r.at), since)) && (!isestr(opt.at) || s(r.at) === opt.at))
+    // 回退列(含作廢列、取代列)之對應(檔頭【一列回退列抵銷一列】)
+    const undone = undoneRowsOf(all)
+    const rows = all.filter((r) => !r.rollbackOf && !undone.has(r) && keep(r) &&
+        (!isestr(since) || notBefore(s(r.at), since)) && (at === null || s(r.at) === at))
     return { rows, bad }
 }
 
@@ -134,7 +187,8 @@ export const STOCK_LEDGER_BAD_LINES = 'STOCK_LEDGER_BAD_LINES'
  * @param {String} [opt.at] 輸入只取此時刻之列(某次套用;字面相等)
  * @param {Boolean} [opt.allowBad=false] 輸入是否略過無法解析之列(true 才略過;否則遇壞行即拋)
  * @returns {Array} 回傳列陣列(依檔內順序)
- * @throws {Error} since 非帶時差之時刻字串(invalid opt.since: …);有無法解析之列而未給 allowBad 時拋出(訊息列行號;code 為 STOCK_LEDGER_BAD_LINES、bad 為無法解析之列)
+ * @throws {Error} opt、since、at、keep 給了而無效或含不認得之鍵(同 parseStockLedger)、allowBad 給了而非布林(invalid opt.allowBad: …);有無法解析之列而未給 allowBad 時拋出
+ *   (訊息列行號;code 為 STOCK_LEDGER_BAD_LINES、bad 為無法解析之列)
  * @example
  * import fs from 'fs'
  * let file = './state/demo-ledger.jsonl'
@@ -153,8 +207,10 @@ export const STOCK_LEDGER_BAD_LINES = 'STOCK_LEDGER_BAD_LINES'
  * // => [ { at: '2026-09-01T00:00:00Z', object: 'doc', id: 'd1' } ]
  */
 export function stockLedgerRowsOf(file, opt = {}) {
-    const { rows, bad } = parseStockLedger(file, opt)
-    if (bad.length && opt?.allowBad !== true) {
+    const rd = strictReader('stockLedgerRowsOf', opt, 'opt', ['keep', 'since', 'at', 'allowBad'])
+    const allowBad = boolOf(rd, 'allowBad', false)
+    const { rows, bad } = parseStockLedger(file, { keep: valueOf(rd, 'keep'), since: valueOf(rd, 'since'), at: valueOf(rd, 'at') })
+    if (bad.length && !allowBad) {
         const e = new Error(`處置帳 ${file} 有 ${bad.length} 行無法解析（${bad.slice(0, 5).map((b) => `第 ${b.line} 行：${b.error}`).join('；')}）——截斷或手改之列其處置前之值不可得，回退與連鎖斷言須先處理（確認後以 allowBad 略過）`)
         e.code = STOCK_LEDGER_BAD_LINES
         e.bad = bad
@@ -164,14 +220,16 @@ export function stockLedgerRowsOf(file, opt = {}) {
 }
 
 /**
- * 寫列器:每列 { at, ...列 } 立即附寫(首次寫入時建目錄);未給帳檔者只收於記憶體;opt.seq 開啟時每列另帶 seq(本次之序號,0 起——先記後寫之作廢列據以精確對應)
+ * 寫列器:每列 { at, ...列 } 立即附寫(首次寫入時建目錄);未給帳檔者只收於記憶體;opt.seq 開啟時每列另帶 seq(由帳內同一 at 既有之最大序號加 1 起,
+ *   沒有則 0 起——作廢列與回退列據以精確對應;檔頭【先記後寫之作廢列與 seq】)
  *
  * @param {String} file 輸入處置帳絕對路徑(空字串＝不落檔)
  * @param {String} at 輸入本次處置之時刻
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Function} [opt.onRow] 輸入 (列)=>void,每寫一列即呼叫
- * @param {Boolean} [opt.seq=false] 輸入是否每列帶 seq(本次之序號,0 起)
+ * @param {Boolean} [opt.seq=false] 輸入是否每列帶 seq
  * @returns {Object} 回傳 { log:(列)=>列, rows:Array(本次寫之列) }
+ * @throws {Error} 開 seq 而帳檔讀不到(非不存在)時拋出(建立時即拋,先於任何寫入)
  * @example
  * let { log, rows } = stockLedgerWriter('', '2026-09-01T00:00:00Z', { seq: true })
  * log({ object: 'doc', id: 'd1' })
@@ -185,6 +243,9 @@ export function stockLedgerRowsOf(file, opt = {}) {
 export function stockLedgerWriter(file, at, opt = {}) {
     const rows = []
     let n = 0
+    if (opt?.seq === true && isestr(file)) {
+        for (const r of readJsonlRows(file)) if (s(r.at) === s(at) && Number.isInteger(r.seq) && r.seq >= n) n = r.seq + 1
+    }
     const log = (row) => {
         const r = opt?.seq === true ? { at, seq: n++, ...row } : { at, ...row }
         if (isestr(file)) appendJsonlRow(file, r)
@@ -202,7 +263,7 @@ export function stockLedgerWriter(file, at, opt = {}) {
  * @param {String} file 輸入處置帳絕對路徑(空字串＝不寫)
  * @param {Object} r 輸入被回退之帳列
  * @param {String} at 輸入回退之時刻
- * @param {Object} [extra] 輸入附帶欄位(不覆寫 at、rollbackOf、rollbackOfSeq、object、id)
+ * @param {Object} [extra] 輸入附帶欄位(不覆寫 at、rollbackOf、rollbackOfSeq、object、id;被回退列無 seq 者所帶之 rollbackOfSeq 不寫入——會改而抵銷另一列)
  * @returns {undefined} 無回傳值(未給帳檔者不寫)
  * @example
  * import fs from 'fs'
@@ -218,7 +279,8 @@ export function stockLedgerWriter(file, at, opt = {}) {
  */
 export function appendRollbackRow(file, r, at, extra) {
     if (!isestr(file)) return
-    appendJsonlRow(file, { ...(isobj(extra) ? extra : {}), at, rollbackOf: r.at, ...(Number.isInteger(r.seq) ? { rollbackOfSeq: r.seq } : {}), object: r.object, id: r.id })
+    const { rollbackOfSeq, ...rest } = isParamObj(extra) ? extra : {}
+    appendJsonlRow(file, { ...rest, at, rollbackOf: r.at, ...(Number.isInteger(r.seq) ? { rollbackOfSeq: r.seq } : {}), object: r.object, id: r.id })
 }
 
 /**
@@ -278,15 +340,15 @@ const STOCK_ERROR_MAX = 200
  *
  * @param {*} id 輸入物件 id(轉字串)
  * @param {*} object 輸入物件種類(轉字串)
- * @param {*} e 輸入所拋之錯誤(取其 message;非錯誤物件者訊息為空)
+ * @param {*} e 輸入所拋之值(錯誤取其 message;字串、物件等取其內容——wsemi getErrorMessage)
  * @param {String} [prefix=''] 輸入訊息之前綴(如出錯之回呼名;不計入上限)
- * @returns {Object} 回傳 { id, object, error(前綴＋訊息之前 200 字) }
+ * @returns {Object} 回傳 { id, object, error(前綴＋訊息之前 200 字,不切開代理對) }
  * @example
  * console.log(stockErrorOf('d1', 'doc', new Error('寫入失敗')), stockErrorOf(null, 'edge', new Error('x'), 'onEdgeFixed：').error)
  * // => { id: 'd1', object: 'doc', error: '寫入失敗' } onEdgeFixed：x
  */
 export function stockErrorOf(id, object, e, prefix = '') {
-    return { id: s(id), object: s(object), error: `${s(prefix)}${s(e?.message).slice(0, STOCK_ERROR_MAX)}` }
+    return { id: s(id), object: s(object), error: `${s(prefix)}${cutAtChar(getErrorMessage(e), STOCK_ERROR_MAX)}` }
 }
 
 /**

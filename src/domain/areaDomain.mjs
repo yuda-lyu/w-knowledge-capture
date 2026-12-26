@@ -11,10 +11,10 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
 import { resolveVocab, kbLabelOf } from '../core/vocab/vocabDefault.mjs'
 import { promptSigText } from '../core/prompts.mjs'
 import { resolveLocale } from '../core/locale.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /** 領域發現之輸出契約(提示詞與驗證之單一來源;凍結,覆寫提示詞者只能讀) */
 export const AREA_CONTRACT = Object.freeze({ labelMin: 2, labelMax: 16, queryMinWords: 2, queryMaxWords: 6, queryMaxChars: 80 })
@@ -69,7 +69,7 @@ export function sanitizeAreaQuery(q) {
  * // => 知識庫：1 個候選
  */
 export function createAreaDomain(opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     if (opt.buildPrompt !== undefined && opt.buildPrompt !== null && !isfun(opt.buildPrompt)) {
         throw new Error(`createAreaDomain 之 opt.buildPrompt 須為函數 ${promptSigText(AREA_PROMPT_SIGS.area)}`)
     }

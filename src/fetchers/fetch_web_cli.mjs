@@ -21,6 +21,7 @@
 import fs from 'fs'
 import path from 'path'
 import { isDirectRun } from '../core/util/cli.mjs'
+import { errText } from '../core/util/errText.mjs'
 
 /**
  * 子行程主流程:讀設定 → 跑階梯 → 結果落檔 → 離開
@@ -37,7 +38,7 @@ async function main(argv) {
             fs.writeFileSync(outputPath, JSON.stringify(result), 'utf8')
         }
         catch (e) {
-            process.stderr.write(`寫入結果失敗：${e?.message || e}\n`)
+            process.stderr.write(`寫入結果失敗：${errText(e)}\n`)
             process.exit(1)
         }
     }
@@ -47,11 +48,11 @@ async function main(argv) {
     }
     // 子行程內之未捕捉例外亦須落成結構化結果(否則呼叫端只看到非 0 離開碼)
     process.on('unhandledRejection', (e) => {
-        writeOut({ status: 'error', reason: 'browser-env', message: `子行程未處理之 rejection：${e?.message || e}`, final: false, envBroken: [], steps: [] })
+        writeOut({ status: 'error', reason: 'browser-env', message: `子行程未處理之 rejection：${errText(e)}`, final: false, envBroken: [], steps: [] })
         process.exit(0)
     })
     process.on('uncaughtException', (e) => {
-        writeOut({ status: 'error', reason: 'browser-env', message: `子行程例外：${e?.message || e}`, final: false, envBroken: [], steps: [] })
+        writeOut({ status: 'error', reason: 'browser-env', message: `子行程例外：${errText(e)}`, final: false, envBroken: [], steps: [] })
         process.exit(0)
     })
 
@@ -60,7 +61,7 @@ async function main(argv) {
         opts = JSON.parse(fs.readFileSync(optsFile, 'utf8'))
     }
     catch (e) {
-        writeOut({ status: 'error', reason: 'browser-env', message: `讀不到階梯設定：${e?.message || e}`, final: false, envBroken: [], steps: [] })
+        writeOut({ status: 'error', reason: 'browser-env', message: `讀不到階梯設定：${errText(e)}`, final: false, envBroken: [], steps: [] })
         process.exit(0)
     }
 
@@ -82,7 +83,7 @@ async function main(argv) {
         adapters = mergeSiteAdapters(DEFAULT_SITE_ADAPTERS, await importAdapters(opts.adapterSpecs || []))
     }
     catch (e) {
-        writeOut({ status: 'error', reason: 'browser-env', message: `子行程載入注入件失敗：${e?.message || e}`, final: false, envBroken: [], steps: [] })
+        writeOut({ status: 'error', reason: 'browser-env', message: `子行程載入注入件失敗：${errText(e)}`, final: false, envBroken: [], steps: [] })
         process.exit(0)
     }
 

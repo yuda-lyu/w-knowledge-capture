@@ -15,11 +15,11 @@
 // 【能證明／不能證明】能證明:庫內正文(落盤之去重、截斷形態)在現版閘下之類別。不能證明:頁面自身標題之判準(頁面標題未落庫,以記錄標題代)、
 //   截斷之後才出現之亂碼／標記密度與落盤前全文一致。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import { STATUS } from '../core/standards/verdict.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
 import { createContentGate, gateVersionOf, gridAbstractCheck } from './contentGate.mjs'
 import { classifyFetch, browserQueueFields } from './fetchPolicy.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /**
  * 建立重判用之閘(每輪一次):正文閘、feed 退路閘(門檻 minFallbackChars)與現版版本
@@ -35,7 +35,7 @@ import { classifyFetch, browserQueueFields } from './fetchPolicy.mjs'
  * // => { ok: false, kind: 'too-short', hit: '正文 1 字，低於 300' }
  */
 export function createHealthGates(standards = {}) {
-    const c = isobj(standards) ? standards : {}
+    const c = isParamObj(standards) ? standards : {}
     return { version: gateVersionOf(c), main: createContentGate(c), feed: createContentGate({ ...c, minTextChars: c.minFallbackChars }) }
 }
 
@@ -70,8 +70,8 @@ function entryOf(doc) {
  * // => browser
  */
 export function planHealthRecheck(doc, gates, opt = {}) {
-    if (!isobj(gates) || !gates.main || !gates.feed) throw new Error('planHealthRecheck 需要 gates(createHealthGates 之產物)')
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(gates) || !gates.main || !gates.feed) throw new Error('planHealthRecheck 需要 gates(createHealthGates 之產物)')
+    if (!isParamObj(opt)) opt = {}
     const entry = entryOf(doc)
     const version = gates.version
     if (entry === 'exempt') return { status: STATUS.NA, entry, why: '抓取器明示豁免健全閘（gateExempt）', patch: { healthV: version } }
@@ -136,8 +136,8 @@ export const GATE_DEAD_CLASSES = ['paywall', 'not-found', 'soft-404']
  * // => pass
  */
 export function planDeadRecheck(doc, evidence, gates, opt = {}) {
-    if (!isobj(gates) || !gates.main) throw new Error('planDeadRecheck 需要 gates(createHealthGates 之產物)')
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(gates) || !gates.main) throw new Error('planDeadRecheck 需要 gates(createHealthGates 之產物)')
+    if (!isParamObj(opt)) opt = {}
     const text = String(evidence || '')
     if (!text.trim()) return { status: STATUS.UNDETERMINED, why: '判定依據不可得（無另存）' }
     const fullLength = Number(doc?.fullLength) > 0 ? Number(doc.fullLength) : undefined

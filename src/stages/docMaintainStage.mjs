@@ -25,7 +25,6 @@
 //   (STAGE_STEP_FLOOR_MS,本機逐項作業之估計)」,不足即停、未處理者原樣留下輪(detail.reserveDeferred 記件數)。保留為 0 時只守整輪逾期(行為不變)。
 //   瘦身(slim)為一次批次清除,不逐項判時間(現版即如此)。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import { defineMw, applyTaps, makeMsg, count, runChainOverMsgs, stdReport, stageFields } from '../core/kernel.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
 import { STAGE_STEP_FLOOR_MS, stageReserveFnOf, stageReserveGateOf, reserveNoteOf } from '../core/util/stageReserve.mjs'
@@ -34,6 +33,10 @@ import { DOC_TEXT_STATUSES, archiveDocText, docTextOf } from '../core/stores/doc
 import { STATUS } from '../core/standards/verdict.mjs'
 import { createHealthGates, planHealthRecheck, planDeadRecheck, GATE_DEAD_CLASSES } from '../stores/healthRecheck.mjs'
 import { paraKeysOf, contentIndexIfBuilt } from '../stores/contentIndex.mjs'
+import { cmp } from '../core/util/values.mjs'
+import { errText } from '../core/util/errText.mjs'
+import { strictReader, countOf, boolOf, strListOf, chainOf } from '../core/captureOptions.mjs'
+import { GATE_USES, readSettings, usingSettings, checkChainSettings } from '../core/settingsUse.mjs'
 
 /**
  * 同步本行程已建之同一內容索引(未建則略過:下次建立即讀到最新記錄)
@@ -55,15 +58,6 @@ const PARA_KEYS_PER_RUN = 2000
 const LIST_MAX = 20
 /** 重判分流之說明(日誌用) */
 const ROUTE_LABELS = { final: '終態（dead）', browser: '瀏覽器佇列', refetch: '補全文佇列（feed 退路不成立，重抓）', retry: '補全文佇列（自訂抓取器重試）' }
-
-/**
- * 每輪上限之讀取:非負整數才採用,否則用預設
- *
- * @param {*} v 輸入子階段 opt 之值
- * @param {Integer} def 輸入預設
- * @returns {Integer} 回傳上限
- */
-const perRunOf = (v, def) => (Number.isInteger(v) && v >= 0 ? v : def)
 
 /**
  * 本段本輪之守門閘:取維護訊息上之 _reserveGate(stageDocMaintain 於開工時建立並先檢核保留值);獨立呼叫本環而無注入者,依 opt／ctx.deps.reserveMs 當場建
@@ -96,12 +90,12 @@ async function allDocsOf(msg, docs) {
  * 讀 ctx.deps.stores.docs(raw)、settings.capture(standards 之閘參數與 healthRecheckPerRun、articles.maxTries);寫回不同於現版之 raw 文件(healthV 或分流欄位)、
  * msg.data.health(本輪結果:version、undetermined[{ id, why }] 至多 20 筆)與 count(msg,'health*')。不短路。
  *
- * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
- * @param {Integer} [opt.healthRecheckPerRun=500] 輸入每輪至多寫入篇數(未給則用 settings.capture.standards.healthRecheckPerRun)
+ * @param {Object} [opt={}] 輸入子階段 opts
+ * @param {Integer} [opt.healthRecheckPerRun=500] 輸入每輪至多寫入篇數(非負整數;0＝不重判;未給則用 settings.capture.standards.healthRecheckPerRun)
  * @param {Number|Function} [opt.reserveMs] 輸入保留給後段之毫秒數(非負)，或 (ctx) => 毫秒數;> 0 時每件開工前須「整輪剩餘 − 保留 ≥ 1 秒」，不足即停、未判者留下輪
  *   (見檔頭【時間】);未給取每輪依賴之 ctx.deps.reserveMs，皆未給為 0(只守整輪逾期)
  * @returns {Object} 回傳 defineMw 產物
- * @throws {Error} opt.reserveMs 非非負毫秒數亦非函數時建構即拋出
+ * @throws {Error} opt 非物件、opt.healthRecheckPerRun 給了而非非負整數、opt.reserveMs 非非負毫秒數亦非函數時建構即拋出
  * @example
  * // 閘版本(healthV)不同於現版的 raw 文件，以庫內原文重判:合格者改記現版
  * let text = '黑洞光譜的觀測記錄包含吸積盤與噴流的詳細描述。'.repeat(20)
@@ -119,26 +113,26 @@ async function allDocsOf(msg, docs) {
 export const mwRecheckHealth = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const ownPer = countOf(strictReader('mwRecheckHealth', opt), 'healthRecheckPerRun', null, 0)
 
     const reserveFn = stageReserveFnOf(opt, 'stageDocMaintain')
-    return defineMw({
+    const read = (settings) => readSettings('mwRecheckHealth', settings, { standards: { ...GATE_USES, healthRecheckPerRun: ownPer === null && 'count0' }, articles: { maxTries: 'count1' } })
+    return usingSettings(defineMw({
         name: 'recheckHealth',
         handle: async (msg, ctx, next) => {
             const { stores, settings, clock } = ctx.deps
+            const use = read(settings)
             const cap = settings?.capture || {}
             const gates = createHealthGates(cap.standards)
             // 每輪上限:子階段 opt ＞ settings.capture.standards.healthRecheckPerRun ＞ 預設
-            const per = perRunOf(opt.healthRecheckPerRun ?? cap.standards?.healthRecheckPerRun, HEALTH_RECHECK_PER_RUN)
+            const per = ownPer ?? use.standards.healthRecheckPerRun ?? HEALTH_RECHECK_PER_RUN
             // 扣保留(core/util/stageReserve):每件開工前須整輪未逾期,且(保留 > 0 時)扣保留後之可用 ≥ 本機逐項作業之估計;保留為 0 時只守整輪逾期(同現版)
             const gate = gateOf(msg, ctx, reserveFn)
             let reserveLeft = 0 // 因保留而留下輪之件數
             const nowIso = clock?.iso8?.() || ''
             const due = (await allDocsOf(msg, stores.docs))
                 .filter((d) => d.status === 'raw' && d.healthV !== gates.version)
-                .sort((a, b) => String(a.rawAt || '').localeCompare(String(b.rawAt || '')) || String(a.id).localeCompare(String(b.id)))
+                .sort((a, b) => cmp(String(a.rawAt || ''), String(b.rawAt || '')) || cmp(String(a.id), String(b.id)))
             const undetermined = []
             const routed = { final: 0, browser: 0, refetch: 0, retry: 0 }
             let written = 0
@@ -157,7 +151,7 @@ export const mwRecheckHealth = (opt = {}) => {
                     break
                 }
                 const d = due[i]
-                const p = planHealthRecheck(d, gates, { nowIso, maxFetchTries: cap.articles?.maxTries })
+                const p = planHealthRecheck(d, gates, { nowIso, maxFetchTries: use.articles.maxTries })
                 if (p.status === STATUS.UNDETERMINED) {
                     undetermined.push({ id: d.id, why: p.why }) // 無原文可判:記入報告,不動該篇
                     continue
@@ -168,7 +162,7 @@ export const mwRecheckHealth = (opt = {}) => {
                         await archiveDocText(stores.docTexts, { ...d, status: 'dead' }, nowIso)
                     }
                     catch (e) {
-                        ctx.log.warn(`內文[${oneline(d.title || d.url, 40)}] 判定依據另存失敗（${oneline(e?.message, 100)}）`)
+                        ctx.log.warn(`內文[${oneline(d.title || d.url, 40)}] 判定依據另存失敗（${oneline(errText(e), 100)}）`)
                     }
                 }
                 await stores.docs.patch(d.id, p.patch)
@@ -184,7 +178,7 @@ export const mwRecheckHealth = (opt = {}) => {
             // 內容類 dead 依版重判(檔頭):與 raw 重判共用每輪名額;依據取 docs 或 docTexts(瘦身後)
             const deadDue = (await allDocsOf(msg, stores.docs))
                 .filter((d) => d.status === 'dead' && d.healthV && d.healthV !== gates.version && GATE_DEAD_CLASSES.includes(d.deadClass))
-                .sort((a, b) => String(a.deadAt || '').localeCompare(String(b.deadAt || '')) || String(a.id).localeCompare(String(b.id)))
+                .sort((a, b) => cmp(String(a.deadAt || ''), String(b.deadAt || '')) || cmp(String(a.id), String(b.id)))
             let deadRevived = 0
             let deadKept = 0
             let deadLeft = 0
@@ -200,7 +194,7 @@ export const mwRecheckHealth = (opt = {}) => {
                 }
                 const d = deadDue[i]
                 const ev = await docTextOf(stores, d.id)
-                const p = planDeadRecheck(d, ev?.text || null, gates, { nowIso, maxFetchTries: cap.articles?.maxTries })
+                const p = planDeadRecheck(d, ev?.text || null, gates, { nowIso, maxFetchTries: use.articles.maxTries })
                 if (p.status === STATUS.UNDETERMINED) {
                     undetermined.push({ id: d.id, why: p.why })
                     continue
@@ -237,7 +231,7 @@ export const mwRecheckHealth = (opt = {}) => {
             }
             return next(msg)
         },
-    })
+    }), read)
 }
 
 /**
@@ -245,12 +239,12 @@ export const mwRecheckHealth = (opt = {}) => {
  *
  * 讀 ctx.deps.stores.docs(noted)與 docTexts;寫回無 paraKeys 之 noted 文件之 paraKeys(或 paraKeysNoText)與 count(msg,'paraKeys*')。不短路。
  *
- * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
- * @param {Integer} [opt.paraKeysPerRun=2000] 輸入每輪至多篇數(未給則用 settings.capture.standards.paraKeysPerRun)
+ * @param {Object} [opt={}] 輸入子階段 opts
+ * @param {Integer} [opt.paraKeysPerRun=2000] 輸入每輪至多篇數(非負整數;0＝不補;未給則用 settings.capture.standards.paraKeysPerRun)
  * @param {Number|Function} [opt.reserveMs] 輸入保留給後段之毫秒數(非負)，或 (ctx) => 毫秒數;> 0 時每件開工前須「整輪剩餘 − 保留 ≥ 1 秒」，不足即停、未補者留下輪
  *   (見檔頭【時間】);未給取每輪依賴之 ctx.deps.reserveMs，皆未給為 0(只守整輪逾期)
  * @returns {Object} 回傳 defineMw 產物
- * @throws {Error} opt.reserveMs 非非負毫秒數亦非函數時建構即拋出
+ * @throws {Error} opt 非物件、opt.paraKeysPerRun 給了而非非負整數、opt.reserveMs 非非負毫秒數亦非函數時建構即拋出
  * @example
  * // noted 文件無 paraKeys 者以原文補算;兩處皆無原文者記 paraKeysNoText
  * let text = '黑洞光譜的觀測記錄包含吸積盤與噴流的詳細描述。'.repeat(4)
@@ -268,23 +262,22 @@ export const mwRecheckHealth = (opt = {}) => {
 export const mwFillParaKeys = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const ownPer = countOf(strictReader('mwFillParaKeys', opt), 'paraKeysPerRun', null, 0)
 
     const reserveFn = stageReserveFnOf(opt, 'stageDocMaintain')
-    return defineMw({
+    const read = (settings) => readSettings('mwFillParaKeys', settings, { standards: { paraKeysPerRun: ownPer === null && 'count0' } })
+    return usingSettings(defineMw({
         name: 'fillParaKeys',
         handle: async (msg, ctx, next) => {
             const { stores, clock, settings } = ctx.deps
             // 每輪上限:子階段 opt ＞ settings.capture.standards.paraKeysPerRun ＞ 預設
-            const per = perRunOf(opt.paraKeysPerRun ?? settings?.capture?.standards?.paraKeysPerRun, PARA_KEYS_PER_RUN)
+            const per = ownPer ?? read(settings).standards.paraKeysPerRun ?? PARA_KEYS_PER_RUN
             // 扣保留(core/util/stageReserve):每件開工前須整輪未逾期,且(保留 > 0 時)扣保留後之可用 ≥ 本機逐項作業之估計;保留為 0 時只守整輪逾期(同現版)
             const gate = gateOf(msg, ctx, reserveFn)
             const nowIso = clock?.iso8?.() || ''
             const due = (await allDocsOf(msg, stores.docs))
                 .filter((d) => d.status === 'noted' && !Array.isArray(d.paraKeys) && !d.paraKeysNoText)
-                .sort((a, b) => String(a.notedAt || '').localeCompare(String(b.notedAt || '')) || String(a.id).localeCompare(String(b.id)))
+                .sort((a, b) => cmp(String(a.notedAt || ''), String(b.notedAt || '')) || cmp(String(a.id), String(b.id)))
             let filled = 0
             let noText = 0
             let reserveCut = false // 是否因保留而停(逾整輪預算者不是)
@@ -321,7 +314,7 @@ export const mwFillParaKeys = (opt = {}) => {
             if (due.length) ctx.log.info(`段落雜湊補算（CS10 存量）：待補 ${due.length}、本輪補 ${filled}、無原文 ${noText}（docs 與 docTexts 皆無，符合度掃描記未能判定）${left ? `、留下輪 ${left}` : ''}`)
             return next(msg)
         },
-    })
+    }), read)
 }
 
 /**
@@ -331,9 +324,10 @@ export const mwFillParaKeys = (opt = {}) => {
  * 未設 docTexts 時須另存之終態不清、WARN 一次(原文不得在無另存時被清除)。count(msg,'slimmed'／'archived'／'archiveFailed'／'noArchive')。
  * 不讀寫 msg.data 本身欄位;不短路。
  *
- * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
- * @param {Array} [opt.terminalStatuses] 輸入終態狀態字串陣列,未給則用 DOC_TERMINAL_STATUSES(core/stores/docPolicy)
+ * @param {Object} [opt={}] 輸入子階段 opts
+ * @param {Array} [opt.terminalStatuses] 輸入終態狀態(非空字串之陣列;空陣列＝一種都不瘦身),未給則用 DOC_TERMINAL_STATUSES(core/stores/docPolicy)
  * @returns {Object} 回傳 defineMw 產物
+ * @throws {Error} opt 非物件、opt.terminalStatuses 給了而非非空字串之陣列時建構即拋出(當成未給即清除預設終態之正文)
  * @example
  * let rows = [{ id: 'd1', status: 'dead', text: '失敗頁面的殘留素材', feedText: '' }]
  * let docs = {
@@ -348,21 +342,19 @@ export const mwFillParaKeys = (opt = {}) => {
 export const mwSlim = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const terminal = strListOf(strictReader('mwSlim', opt), 'terminalStatuses') ?? DOC_TERMINAL_STATUSES
 
-    return defineMw({
+    const read = (settings) => readSettings('mwSlim', settings, { articles: { archiveText: 'bool' } })
+    return usingSettings(defineMw({
         name: 'slim',
         handle: async (msg, ctx, next) => {
             const { stores, clock } = ctx.deps
-            const terminal = opt.terminalStatuses || DOC_TERMINAL_STATUSES
             // capture.articles.archiveText:false → 不另存(零件庫用法之選項);須另存之終態亦不清正文(原文留庫)
-            const archiveOn = ctx.deps.settings?.capture?.articles?.archiveText !== false
+            const archiveOn = read(ctx.deps.settings).articles.archiveText !== false
             const archive = archiveOn ? (stores.docTexts || null) : null
             // 原文先另存(docTexts)再清:檢定標準調整時以原文重檢(core/stores/docTexts 檔頭);無另存集合 → 須另存之終態不清
-            const held = archive ? [] : (Array.isArray(terminal) ? terminal : []).filter((st) => DOC_TEXT_STATUSES.includes(st))
-            const statuses = Array.isArray(terminal) ? terminal.filter((st) => !held.includes(st)) : terminal
+            const held = archive ? [] : terminal.filter((st) => DOC_TEXT_STATUSES.includes(st))
+            const statuses = terminal.filter((st) => !held.includes(st))
             if (held.length) {
                 count(msg, 'noArchive', 1)
                 if (!archiveOn) ctx.log.info(`終態文件瘦身：原文另存停用（capture.articles.archiveText:false），${held.join('／')} 之正文不清；其餘終態照常瘦身`)
@@ -376,7 +368,7 @@ export const mwSlim = (opt = {}) => {
             count(msg, 'archiveFailed', r.archiveFailed)
             return next(msg)
         },
-    })
+    }), read)
 }
 
 /**
@@ -384,12 +376,14 @@ export const mwSlim = (opt = {}) => {
  *
  * run(ctx) 回傳統一 report,detail 含 slimmed、archived、archiveFailed、noArchive,以及 health(健全閘存量重判計數)與 paraKeys(段落雜湊補算計數)兩組。
  *
- * @param {Object} [opt={}] 輸入子階段設定,非物件則回退為 {};可含 chain, tap, terminalStatuses, healthRecheckPerRun, paraKeysPerRun
+ * @param {Object} [opt={}] 輸入子階段設定;可含 chain(非空陣列;內建各環即不執行,只由其讀取之選項不起作用而仍照檢), tap, terminalStatuses, healthRecheckPerRun, paraKeysPerRun
  * @param {Number|Function} [opt.reserveMs] 輸入保留給後段之毫秒數(非負)，或 (ctx) => 毫秒數(每輪求值):> 0 時重判與段落雜湊補算之每件開工前須「整輪剩餘 − 保留 ≥ 1 秒」，
  *   不足即停、未處理者原樣留下輪(detail.reserveDeferred 記件數);由組裝者注入(如後段工作之最低時間),本段不讀他工作之設定。未給(或 null)則取每輪依賴之
  *   ctx.deps.reserveMs,皆未給為 0(只守整輪逾期,行為不變);明給 0 優先於依賴
  * @returns {Object} 回傳階段物件 { name:'docMaintain', run(ctx) }
- * @throws {Error} opt.reserveMs 非非負毫秒數亦非函數時建構即拋出(deps.reserveMs 不合、函數回傳不合者於該輪開工時拋出)
+ * @throws {Error} opt 非物件,或 terminalStatuses、healthRecheckPerRun、paraKeysPerRun、enabled、chain 給了而無效(invalid opt.<鍵>: must be …)時建構即拋出;
+ *   opt.reserveMs 非非負毫秒數亦非函數時建構即拋出(deps.reserveMs 不合、函數回傳不合者於該輪開工時拋出);
+ *   run 時本段與各環會用到之設定給了而無效(invalid settings.<路徑>: must be …)即拋出,先於任何讀寫、本機網路探測與 AI 呼叫
  * @example
  * let rows = [{ id: 'd1', status: 'dead', text: '失敗頁面的殘留素材' }]
  * let docs = {
@@ -406,16 +400,17 @@ export const mwSlim = (opt = {}) => {
 export function stageDocMaintain(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const rd = strictReader('stageDocMaintain', opt)
+    boolOf(rd, 'enabled', null) // 由子階段執行器讀(stageFields 原樣帶出);無效者不得視為啟用
+    opt = opt ?? {}
 
     // 保留時間:opt 明給者優先(建構即檢核);未給者每輪取 ctx.deps.reserveMs(組裝者之依賴);取值規則各段同一份(core/util/stageReserve)
     const reserveFn = stageReserveFnOf(opt, 'stageDocMaintain')
-    const chain = opt.chain || applyTaps([mwRecheckHealth(opt), mwFillParaKeys(opt), mwSlim(opt)], opt.tap, { chainName: 'capture.docMaintain' })
+    const chain = chainOf(rd, applyTaps([mwRecheckHealth(opt), mwFillParaKeys(opt), mwSlim(opt)], opt.tap, { chainName: 'capture.docMaintain' }))
     return {
         ...stageFields(opt, { name: 'docMaintain' }),
         run: async (ctx) => {
+            checkChainSettings(chain, ctx.deps.settings) // 於此先驗:單一維護訊息之鏈,環內才拋者被逐項隔離吞成失敗計數,且前面之環已改動文件
             // 本輪之保留與守門閘於開工時建立並檢核(不合法即於此拋出,不被逐項隔離吞成失敗計數、不先動任何文件),經維護訊息交各環取用
             const m = makeMsg('maintenance', { _reserveGate: stageReserveGateOf(ctx, reserveFn(ctx)) })
             const r = await runChainOverMsgs({ chain, ctx, msgs: [m], chainName: 'capture.docMaintain' })

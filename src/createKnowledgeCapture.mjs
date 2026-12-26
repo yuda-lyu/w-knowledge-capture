@@ -30,7 +30,6 @@
 // 【筆記耦合為選用】抓取不預設依賴摘要之產物:cfg.notes 開啟(true 或集合名)才加開 notes 集合——領域發現讀其主概念、
 //   原文回溯以之定對象;未開時領域發現只用線索、回溯對象＝無原文之已消化文件。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { resolveRuntime, runtimeCfgOf } from './core/runtime.mjs'
 import { normalizeWorkDir } from './core/dirs.mjs'
@@ -44,6 +43,7 @@ import { createCaptureObject, CAPTURE_STAGE_KEYS } from './captureObject.mjs'
 import { createCaptureRuntime, CAPTURE_STORE_KEYS, CAPTURE_DATA_KEYS } from './captureRuntime.mjs'
 import { AREA_PROMPT_SIGS } from './domain/areaDomain.mjs'
 import { auditCaptureStandards, standardsCountsOf } from './standards/audit.mjs'
+import { isParamObj } from './core/util/paramObj.mjs'
 
 /**
  * cfg 之全部可用鍵(本檔、captureRuntime、core/runtime、core/dirs、core/settingsDefault、core/assemblyKit 讀取者之聯集):不在此者於組裝期拋錯——
@@ -134,7 +134,7 @@ const PIPELINE_NAME = '知識抓取'
 export function createKnowledgeCapture(cfg = {}) {
 
     //check
-    if (!isobj(cfg)) {
+    if (!isParamObj(cfg)) {
         cfg = {}
     }
     if (!isestr(cfg.workDir)) {

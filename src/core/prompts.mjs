@@ -7,10 +7,10 @@
 // 【提示詞之鍵 → domain】執行期件以 promptDomainOf 由各 domain 之 SIGS 推導歸屬表、以 promptsForDomain 取某 domain 之覆寫子集交其工廠。
 // 【為何獨立成檔】domain 檔亦取用之:不為一個驗證函數載入總組裝共用件(其載入 LMDB 等執行期依賴)。總組裝共用件之 resolvePromptsCfg 讀本檔。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { given, checkKeys } from './util/values.mjs'
+import { isParamObj } from './util/paramObj.mjs'
 
 /** 提示詞覆寫之回傳之預設說明(SIGS 之 returns 未給時) */
 const PROMPT_RETURNS_DEFAULT = '提示詞字串'
@@ -41,8 +41,8 @@ export function promptSigText(sig) {
  * // => true 之鍵 a 須為 { params:非空字串, returns?:非空字串 }
  */
 export function promptSigsProblem(sigs) {
-    if (!isobj(sigs) || Object.keys(sigs).length === 0) return '須為非空物件 { 鍵: { params, returns? } }'
-    const bad = Object.entries(sigs).filter(([, s]) => !isobj(s) || !isestr(s.params) || (s.returns !== undefined && !isestr(s.returns))).map(([k]) => k)
+    if (!isParamObj(sigs) || Object.keys(sigs).length === 0) return '須為非空物件 { 鍵: { params, returns? } }'
+    const bad = Object.entries(sigs).filter(([, s]) => !isParamObj(s) || !isestr(s.params) || (s.returns !== undefined && !isestr(s.returns))).map(([k]) => k)
     return bad.length ? `之鍵 ${bad.join('、')} 須為 { params:非空字串, returns?:非空字串 }` : ''
 }
 
@@ -65,7 +65,7 @@ export function promptOverridesOf(prompts, sigs, owner) {
     const keys = Object.keys(sigs)
     const out = Object.fromEntries(keys.map((k) => [k, null]))
     if (!given(prompts)) return out
-    if (!isobj(prompts)) throw new Error(`${owner} 之 opt.prompts 須為物件 { ${keys.join(', ')} }（各為覆寫提示詞之函數）`)
+    if (!isParamObj(prompts)) throw new Error(`${owner} 之 opt.prompts 須為物件 { ${keys.join(', ')} }（各為覆寫提示詞之函數）`)
     checkKeys(prompts, keys, `${owner} 之 opt.prompts`)
     for (const k of keys) {
         const f = prompts[k]
@@ -125,7 +125,7 @@ export function promptCtxOf(vocab, kbLabel, defaultPrompt) {
  */
 export function overridablePrompt(custom, key, builtin, o = {}) {
     if (!isfun(builtin)) throw new Error(`overridablePrompt 需要內建函數（${key}）`)
-    const f = isobj(custom) ? custom[key] : null
+    const f = isParamObj(custom) ? custom[key] : null
     if (!isfun(f)) return builtin
     const check = isfun(o?.check) ? o.check : promptTextOf
     const norm = isfun(o?.norm) ? o.norm : (...a) => a
@@ -144,10 +144,10 @@ export function overridablePrompt(custom, key, builtin, o = {}) {
  * // => { triage: 'triage', summarize: 'summarize', faith: 'summarize' }
  */
 export function promptDomainOf(sigsByDomain) {
-    if (!isobj(sigsByDomain)) throw new Error('promptDomainOf 需要 { domain 之鍵: SIGS }')
+    if (!isParamObj(sigsByDomain)) throw new Error('promptDomainOf 需要 { domain 之鍵: SIGS }')
     const out = {}
     for (const [d, sigs] of Object.entries(sigsByDomain)) {
-        for (const k of Object.keys(isobj(sigs) ? sigs : {})) {
+        for (const k of Object.keys(isParamObj(sigs) ? sigs : {})) {
             if (Object.hasOwn(out, k)) throw new Error(`promptDomainOf：提示詞之鍵 ${k} 同時屬 ${out[k]} 與 ${d}`)
             out[k] = d
         }
@@ -168,8 +168,8 @@ export function promptDomainOf(sigsByDomain) {
  * // => [ 'faith' ]
  */
 export function promptsForDomain(prompts, ownerOf, owner) {
-    if (!isobj(prompts)) return {}
-    return Object.fromEntries(Object.entries(prompts).filter(([p, f]) => isobj(ownerOf) && ownerOf[p] === owner && given(f)))
+    if (!isParamObj(prompts)) return {}
+    return Object.fromEntries(Object.entries(prompts).filter(([p, f]) => isParamObj(ownerOf) && ownerOf[p] === owner && given(f)))
 }
 
 export default { promptSigText, promptSigsProblem, promptOverridesOf, promptTextOf, promptCtxOf, overridablePrompt, promptDomainOf, promptsForDomain }

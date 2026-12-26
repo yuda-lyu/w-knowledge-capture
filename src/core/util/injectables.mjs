@@ -16,9 +16,10 @@
 import path from 'path'
 import { pathToFileURL } from 'url'
 import isarr from 'wsemi/src/isarr.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import { errText } from './errText.mjs'
+import { isParamObj } from './paramObj.mjs'
 
 /** 健全閘之類別全集(分流 stores/fetchPolicy 認得之 reason;自訂偵測器之 kind 須在此列) */
 export const GATE_KINDS = Object.freeze(['soft-404', 'mojibake', 'format-noise', 'not-found', 'too-short', 'placeholder', 'paywall'])
@@ -38,14 +39,14 @@ export const GATE_KINDS = Object.freeze(['soft-404', 'mojibake', 'format-noise',
  * // => true
  */
 export function gateDetectorProblems(list, opt = {}) {
-    const o = isobj(opt) ? opt : {}
+    const o = isParamObj(opt) ? opt : {}
     if (!isarr(list)) return ['須為偵測器陣列（單一偵測器亦須包成陣列；null＝內建）']
     if (!list.length) return ['偵測器陣列不可為空（整組取代之語意；要用內建請給 null）']
     const problems = []
     const ids = new Set()
     list.forEach((d, i) => {
         const at = `第 ${i + 1} 項`
-        if (!isobj(d)) {
+        if (!isParamObj(d)) {
             problems.push(`${at}非物件`)
             return
         }
@@ -87,7 +88,7 @@ export function gateDetectorSpecsOf(list) {
  */
 export function adapterSpecsOf(list) {
     if (!isarr(list)) return []
-    return list.filter((a) => isobj(a) && isestr(a.module)).map((a) => ({ id: a.id, module: a.module, ...(isestr(a.export) ? { export: a.export } : {}) }))
+    return list.filter((a) => isParamObj(a) && isestr(a.module)).map((a) => ({ id: a.id, module: a.module, ...(isestr(a.export) ? { export: a.export } : {}) }))
 }
 
 /**
@@ -115,19 +116,19 @@ export function specToUrl(spec) {
  * @throws {Error} 載入失敗、匯出不存在、陣列內無該 id、或件之 id 不符時拋出
  */
 async function importOne(spec, what) {
-    if (!isobj(spec) || !isestr(spec.id) || !isestr(spec.module)) throw new Error(`${what}規格不合：${JSON.stringify(spec)}`)
+    if (!isParamObj(spec) || !isestr(spec.id) || !isestr(spec.module)) throw new Error(`${what}規格不合：${JSON.stringify(spec)}`)
     let m
     try {
         m = await import(specToUrl(spec.module))
     }
     catch (e) {
-        throw new Error(`${what}「${spec.id}」之模組載入失敗（${spec.module}）：${e?.message || e}`)
+        throw new Error(`${what}「${spec.id}」之模組載入失敗（${spec.module}）：${errText(e)}`)
     }
     const name = isestr(spec.export) ? spec.export : 'default'
     const x = m?.[name]
     if (x === undefined) throw new Error(`${what}「${spec.id}」之模組（${spec.module}）無匯出「${name}」`)
     const item = isarr(x) ? x.find((d) => d?.id === spec.id) : x
-    if (!isobj(item)) throw new Error(`${what}「${spec.id}」：模組（${spec.module}）之匯出「${name}」無此 id 之件`)
+    if (!isParamObj(item)) throw new Error(`${what}「${spec.id}」：模組（${spec.module}）之匯出「${name}」無此 id 之件`)
     if (item.id !== spec.id) throw new Error(`${what}「${spec.id}」：模組（${spec.module}）之匯出「${name}」之 id 為「${item.id}」`)
     return item
 }

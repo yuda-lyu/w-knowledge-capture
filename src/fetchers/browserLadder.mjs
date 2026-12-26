@@ -7,10 +7,11 @@
 // 【成功＝抓取成功且過健全閘】w-fetch-web 之成功門檻僅 50 字,Camofox 不檢 HTTP 狀態(抽樣中 265～273 字之封鎖樣板皆判成功);
 //   故每階結果交 contentGate,未過者視同該階失敗(付費牆即停:瀏覽器無帳號)。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { BROWSER_STEPS, FINAL_HTTP_CODES, httpCodeOf, isEnvFailure } from '../stores/fetchPolicy.mjs'
+import { errText } from '../core/util/errText.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /**
  * 組單階之 fetchWeb 選項
@@ -50,13 +51,13 @@ function stepOpt(def, so) {
 export async function runBrowserLadder(url, steps, opt = {}) {
 
     //check
-    if (!isobj(opt) || !isfun(opt.fetchWeb) || !isfun(opt.gate?.assess)) {
+    if (!isParamObj(opt) || !isfun(opt.fetchWeb) || !isfun(opt.gate?.assess)) {
         throw new Error('runBrowserLadder 需要 opt.fetchWeb 與 opt.gate')
     }
     if (!isarr(steps)) steps = []
 
     const skip = new Set(isarr(opt.skip) ? opt.skip : [])
-    const so = isobj(opt.stepOpts) ? opt.stepOpts : {}
+    const so = isParamObj(opt.stepOpts) ? opt.stepOpts : {}
     const envBroken = []
     const trail = []
     let last = null
@@ -81,7 +82,7 @@ export async function runBrowserLadder(url, steps, opt = {}) {
             r = await opt.fetchWeb(url, stepOpt(def, so))
         }
         catch (e) {
-            r = { status: 'error', reason: 'fetcher-error', message: String(e?.message || e) }
+            r = { status: 'error', reason: 'fetcher-error', message: errText(e) }
         }
         const ms = Date.now() - t0
         if (r?.status === 'success') {

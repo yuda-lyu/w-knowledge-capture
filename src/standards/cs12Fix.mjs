@@ -11,25 +11,33 @@
 // 【修不了者】登錄使用者待判 CS12_HOLD_OBJECT:<物件 id>:CS12(core/stores/holds 之 holdStockUnfixable;原因「存量修不了（CS12）：…」、下一步
 //   CS12_HOLD_NEXT、期限 CS12_HOLD_DEADLINE_DAYS 天);已有未結或已豁免者不重登;未開 holds 集合者列 errors(不靜默)。符合度掃描以同一鍵認豁免。
 //   已不再違反者(標籤或線索值已改正、記錄已不在、線索已非 pending)之未結登錄,由預演列出(resolvable)、套用結案——掃描唯讀、不會結案。
+//   【只結已確認者】只交領域或只交線索集合者,登錄之物件不在該集合即可能屬另一集合(兩者之 id 不分型別):沒有受檢,不列 resolvable;套用結案前再以現值確認
+//   (已又違反者列 stale、無從確認者列 errors,皆不結案)。修不了者登錄前同樣以現值確認(已改正或已不在者列 stale,不登錄)。
 // 【處置帳】帳協定(core/stores/stockLedger;四工作與使用端同一本帳):值列 { at, object:'area'|'clue', id, stds:['CS12'], before:{ label|value },
-//   after:{ label|value } }、待判列與結案列(core/stores/holds 檔頭之形狀);給 opt.ledgerFile 者逐件附寫(先寫入、即記帳、再回驗——中途中止亦留
-//   已寫者)。本模組之列＝stds 含 CS12 之值列,及登錄鍵之物件為 CS12_HOLD_OBJECT 之待判列與結案列(讀帳、連鎖斷言、回退同一判定;他模組之列略過)。
+//   after:{ label|value } }、待判列與結案列(core/stores/holds 檔頭之形狀);每列帶 seq。給 opt.ledgerFile 者逐件附寫。
+//   本模組之列＝stds 含 CS12 之值列,及登錄鍵之物件為 CS12_HOLD_OBJECT 之待判列與結案列(讀帳、連鎖斷言、回退同一判定;他模組之列略過)。
 //   讀帳(readCs12Ledger)遇無法解析之列即拋(allowBad 才略過);回退依帳逆序還原並附寫回退列 { at, rollbackOf, object, id }。
+// 【先記帳列、再寫集合、後回讀】(core/stores/stockRun)帳列寫不進即不寫集合;集合寫入未生效者附作廢列,不留沒有發生過之處置。
+// 【中斷後重跑】行程中止或某一步失敗後,再執行一次即與一次做完相同(同一計畫或重新預演之計畫皆可):前次已記帳而未寫者作廢後重做,已寫者列入
+//   fixed、held、resolved 交付。未給處置帳者無從接續。
 // 【回退＝撤銷該次處置之效果】值列以回退防護(帳協定之 rollbackPlanOf)還原:欄位＝after 者寫回 before、已＝before 者視為已完成;其後被改動或記錄
 //   已不在 → 衝突(不覆寫、不記回退列;opt.acceptCurrent 記取代列);待判列只動同一登錄(core/stores/holds 之 rollbackStockHold)。
 // 【字形政策依語言設定】判定與修正經 opt.locale(core/locale 之 scriptOf;未給＝臺灣正體):語言設定非繁體中文時掃描列不適用、無違反可處置。
+// 【選項從嚴】(core/captureOptions)範圍(ids、limit)、寫入目標(ledgerFile)、讀帳之篩選與 acceptCurrent 給了而無效、或鍵名打錯者一律拋,先於任何讀寫;
+//   ids 為空陣列＝一件都不處置(不讀集合;已不再違反之未結登錄亦不列),未給(undefined、null)才是全部。
 // 【呼叫端負責】取執行鎖、一致備份、使用者同意(正式庫)。本模組不呼叫 AI。
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import isestr from 'wsemi/src/isestr.mjs'
 import { withoutForeignSpans } from '../core/standards/textForms.mjs'
 import { scriptOf } from '../core/locale.mjs'
 import { clueKey } from '../core/stores/frontierPolicy.mjs'
 import { holdKey, holdDeadlineOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems } from '../core/stores/holds.mjs'
-import { stockAtOf, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf } from '../core/stores/stockLedger.mjs'
+import { stockAtOf, stockLedgerRowsOf, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf } from '../core/stores/stockLedger.mjs'
+import { stockRunOf, valueStateOf, holdStateOf, holdOidOf } from '../core/stores/stockRun.mjs'
 import { strOf as str, msOfTimeTZParam } from '../core/util/values.mjs'
+import { strictReader, countOf, boolOf, strListOf, valueOf, ledgerFileOf, isParamObj } from '../core/captureOptions.mjs'
 import { auditCaptureStandards, CS12_HOLD_OBJECT } from './audit.mjs'
 
 /** 修不了者之待判之下一步 */
@@ -122,17 +130,46 @@ async function recordOf(stores, id) {
 }
 
 /**
+ * 現值是否違反 CS12(與掃描同一定義:領域看整個標籤;線索只看 pending 且含漢字者,網址與 [[連結]] 不計)
+ *
+ * @param {String} object 輸入 'area'|'clue'
+ * @param {Object} rec 輸入現值記錄
+ * @param {Object} fns 輸入 kindFnsOf 之產物
+ * @returns {Boolean} 回傳是否違反
+ */
+function violates(object, rec, fns) {
+    const v = str(rec?.[KINDS[object].field])
+    if (!v || (object === 'clue' && (rec.status !== 'pending' || !/\p{Script=Han}/u.test(v)))) return false
+    return !!fns[object].problems(v).count
+}
+
+/**
+ * 某物件現在是否違反 CS12(檔頭【只結已確認者】)
+ *
+ * @param {Object} stores 輸入集合
+ * @param {String} id 輸入物件 id
+ * @param {Object} fns 輸入 kindFnsOf 之產物
+ * @returns {Promise} 回傳 Promise,resolve 回傳布林值;兩集合未皆開啟而查無此物件者回 null(無從確認)
+ */
+async function violatesNow(stores, id, fns) {
+    const got = await recordOf(stores, id)
+    if (got) return violates(got.object, got.rec, fns)
+    return isfun(stores.areas?.get) && isfun(stores.frontier?.get) ? false : null
+}
+
+/**
  * 預演:列出各件之處置(不寫任何東西)
  *
  * @param {Object} stores 輸入集合 { areas?(select／get), frontier?(select／get), holds?(使用者豁免、已登錄之待判) }(areas、frontier 至少其一)
  * @param {Object} [opt={}] 輸入設定物件
- * @param {Array} [opt.ids] 輸入只處置這些物件 id(已不再違反之未結登錄亦只取這些物件)
- * @param {Integer} [opt.limit] 輸入至多處置幾件(正整數;依掃描之序,達上限即停;修不了者不計入)
+ * @param {Array} [opt.ids] 輸入只處置這些物件 id(非空字串之陣列;已不再違反之未結登錄亦只取這些物件;未給為全部,空陣列為一件都不處置——回空計畫、不讀集合)
+ * @param {Integer} [opt.limit] 輸入至多處置幾件(正整數或其數字字串;未給為全部;依掃描之序,達上限即停;修不了者不計入)
  * @param {Object} [opt.locale] 輸入語言設定或字形政策(總組裝之 info().locale;未給＝臺灣正體;非繁體中文之語言無違反可處置)
  * @returns {Promise} 回傳 Promise,resolve 回傳 { std:'CS12', items:[{ object:'area'|'clue', id, field, before, after }],
- *   unfixable:[{ object, id, std:'CS12', detail }], resolvable:[{ key, id, std:'CS12' }](已不再違反之未結登錄;套用時結案),
+ *   unfixable:[{ object, id, std:'CS12', detail }], resolvable:[{ key, id, std:'CS12' }](已不再違反之未結登錄;套用時結案。只列本次有受檢之物件:
+ *   未給 areas 或 frontier 者,查無其物件之登錄不列),
  *   counts:{ violations(掃描之違反數), items, unfixable, resolvable } }
- * @throws {Error} stores 既無 areas 亦無 frontier 集合時拋出
+ * @throws {Error} stores 既無 areas 亦無 frontier 集合、opt 非物件或含不認得之鍵、opt 之鍵給了而無效(invalid opt.<鍵>: must be …)時拋出(先於任何讀取)
  * @example
  * need test in nodejs.
  *
@@ -142,18 +179,21 @@ async function recordOf(stores, id) {
 export async function planCs12Fix(stores, opt = {}) {
 
     //check
-    if (!isobj(stores) || (!isfun(stores.areas?.select) && !isfun(stores.frontier?.select))) {
+    if (!isParamObj(stores) || (!isfun(stores.areas?.select) && !isfun(stores.frontier?.select))) {
         throw new Error('planCs12Fix 需要 stores.areas 或 stores.frontier（具 select／get 方法）')
     }
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const rd = strictReader('planCs12Fix', opt, 'opt', ['ids', 'limit', 'locale'])
+    const ids = strListOf(rd, 'ids')
+    const limit = countOf(rd, 'limit', Infinity)
+    const locale = valueOf(rd, 'locale')
+    const fns = kindFnsOf(locale)
 
-    const only = isarr(opt.ids) && opt.ids.length ? new Set(opt.ids.map(String)) : null
-    const limit = Number.isInteger(opt.limit) && opt.limit > 0 ? opt.limit : Infinity
-    const fns = kindFnsOf(opt.locale)
+    //空陣列＝一件都不處置:不讀集合
+    if (ids && !ids.length) return { std: 'CS12', items: [], unfixable: [], resolvable: [], counts: { violations: 0, items: 0, unfixable: 0, resolvable: 0 } }
+
+    const only = ids ? new Set(ids) : null
     // 掃描必讀文件(各文件標準之計數);CS12 不看文件——交空集合替身,不全表讀正式之文件
-    const audit = await auditCaptureStandards({ stores: { ...stores, docs: { select: async () => [] } }, locale: opt.locale }, { only: ['CS12'] })
+    const audit = await auditCaptureStandards({ stores: { ...stores, docs: { select: async () => [] } }, locale }, { only: ['CS12'] })
     const cs12 = audit.standards.CS12 || { violation: 0, violations: [] }
     const items = []
     const unfixable = []
@@ -171,13 +211,13 @@ export async function planCs12Fix(stores, opt = {}) {
         if (f.ok) items.push({ object: got.object, id, field: f.field, before: f.before, after: f.after })
         else unfixable.push({ object: got.object, id, std: 'CS12', detail: f.detail })
     }
-    // 已不再違反之未結登錄:掃描之違反(全部,不受 ids／limit 限)已無該物件者;套用時結案
+    // 已不再違反之未結登錄:掃描之違反(全部,不受 ids／limit 限)已無該物件、且該物件有受檢(檔頭【只結已確認者】)者;套用時結案
     if (isfun(stores.holds?.select)) {
         const violating = new Set(cs12.violations.map((v) => str(v.id)))
         for (const h of await stores.holds.select()) {
             if (h?.object !== CS12_HOLD_OBJECT || h.std !== 'CS12' || h.status !== 'open') continue
             const oid = str(h.oid)
-            if (violating.has(oid) || (only && !only.has(oid))) continue
+            if (violating.has(oid) || (only && !only.has(oid)) || await violatesNow(stores, oid, fns) !== false) continue
             resolvable.push({ key: str(h.id) || holdKey(CS12_HOLD_OBJECT, oid, 'CS12'), id: oid, std: 'CS12' })
         }
     }
@@ -185,18 +225,22 @@ export async function planCs12Fix(stores, opt = {}) {
 }
 
 /**
- * 套用預演之計畫:值逐件以現值重算(fixOf;已合格或已不在者列 stale,現值修不了者列 errors),寫入、即記帳、再回驗;已不再違反之未結登錄結案;
- *   修不了者登錄使用者待判(已有未結或已豁免者不重登)
+ * 套用預演之計畫:值逐件以現值重算(fixOf;已合格、已不在、已由使用者豁免者列 stale,現值修不了者列 errors),先記帳、再寫入、後回驗;
+ *   已不再違反之未結登錄以現值確認後結案;修不了者以現值確認後登錄使用者待判(已有未結或已豁免者不重登)。
+ *   某一步失敗或行程中止後,再執行一次即完成(檔頭【中斷後重跑】;須給 opt.ledgerFile)
  *
  * @param {Object} stores 輸入集合 { areas?(get／patch), frontier?(get／patch), holds?(待判;計畫有修不了者或待結案者而未開 → 列 errors) }
  * @param {Object} plan 輸入 planCs12Fix 之產物(取 items、unfixable 中 std 為 CS12 者、resolvable 中 std 為 CS12 者;他模組之項略過)
  * @param {Object} [opt={}] 輸入設定物件
  * @param {String} [opt.at] 輸入處置時刻(帶時差之時刻字串;帳列之 at、待判之登錄與結案時刻、待判期限之起點;未給或空字串取現在)
- * @param {String} [opt.ledgerFile] 輸入處置帳(JSONL)絕對路徑;給了即逐件附寫(未給者只收於回傳之 ledger)
+ * @param {String} [opt.ledgerFile] 輸入處置帳(JSONL)絕對路徑(非空白字串);給了即逐件附寫(未給者只收於回傳之 ledger)
  * @param {Object} [opt.locale] 輸入語言設定或字形政策(與預演同一份;未給＝臺灣正體)
- * @returns {Promise} 回傳 Promise,resolve 回傳 { at, applied:{ CS12:件數 }, fixed:Array(本次改寫之 id), stale:Array, held:[{ key, id, std }](新登錄之待判),
- *   alreadyHeld:Array(已有未結或已豁免之登錄鍵), resolved:Array(結案之登錄鍵), errors:[{ id, object, error }], ledger:Array(帳列), ledgerFile }
- * @throws {Error} stores 非物件;opt.at 給了而非帶時差之時刻字串(invalid opt.at: …;任何讀寫之前)時拋出
+ * @returns {Promise} 回傳 Promise,resolve 回傳 { at, applied:{ CS12:件數 }, fixed:Array(本次改寫之 id),
+ *   stale:Array(以現值已不須處理之物件 id:值已合格、不在或已豁免者,待結案而又違反者,修不了而已改正或不在者;不重複), held:[{ key, id, std }](新登錄之待判),
+ *   alreadyHeld:Array(已有未結或已豁免之登錄鍵), resolved:Array(結案之登錄鍵), errors:[{ id, object, error }],
+ *   ledger:Array(本次之帳列,含接續完成之前次帳列;作廢者不列), ledgerFile }(fixed、held、resolved 含接續前次中斷而完成者)
+ * @throws {Error} stores 非物件;opt 非物件或含不認得之鍵、opt.at 給了而非帶時差之時刻字串(invalid opt.at: …)、opt.ledgerFile 給了而非非空白字串、
+ *   處置帳或未完之前次執行之標記檔讀不到時拋出(任何寫入之前)
  * @example
  * need test in nodejs.
  *
@@ -206,26 +250,57 @@ export async function planCs12Fix(stores, opt = {}) {
 export async function applyCs12Fix(stores, plan, opt = {}) {
 
     //check
-    if (!isobj(stores)) {
+    if (!isParamObj(stores)) {
         throw new Error('applyCs12Fix 需要 stores（領域 areas 或線索 frontier 集合,具 get／patch 方法）')
     }
-    if (!isobj(opt)) {
-        opt = {}
-    }
     // 處置時刻為待判期限之起點(holdDeadlineOf):於任何讀寫之前驗,否則改寫與帳列已落地才於期限處失敗
-    const optAt = opt.at
+    const rd = strictReader('applyCs12Fix', opt, 'opt', ['at', 'ledgerFile', 'locale'])
+    const optAt = valueOf(rd, 'at')
     msOfTimeTZParam(optAt, 'opt.at')
+    const ledgerFile = ledgerFileOf(rd)
+    const fns = kindFnsOf(valueOf(rd, 'locale'))
 
     const at = stockAtOf(null, { at: optAt })
-    const ledgerFile = isestr(opt.ledgerFile) ? opt.ledgerFile : ''
-    const w = stockLedgerWriter(ledgerFile, at)
-    const fns = kindFnsOf(opt.locale)
+    const run = stockRunOf(ledgerFile, 'cs12', at, isCs12Row)
     const fixed = []
     const stale = []
     const held = []
     const alreadyHeld = []
     const resolved = []
     const errors = []
+    const setStale = (id) => {
+        if (!stale.includes(id)) stale.push(id)
+    }
+    // 帳列之現況(值列、待判列;core/stores/stockRun)
+    const stateOf = async (r) => {
+        const k = KINDS[r.object]
+        const store = k ? stores[k.store] : stores.holds
+        if (!isfun(store?.get)) throw new Error(`缺 ${k ? k.store : 'holds'} 集合(具 get 方法)`)
+        const cur = await store.get(r.id)
+        return k ? valueStateOf(cur, r).state : holdStateOf(cur, r)
+    }
+
+    // 前次未完之列(檔頭【中斷後重跑】):未寫者作廢後照計畫重做,已寫者於本次交付;判定失敗者本次不再處置該件
+    const resumed = new Set() // 物件 id 或登錄鍵
+    const blocked = new Set()
+    for (const r of run.open) {
+        const id = str(r.id)
+        try {
+            const state = await stateOf(r)
+            if (state === 'unwritten') run.drop(r, 'interrupted')
+            if (state !== 'done') continue
+            run.resumed(r)
+            resumed.add(id)
+            if (r.object === 'hold') held.push({ key: id, id: holdOidOf(id), std: 'CS12' })
+            else (r.object === 'hold-resolved' ? resolved : fixed).push(id)
+        }
+        catch (e) {
+            blocked.add(id)
+            run.keepOpen(r)
+            errors.push(stockErrorOf(id, Object.hasOwn(KINDS, r.object) ? r.object : CS12_HOLD_OBJECT, e))
+        }
+    }
+
     for (const it of isarr(plan?.items) ? plan.items : []) {
         const object = str(it?.object)
         const id = str(it?.id)
@@ -234,16 +309,25 @@ export async function applyCs12Fix(stores, plan, opt = {}) {
             if (!k) throw new Error(`不明之物件「${object}」`)
             const store = stores[k.store]
             if (!isfun(store?.get) || !isfun(store?.patch)) throw new Error(`缺 ${k.store} 集合(具 get／patch 方法)`)
-            const cur = await store.get(id)
-            if (!cur || !fns[object].problems(str(cur[k.field])).count) {
-                stale.push(id)
+            if (blocked.has(id)) continue
+            const waived = isfun(stores.holds?.get) && (await stores.holds.get(holdKey(CS12_HOLD_OBJECT, id, 'CS12')))?.status === 'waived'
+            const cur = await store.get(id) // 最後讀:其後至寫入之間沒有等待
+            if (!cur || waived || !violates(object, cur, fns)) {
+                if (!resumed.has(id)) setStale(id)
                 continue
             }
             const f = fixOf(object, cur, fns)
             if (!f.ok) throw new Error(f.detail)
-            await store.patch(id, { [f.field]: f.after })
-            w.log({ object, id, stds: ['CS12'], before: { [f.field]: f.before }, after: { [f.field]: f.after } })
-            if (str((await store.get(id))?.[f.field]) !== f.after) throw new Error('寫入後回驗不符')
+            // 先記帳列、再寫集合:記帳失敗即於此拋出,集合未動
+            const row = run.log({ object, id, stds: ['CS12'], before: { [f.field]: f.before }, after: { [f.field]: f.after } })
+            try {
+                await store.patch(id, { [f.field]: f.after })
+                if (await stateOf(row) !== 'done') throw new Error('寫入後回驗不符')
+            }
+            catch (e) {
+                await run.settle(row, stateOf)
+                throw e
+            }
             fixed.push(id)
         }
         catch (e) {
@@ -251,35 +335,48 @@ export async function applyCs12Fix(stores, plan, opt = {}) {
         }
     }
 
-    // 已不再違反之未結登錄:結案(帳記結案前之登錄,回退時復原)
-    for (const x of (isarr(plan?.resolvable) ? plan.resolvable : []).filter((y) => str(y?.std) === 'CS12')) {
-        const key = str(x.key)
+    // 待判之登錄與結案:帳列先於登錄(core/stores/holds);記帳後失敗者依現況作廢或留待再執行
+    const onHold = async (key, id, fn) => {
+        if (blocked.has(key) || resumed.has(key)) return
+        const n0 = run.rows.length
         try {
-            if (await closeStockHold(stores.holds, key, 'CS12', { at, log: w.log })) resolved.push(key)
-        }
-        catch (e) {
-            errors.push(stockErrorOf(key, CS12_HOLD_OBJECT, e))
-        }
-    }
-
-    // 修不了者:逐件登錄使用者待判(已有未結或已豁免者不重登);未開 holds 集合 → errors(不靜默)
-    for (const u of (isarr(plan?.unfixable) ? plan.unfixable : []).filter((y) => str(y?.std) === 'CS12')) {
-        const id = str(u.id)
-        try {
-            const h = { object: CS12_HOLD_OBJECT, oid: id, std: 'CS12', detail: str(u.detail), next: CS12_HOLD_NEXT, owner: 'user', deadline: holdDeadlineOf(at, CS12_HOLD_DEADLINE_DAYS) }
-            const r = await holdStockUnfixable(stores.holds, h, { at, log: w.log })
-            if (r.held) held.push({ key: r.key, id, std: 'CS12' })
-            else alreadyHeld.push(r.key)
+            await fn()
         }
         catch (e) {
             errors.push(stockErrorOf(id, CS12_HOLD_OBJECT, e))
+            for (const row of run.rows.slice(n0)) await run.settle(row, stateOf)
         }
     }
-    return { at, applied: { CS12: fixed.length }, fixed, stale, held, alreadyHeld, resolved, errors, ledger: w.rows, ledgerFile }
+
+    // 已不再違反之未結登錄:以現值確認後結案(檔頭【只結已確認者】;帳記結案前之登錄,回退時復原)
+    for (const x of (isarr(plan?.resolvable) ? plan.resolvable : []).filter((y) => str(y?.std) === 'CS12')) {
+        const key = str(x.key)
+        await onHold(key, key, async () => {
+            const id = holdOidOf(key)
+            const now = await violatesNow(stores, id, fns)
+            if (now === null) throw new Error('areas 與 frontier 集合未皆開啟而查無此物件，無從確認已不再違反，待判未結案')
+            if (now) setStale(id)
+            else if (await closeStockHold(stores.holds, key, 'CS12', { at, log: run.log })) resolved.push(key)
+        })
+    }
+
+    // 修不了者:以現值確認後逐件登錄使用者待判(已有未結或已豁免者不重登);未開 holds 集合 → errors(不靜默)
+    for (const u of (isarr(plan?.unfixable) ? plan.unfixable : []).filter((y) => str(y?.std) === 'CS12')) {
+        const id = str(u.id)
+        await onHold(holdKey(CS12_HOLD_OBJECT, id, 'CS12'), id, async () => {
+            if (isfun(stores.holds?.get) && await violatesNow(stores, id, fns) === false) return setStale(id)
+            const h = { object: CS12_HOLD_OBJECT, oid: id, std: 'CS12', detail: str(u.detail), next: CS12_HOLD_NEXT, owner: 'user', deadline: holdDeadlineOf(at, CS12_HOLD_DEADLINE_DAYS) }
+            const r = await holdStockUnfixable(stores.holds, h, { at, log: run.log })
+            if (r.held) held.push({ key: r.key, id, std: 'CS12' })
+            else alreadyHeld.push(r.key)
+        })
+    }
+    run.end()
+    return { at, applied: { CS12: fixed.length }, fixed, stale, held, alreadyHeld, resolved, errors, ledger: run.rows, ledgerFile }
 }
 
 /**
- * 套用後之連鎖斷言:值列——記錄仍在且欄位現值＝帳列之 after(未被他處改寫);待判列——已登錄;結案列——已結案。他模組之列略過
+ * 套用後之連鎖斷言:值列——記錄仍在且欄位現值＝帳列之 after(未被他處改寫;帳列缺該欄之 after 者無從驗證,列為問題);待判列——已登錄;結案列——已結案。他模組之列略過
  *
  * @param {Object} stores 輸入集合 { areas?(get), frontier?(get), holds?(get) }
  * @param {Array} rows 輸入帳列(applyCs12Fix 之 ledger,或 readCs12Ledger 之產物;他模組之列略過)
@@ -292,7 +389,7 @@ export async function applyCs12Fix(stores, plan, opt = {}) {
  * // => []
  */
 export async function verifyCs12Chain(stores, rows) {
-    const st = isobj(stores) ? stores : {}
+    const st = isParamObj(stores) ? stores : {}
     let checked = 0
     const problems = []
     for (const r of (isarr(rows) ? rows : []).filter(isCs12Row)) {
@@ -307,8 +404,12 @@ export async function verifyCs12Chain(stores, rows) {
             problems.push(`${r.object} ${r.id}：未開 ${k.store} 集合，無從驗證`)
             continue
         }
+        if (!isobj(r.after) || r.after[k.field] === undefined || r.after[k.field] === null) {
+            problems.push(`${r.object} ${r.id}：帳列缺 after 之 ${k.field}（處置後之值），無從驗證`)
+            continue
+        }
         const cur = await store.get(r.id)
-        const want = str(r.after?.[k.field])
+        const want = str(r.after[k.field])
         if (!cur) problems.push(`${r.object} ${r.id}：不在`)
         else if (str(cur[k.field]) !== want) problems.push(`${r.object} ${r.id}：${k.field} 為「${str(cur[k.field])}」，非處置後之「${want}」（被他處改寫？）`)
     }
@@ -324,7 +425,7 @@ export async function verifyCs12Chain(stores, rows) {
  * @param {String} [opt.at] 輸入只取此時刻之列(某次套用之列;連鎖斷言用)
  * @param {Boolean} [opt.allowBad=false] 輸入有無法解析之列時是否略過(預設即拋)
  * @returns {Array} 回傳列陣列(依檔內順序)
- * @throws {Error} 帳有無法解析之列而未給 allowBad 時拋出(訊息列行號)
+ * @throws {Error} 帳有無法解析之列而未給 allowBad 時拋出(訊息列行號);opt 非物件或含不認得之鍵、since、at、allowBad 給了而無效時拋出(先於讀帳)
  * @example
  * import fs from 'fs'
  * fs.mkdirSync('./tmp', { recursive: true })
@@ -337,8 +438,8 @@ export async function verifyCs12Chain(stores, rows) {
  * // => []
  */
 export function readCs12Ledger(file, opt = {}) {
-    if (!isobj(opt)) opt = {}
-    return stockLedgerRowsOf(file, { since: opt.since, at: opt.at, allowBad: opt.allowBad, keep: isCs12Row })
+    const rd = strictReader('readCs12Ledger', opt, 'opt', ['since', 'at', 'allowBad'])
+    return stockLedgerRowsOf(file, { since: valueOf(rd, 'since'), at: valueOf(rd, 'at'), allowBad: valueOf(rd, 'allowBad'), keep: isCs12Row })
 }
 
 /**
@@ -352,7 +453,7 @@ export function readCs12Ledger(file, opt = {}) {
  * @param {String} [opt.ledgerFile] 輸入處置帳(JSONL)絕對路徑;給了即逐件附寫回退列
  * @param {Boolean} [opt.acceptCurrent=false] 輸入衝突之值列是否接受現值(記取代列 { accepted:'current', units }、不寫值)
  * @returns {Promise} 回傳 Promise,resolve 回傳 { restored:Integer, accepted:Integer, conflicts:[{ id, object, units }], errors:[{ id, object, error }] }
- * @throws {Error} stores 非物件時拋出
+ * @throws {Error} stores 非物件、opt 非物件或含不認得之鍵、opt.at 非字串、opt.ledgerFile 給了而非非空白字串、opt.acceptCurrent 給了而非布林時拋出(先於任何讀寫)
  * @example
  * const map = new Map([['a1', { id: 'a1', label: '黑洞光譜' }]])
  * const areas = {
@@ -370,15 +471,14 @@ export function readCs12Ledger(file, opt = {}) {
 export async function rollbackCs12Fix(stores, rows, opt = {}) {
 
     //check
-    if (!isobj(stores)) {
+    if (!isParamObj(stores)) {
         throw new Error('rollbackCs12Fix 需要 stores（領域 areas 或線索 frontier 集合,具 get／patch／replace 方法）')
     }
-    if (!isobj(opt)) {
-        opt = {}
-    }
 
-    const at = stockAtOf(null, opt)
-    const ledgerFile = isestr(opt.ledgerFile) ? opt.ledgerFile : ''
+    const rd = strictReader('rollbackCs12Fix', opt, 'opt', ['at', 'ledgerFile', 'acceptCurrent'])
+    const at = stockAtOf(null, { at: valueOf(rd, 'at') })
+    const ledgerFile = ledgerFileOf(rd)
+    const acceptCurrent = boolOf(rd, 'acceptCurrent', false)
     let restored = 0
     let accepted = 0
     const conflicts = []
@@ -396,7 +496,7 @@ export async function rollbackCs12Fix(stores, rows, opt = {}) {
                 const plan = rollbackPlanOf(cur, r)
                 if (!cur || plan.conflict.length) {
                     const units = cur ? plan.conflict : ['（記錄不在）']
-                    if (opt.acceptCurrent === true) {
+                    if (acceptCurrent) {
                         appendRollbackRow(ledgerFile, r, at, { accepted: 'current', units })
                         accepted++
                     }

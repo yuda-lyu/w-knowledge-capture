@@ -20,8 +20,8 @@
 // 【截斷放行(truncated)另計】經 acceptTruncated 放行之截斷內容屬成功(部分進度);由調度層呼叫 noteTruncated 另計次數,
 //   性質同 oversize(機制在運作而非失敗),供執行摘要揭露放行頻率。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import { streakOf } from 'w-dispatch-ai/src/cooling.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /**
  * 組盡事件中不算「計入之型別」者(本層之 lastType 取最後一個計入之型別;遞補層之連敗亦不計全為 params 之組)
@@ -53,7 +53,7 @@ const ERROR_CHARS = 120
 export function createProviderHealth(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
 

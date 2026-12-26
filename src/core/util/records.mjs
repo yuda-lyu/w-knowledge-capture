@@ -10,6 +10,7 @@
 import isobj from 'wsemi/src/isobj.mjs'
 import { sha1, cutAtChar } from './text.mjs'
 import { normalizeUrl, unwrapNewsUrl } from './web.mjs'
+import { isParamObj } from './paramObj.mjs'
 
 /**
  * 去重身分之預設設定(w-data-pipeline createIdentity 之 spec;總組裝於安裝方未給 cfg.dedup 時用之)
@@ -67,6 +68,14 @@ export function sourceOriginOf(src) {
 }
 
 /**
+ * 字串之孤立代理字元換成 U+FFFD(儲存層對含此類字元之記錄整筆拒收);非字串原樣
+ *
+ * @param {*} v 輸入值
+ * @returns {*} 回傳同值或清理後之字串
+ */
+const wellFormed = (v) => (typeof v === 'string' ? v.toWellFormed() : v)
+
+/**
  * doc 記錄之正準形狀:所有入庫路徑由此出發,再各自覆寫差異欄位(見檔頭【單一組裝點】)。
  *
  * @param {Object} fields 輸入來源欄位物件，含 url、title、publishedAt、author、feedText(皆選填，缺者以空字串填入)；kind、fetcher(選填，項目宣告之補全文路由，非空才寫入)
@@ -87,7 +96,7 @@ export function docRecord(fields, src, opt = {}) {
     if (!isobj(fields) || !isobj(src)) {
         throw new Error('docRecord 需要 fields 與 src 物件')
     }
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
 
@@ -95,9 +104,9 @@ export function docRecord(fields, src, opt = {}) {
     const feedMax = opt.maxTextChars ?? 20_000
     return {
         url: fields.url,
-        title: fields.title || '',
+        title: wellFormed(fields.title || ''),
         publishedAt: fields.publishedAt || '',
-        author: fields.author || '',
+        author: wellFormed(fields.author || ''),
         feedText: cutAtChar(feedFull, feedMax),
         // 截斷前之 feed 原長(只在被截時記;feed 退路據此寫 fullLength——寫截後長度會讓下游之截斷明示報錯數字)
         ...(feedFull.length > feedMax ? { feedFullLength: feedFull.length } : {}),

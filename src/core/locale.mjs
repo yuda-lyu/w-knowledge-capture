@@ -8,11 +8,11 @@
 // 【純函數之取法】純函數(納入閘、標準、存量處置)收 opt.locale(resolveLocale 之產物或字形政策物件;未給＝預設正體),經 scriptOf 取字形政策;
 //   執行期件把 resolveLocale(cfg.lang) 放入每輪依賴 deps.locale,子階段再交給純函數。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { scriptProblems, toTw, toTwKeepLinks } from './standards/textForms.mjs'
+import { isParamObj } from './util/paramObj.mjs'
 
 /** 預設語言(未給 cfg.lang 時;繁體中文) */
 export const DEFAULT_LANG = 'zh-TW'
@@ -75,7 +75,7 @@ function zhLabelOf(low) {
  * // =>  缺 label、han、script、slug
  */
 export function localeProblem(x) {
-    if (!isobj(x)) return '須為 resolveLocale 之產物'
+    if (!isParamObj(x)) return '須為 resolveLocale 之產物'
     const missing = ['code', 'label', 'han', 'script', 'slug'].filter((k) => x[k] === undefined)
     if (missing.length) return `缺 ${missing.join('、')}`
     if (!isestr(x.code) || !isestr(x.label)) return 'code、label 須為非空字串'
@@ -92,7 +92,7 @@ export function localeProblem(x) {
  * @returns {String} 回傳問題說明(合格回 '')
  */
 function scriptProblem(s) {
-    if (!isobj(s) || !isestr(s.id)) return '須為 { id, problems, fix, fixKeepLinks }'
+    if (!isParamObj(s) || !isestr(s.id)) return '須為 { id, problems, fix, fixKeepLinks }'
     const bad = ['problems', 'fix', 'fixKeepLinks'].filter((k) => !isfun(s[k]))
     return bad.length ? `缺函數 ${bad.join('、')}` : ''
 }
@@ -117,7 +117,7 @@ function scriptProblem(s) {
  */
 export function resolveLocale(lang, name = 'cfg.lang') {
     if (lang === undefined || lang === null) lang = DEFAULT_LANG
-    if (isobj(lang)) {
+    if (isParamObj(lang)) {
         const p = localeProblem(lang)
         if (p) throw new Error(`${name} 須為語言代碼字串或 resolveLocale 之產物（${p}）`)
         return lang
@@ -165,7 +165,7 @@ export function resolveLocale(lang, name = 'cfg.lang') {
 export function scriptOf(x, name = 'locale') {
     if (x === undefined || x === null) return SCRIPT_ZH_HANT_TW
     if (isestr(x)) return resolveLocale(x, name).script
-    if (isobj(x) && isobj(x.script)) return scriptOf(x.script, name)
+    if (isParamObj(x) && isParamObj(x.script)) return scriptOf(x.script, name)
     const p = scriptProblem(x)
     if (p) throw new Error(`${name} 須為語言代碼、resolveLocale 之產物或字形政策物件（${p}）`)
     return x

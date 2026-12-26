@@ -15,12 +15,14 @@
 //   安裝方之設定是刻意為之,靜默改用套件預設(如席位退回預設家、'27' 被算成字串)比拋錯更難察覺。
 //   與執行期數值鍵(core/runtime:警告＋預設)之差別:執行期鍵有文件化之安全預設,設定鍵沒有(退回預設即安裝方的意圖被改寫)。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import { sourceOriginOf } from './util/records.mjs'
 import { unknownKeysProblem, checkKeys } from './util/values.mjs'
 import { gateDetectorProblems } from './util/injectables.mjs'
+import { isParamObj } from './util/paramObj.mjs'
 
 /**
  * 標題層預篩(確定不含知識的例行彙整貼文,進後續處理前攔下改走連結轉錄;{p,f} 形式供 JSON 覆寫)
@@ -213,7 +215,7 @@ export const CAPTURE_DEFAULT = {
 export const SEAT_KEYS = Object.freeze(['use', 'fallback', 'timeoutMs', 'minAttemptMs', 'budgetMs'])
 
 /**
- * 席位規格之形狀問題(合格回空字串):鍵限 SEAT_KEYS、use 為非空字串、fallback 為字串陣列、數值鍵為正數(毫秒)
+ * 席位規格之形狀問題(合格回空字串):鍵限 SEAT_KEYS、use 為非空字串、fallback 為字串陣列、數值鍵為正數(毫秒;至多 2147483647——逾此之計時器無法設定)
  *
  * @param {*} spec 輸入席位規格，如 { use:'oc:opencode/big-pickle', fallback:['claude:sonnet'] }
  * @returns {String} 回傳問題說明(合格回 '')
@@ -225,15 +227,24 @@ export const SEAT_KEYS = Object.freeze(['use', 'fallback', 'timeoutMs', 'minAtte
  * // => 含不認得之鍵：timeout（可用：use、fallback、timeoutMs、minAttemptMs、budgetMs）
  */
 export function seatProblem(spec) {
-    if (!isobj(spec)) return '席位須為物件 { use, fallback? }'
+    if (!isParamObj(spec)) return '席位須為物件 { use, fallback? }'
     const unknown = unknownKeysProblem(spec, SEAT_KEYS)
     if (unknown) return unknown
     if (!isestr(spec.use)) return 'use 須為非空字串（條目 id）'
     if (spec.fallback !== undefined && spec.fallback !== null && !(isarr(spec.fallback) && spec.fallback.every(isestr))) return 'fallback 須為條目 id 之字串陣列'
-    const badNum = ['timeoutMs', 'minAttemptMs', 'budgetMs'].filter((k) => spec[k] !== undefined && !(Number.isFinite(spec[k]) && spec[k] > 0))
+    const badNum = ['timeoutMs', 'minAttemptMs', 'budgetMs'].filter((k) => spec[k] !== undefined && !(typeof spec[k] === 'number' && isenum(spec[k], { use: 'timer' }) && spec[k] > 0))
     if (badNum.length) return `${badNum.join('、')} 須為正數（毫秒）`
     return ''
 }
+
+/**
+ * 設定值之整數判定:只收數字(設定檔之值不收數字字串——JSON 內之 "60" 多半是寫錯,較選項嚴),範圍判準同 wsemi iseint(下游之 domain 亦以之判)
+ *
+ * @param {*} v 輸入設定值
+ * @param {Object} range 輸入 iseint 之選項 { use?:'count'|'timer', min?, max? }
+ * @returns {Boolean} 回傳是否合格
+ */
+const settingInt = (v, range) => typeof v === 'number' && iseint(v, range)
 
 /**
  * 免費池設定之形狀問題(合格回空字串):物件 { oc?: { log?: 'auto'|日誌路徑, resetUtcHour?: 0～23 之整數 } },只認得 oc
@@ -242,16 +253,16 @@ export function seatProblem(spec) {
  * @returns {String} 回傳問題說明(合格回 '')
  */
 function poolsProblem(v) {
-    if (!isobj(v)) return '須為物件'
+    if (!isParamObj(v)) return '須為物件'
     const unknown = unknownKeysProblem(v, ['oc'])
     if (unknown) return unknown
     if (!('oc' in v)) return ''
     const p = v.oc
-    if (!isobj(p)) return 'oc 須為物件 { log?, resetUtcHour? }'
+    if (!isParamObj(p)) return 'oc 須為物件 { log?, resetUtcHour? }'
     const bad = unknownKeysProblem(p, ['log', 'resetUtcHour'], 'oc')
     if (bad) return bad
     if (p.log !== undefined && !isestr(p.log)) return "oc.log 須為 'auto' 或日誌路徑（非空字串）"
-    if (p.resetUtcHour !== undefined && !(Number.isInteger(p.resetUtcHour) && p.resetUtcHour >= 0 && p.resetUtcHour <= 23)) return 'oc.resetUtcHour 須為 0～23 之整數'
+    if (p.resetUtcHour !== undefined && !settingInt(p.resetUtcHour, { min: 0, max: 23 })) return 'oc.resetUtcHour 須為 0～23 之整數'
     return ''
 }
 
@@ -263,8 +274,11 @@ function poolsProblem(v) {
  * @type {Object}
  */
 export const SETTING_TYPES = Object.freeze({
-    pint: { test: (v) => Number.isInteger(v) && v > 0, desc: '正整數' },
-    p0int: { test: (v) => Number.isInteger(v) && v >= 0, desc: '非負整數' },
+    // 個數與間隔(只供比較、不進計時器):上限為 iseint 之 count(4294967295)
+    pint: { test: (v) => settingInt(v, { use: 'count', min: 1 }), desc: '正整數' },
+    p0int: { test: (v) => settingInt(v, { use: 'count', min: 0 }), desc: '非負整數' },
+    // 逾時(進計時器):逾 2147483647 者計時器無法設定(清單抓取每輪失敗、文章抓取於建構時拋錯、AI 調度改用預設),故於啟動期拒收
+    ptimer: { test: (v) => settingInt(v, { use: 'timer', min: 1 }), desc: '正整數（毫秒，至多 2147483647）' },
     p0num: { test: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0, desc: '非負數' },
     growth: { test: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 1, desc: '≥ 1 之數' },
     ratio: { test: (v) => typeof v === 'number' && v >= 0 && v <= 1, desc: '0～1 之數' },
@@ -275,25 +289,25 @@ export const SETTING_TYPES = Object.freeze({
     envName: { test: (v) => typeof v === 'string' && /^[A-Za-z0-9_]*$/.test(v), desc: '環境變數名（英數與底線；空字串＝不使用）', noEcho: true },
     strArr: { test: (v) => isarr(v) && v.every((x) => typeof x === 'string'), desc: '字串陣列' },
     strArrOrNull: { test: (v) => v === null || (isarr(v) && v.every((x) => typeof x === 'string')), desc: '字串陣列或 null' },
-    objArr: { test: (v) => isarr(v) && v.every(isobj), desc: '物件陣列' },
+    objArr: { test: (v) => isarr(v) && v.every(isParamObj), desc: '物件陣列' },
     fn: { test: (v) => typeof v === 'function', desc: '函數' },
     // 樣式清單:RegExp 或 { p:樣式字串, f?:旗標 }(JSON 可寫);樣式能否編譯另於建構期驗(總組裝)
-    patterns: { test: (v) => isarr(v) && v.every((x) => x instanceof RegExp || (isobj(x) && isestr(x.p) && (x.f === undefined || typeof x.f === 'string'))), desc: '樣式陣列（RegExp 或 { p: 樣式字串, f?: 旗標 }）' },
-    timeouts: { test: (v) => isobj(v) && Object.values(v).every((x) => Number.isInteger(x) && x > 0), desc: '物件 { 條目 id: 逾時毫秒正整數 }' },
+    patterns: { test: (v) => isarr(v) && v.every((x) => x instanceof RegExp || (isParamObj(x) && isestr(x.p) && (x.f === undefined || typeof x.f === 'string'))), desc: '樣式陣列（RegExp 或 { p: 樣式字串, f?: 旗標 }）' },
+    timeouts: { test: (v) => isParamObj(v) && Object.values(v).every((x) => settingInt(x, { use: 'timer', min: 1 })), desc: '物件 { 條目 id: 逾時毫秒正整數 }' },
     seat: { test: (v) => seatProblem(v) === '', desc: '席位物件 { use: 條目 id, fallback?: [條目 id], timeoutMs?, minAttemptMs?, budgetMs? }', why: seatProblem },
     // 席位或 null(null＝沿用另一席位,由讀取端定義沿用誰;判定小組之空席亦為 null)
     seatOrNull: { test: (v) => v === null || seatProblem(v) === '', desc: '席位物件 { use: 條目 id, fallback?: [條目 id], … } 或 null', why: (v) => (v === null ? '' : seatProblem(v)) },
     // 免費池(AI 調度層之當日額度偵測,見 core/ai/poolQuota):{ oc: { log:'auto'|日誌路徑, resetUtcHour:0～23 } };只認得 oc;{}＝不開
     pools: { test: (v) => poolsProblem(v) === '', desc: "物件 { oc: { log:'auto'|日誌路徑, resetUtcHour:0～23 } }（只認得 oc）", why: poolsProblem },
     // prompt 長度上限之逐條目覆寫(AI 調度層之能力預篩,見 core/ai/capability):{ 條目 id: 字元數上限 };0＝解除該條目之固有上限(條目自帶或 kind 之硬上限)
-    limits: { test: (v) => isobj(v) && Object.values(v).every((x) => Number.isInteger(x) && x >= 0), desc: '物件 { 條目 id: prompt 字元數上限(非負整數;0＝解除該條目之固有上限) }' },
+    limits: { test: (v) => isParamObj(v) && Object.values(v).every((x) => settingInt(x, { use: 'count', min: 0 })), desc: '物件 { 條目 id: prompt 字元數上限(非負整數;0＝解除該條目之固有上限) }' },
     // 健全閘偵測器陣列或 null(null＝內建;契約見 core/util/injectables——自訂者須帶 module 之要求在總組裝驗,此處只驗形狀)
     detectorsOrNull: { test: (v) => v === null || gateDetectorProblems(v).length === 0, desc: '健全閘偵測器陣列（[{ id, kind, test, module?, export?, sig?, adapter? }]）或 null（內建）', why: (v) => (v === null ? '' : gateDetectorProblems(v).join('；')) },
 })
 
 /** ai 段之 schema(調度層對直接給定之 ai 物件亦以此驗 pools／healthStreak／providerLimits／cooldownGrowth／cooldownMaxMs) */
 export const AI_SCHEMA = {
-    timeoutMs: 'pint', maxRetries: 'p0int', cooldownMs: 'p0int', providerTimeouts: 'timeouts', extraProviders: 'objArr',
+    timeoutMs: 'ptimer', maxRetries: 'p0int', cooldownMs: 'p0int', providerTimeouts: 'timeouts', extraProviders: 'objArr',
     pools: 'pools', healthStreak: 'p0int', providerLimits: 'limits',
     cooldownGrowth: 'growth',
     cooldownMaxMs: 'pint',
@@ -302,13 +316,13 @@ export const AI_SCHEMA = {
 /** capture 段之 schema(與 CAPTURE_DEFAULT 同形) */
 export const CAPTURE_SCHEMA = {
     sources: {
-        perRun: 'p0int', itemsPerSource: 'p0int', minIntervalMs: 'p0int', listTimeoutMs: 'pint', concurrency: 'p0int',
+        perRun: 'p0int', itemsPerSource: 'p0int', minIntervalMs: 'p0int', listTimeoutMs: 'ptimer', concurrency: 'p0int',
         maxConsecFails: 'p0int', maxConsecEmpty: 'pint', cullMinJudged: 'pint', lowYieldRate: 'ratio', reprobeDays: 'p0int', reprobePerRun: 'p0int',
         isAutoSource: 'fn', extraPatchOf: 'fn',
     },
-    articles: { perRun: 'p0int', timeoutMs: 'pint', maxTextChars: 'pint', archiveText: 'bool', maxTries: 'pint', retryBackoffHours: 'p0num', aggregatorLinksPerDoc: 'p0int', skipTitlePatterns: 'patterns' },
-    browser: { perRun: 'p0int', maxMs: 'p0int', navTimeoutMs: 'pint', camofox: { enabled: 'bool', port: 'pint' }, hygiene: 'bool' },
-    network: { probeUrls: 'strArrOrNull', probeTimeoutMs: 'pint' },
+    articles: { perRun: 'p0int', timeoutMs: 'ptimer', maxTextChars: 'pint', archiveText: 'bool', maxTries: 'pint', retryBackoffHours: 'p0num', aggregatorLinksPerDoc: 'p0int', skipTitlePatterns: 'patterns' },
+    browser: { perRun: 'p0int', maxMs: 'p0int', navTimeoutMs: 'ptimer', camofox: { enabled: 'bool', port: 'pint' }, hygiene: 'bool' },
+    network: { probeUrls: 'strArrOrNull', probeTimeoutMs: 'ptimer' },
     areas: { perRun: 'p0int', maxActive: 'pint', minFreshRate: 'ratio', openAlexFields: 'str', arxivCategories: 'strArr' },
     expand: { perRun: 'p0int', maxPending: 'p0int', arxivCategories: 'strArr' },
     discover: {
@@ -354,7 +368,7 @@ const show = showSettingValue
  */
 export function cloneSettingsDefault(v) {
     if (isarr(v)) return v.map(cloneSettingsDefault)
-    if (isobj(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cloneSettingsDefault(x)]))
+    if (isParamObj(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cloneSettingsDefault(x)]))
     return v
 }
 
@@ -384,10 +398,10 @@ export function cloneSettingsDefault(v) {
  * // => { mode: 'all' }
  */
 export function mergeSettingsGroup(where, given, schema, dflt, opt = {}) {
-    const types = isobj(opt) && isobj(opt.types) ? { ...SETTING_TYPES, ...opt.types } : SETTING_TYPES
+    const types = isParamObj(opt) && isParamObj(opt.types) ? { ...SETTING_TYPES, ...opt.types } : SETTING_TYPES
     const out = cloneSettingsDefault(dflt)
     if (given === undefined || given === null) return out
-    if (!isobj(given)) throw new Error(`settings.${where} 須為物件，收到 ${show(given)}`)
+    if (!isParamObj(given)) throw new Error(`settings.${where} 須為物件，收到 ${show(given)}`)
     checkKeys(given, Object.keys(schema), `settings.${where}`)
     for (const [k, v] of Object.entries(given)) {
         if (v === undefined) continue
@@ -446,7 +460,7 @@ export function seatsFrom(rows, section) {
     const out = {}
     for (const r of isarr(rows) ? rows : []) {
         const seat = r.of(section)
-        if (isobj(seat)) out[r.path] = seat
+        if (isParamObj(seat)) out[r.path] = seat
     }
     return out
 }
@@ -519,7 +533,7 @@ const SETTINGS_SECTIONS = Object.freeze(['ai', 'capture'])
 export function resolveSettings(cfg = {}) {
 
     //check
-    if (!isobj(cfg)) {
+    if (!isParamObj(cfg)) {
         cfg = {}
     }
     checkKeys(cfg, SETTINGS_SECTIONS, 'settings')

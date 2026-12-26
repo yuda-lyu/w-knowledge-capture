@@ -23,7 +23,7 @@ let test = async () => {
         'https://example.com/post/exoplanet': '行星凌星時，恆星光線穿過行星大氣，不同波長被吸收的程度不同，由穿越光譜即可推估大氣成分與雲層高度。'.repeat(8),
     }
 
-    //fetchers, 以替身置換內建 rss 與 article 抓取器(同 id 置換, 其餘內建抓取器保留), 離線可跑
+    //fetchers, 以替身置換內建 rss、article 與 links 抓取器(同 id 置換, 其餘內建抓取器保留), 離線可跑
     let calls = { rss: 0, article: [] }
     let fetchers = [
         {
@@ -42,6 +42,12 @@ let test = async () => {
                 calls.article.push(doc.url)
                 return { ok: true, text: pages[doc.url], title: doc.title, extra: { method: 'stub', adapterId: '', finalUrl: '' } }
             },
+        },
+        {
+            id: 'links', //彙整貼文只取其內之連結, 本例模擬該頁已不存在
+            role: 'detail',
+            kinds: ['__named-only__'],
+            fetch: async () => ({ ok: false, reason: 'http-error', message: 'HTTP 404' }),
         },
     ]
 

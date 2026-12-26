@@ -9,12 +9,14 @@
 // 【能證明／不能證明】能證明:探測當下這幾個端點自本機是否連得上。不能證明:其他網站之可達性(站台自身故障另由分流與退避處理)、
 //   探測之後才斷網者(下一次 confirmDown 會發現)。端點全數同時故障而本機網路正常時,本判準會判「不通」而略過抓取(少抓,不誤判對象)。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import fetchWebByCurl from 'w-fetch-web/src/fetchWebByCurl.mjs'
 import { oneline } from '../runnerPackage.mjs'
+import { errText } from './errText.mjs'
 import { isTargetReplyCode } from './httpCode.mjs'
+import { isParamObj } from './paramObj.mjs'
+import { strictReader, funOf } from '../captureOptions.mjs'
 
 /**
  * 探測失敗之說明(一行):有 HTTP 碼寫碼(轉址途中之 3xx 不是失敗原因,寫 reason 並附該碼),否則寫 reason——fetchWebByCurl 以靜默 curl 執行,連線失敗時 message 只是整串指令
@@ -99,18 +101,20 @@ function hostOf(url) {
  * @param {Function} [opt.probe] 輸入探測函數 (url, timeoutMs) => Promise<{ reachable, httpCode, message }>(測試注入;預設 curl)
  * @param {Function} [opt.now=Date.now] 輸入時鐘(測試注入)
  * @returns {Object} 回傳 { check(), confirmDown(), isDown(), describe(), state(), probes() }
+ * @throws {Error} opt.probe 給了而非函數時拋出(不改用內建之 curl 探測)
  * @example
  * const g = createNetGuard({ urls: ['https://a.example'], probe: async () => ({ reachable: false, httpCode: 0, message: 'x' }) })
  * console.log(await g.confirmDown())
  * // => true
  */
 export function createNetGuard(opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
+    // 給了而無效者不得改用內建(即對外連線)
+    const probe = funOf(strictReader('createNetGuard', { probe: opt.probe }), 'probe') || curlProbe
     const urls = (isarr(opt.urls) ? opt.urls : []).map(String).filter(Boolean)
     const timeoutMs = Number.isInteger(opt.timeoutMs) && opt.timeoutMs > 0 ? opt.timeoutMs : 8000
     const ttlMs = Number.isInteger(opt.ttlMs) && opt.ttlMs >= 0 ? opt.ttlMs : 60_000
     const confirmMinMs = Number.isInteger(opt.confirmMinMs) && opt.confirmMinMs >= 0 ? opt.confirmMinMs : 15_000
-    const probe = isfun(opt.probe) ? opt.probe : curlProbe
     const now = isfun(opt.now) ? opt.now : Date.now
     let st = { up: null, at: 0, detail: [] }
     let probed = false // 是否已有探測結果(不以 st.at 之真假判——時刻可為 0)
@@ -139,7 +143,7 @@ export function createNetGuard(opt = {}) {
                         Promise.resolve()
                             .then(() => probe(u, timeoutMs))
                             .then((r) => ({ url: u, reachable: r?.reachable === true, httpCode: Number(r?.httpCode) || 0, message: oneline(String(r?.message || ''), 120) }))
-                            .catch((e) => ({ url: u, reachable: false, httpCode: 0, message: oneline(String(e?.message || e), 120) }))
+                            .catch((e) => ({ url: u, reachable: false, httpCode: 0, message: oneline(errText(e), 120) }))
                             .then((x) => {
                                 detail.push(x)
                                 if (x.reachable) resolve(true)
@@ -196,10 +200,10 @@ export function createNetGuard(opt = {}) {
  * // => [ 'https://api.openalex.org' ]
  */
 export function netProbeUrlsOf(cap = {}) {
-    const c = isobj(cap) ? cap : {}
+    const c = isParamObj(cap) ? cap : {}
     const urls = c.network?.probeUrls
     if (isarr(urls)) return [...new Set(urls.map(String).filter(Boolean))]
-    const sv = isobj(c.services) ? c.services : {}
+    const sv = isParamObj(c.services) ? c.services : {}
     const out = []
     for (const b of [sv.bingNews?.base, sv.openAlex?.base, sv.arxiv?.base]) {
         try {

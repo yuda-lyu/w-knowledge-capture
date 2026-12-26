@@ -8,10 +8,12 @@
 // 【id 由去重層決定】seen.admit 一律以 identity(keyOf:'raw'＝sha1(canonicalUrl))覆寫 id;
 //   契約層(normalizeItems)以同一份 identity 算 canonicalUrl 並做批內去重,兩層擋掉的是同一批。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import { normalizeItems } from 'w-data-pipeline/src/fetch/itemContract.mjs'
 import { defaultToRecord } from '../core/util/records.mjs'
+import { strictReader, settingsReader, countOf, funOf } from '../core/captureOptions.mjs'
+import { admitUses, readSettings } from '../core/settingsUse.mjs'
 import { contentIndexOf, matchSameContent, sameContentPatch } from './contentIndex.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /**
  * 內部共用檢查:o 須為物件且含 ctx.deps(閘門三步與 ingestFeedItems 皆依賴 ctx.deps 取得 stores/settings/seen,
@@ -22,7 +24,7 @@ import { contentIndexOf, matchSameContent, sameContentPatch } from './contentInd
  * @throws {Error} o 非物件、o.ctx 非物件或 o.ctx.deps 非物件時拋出
  */
 function checkCtxDeps(fnName, o) {
-    if (!isobj(o) || !isobj(o.ctx) || !isobj(o.ctx.deps)) {
+    if (!isParamObj(o) || !isParamObj(o.ctx) || !isParamObj(o.ctx.deps)) {
         throw new Error(`${fnName} 需要 { ctx }`)
     }
 }
@@ -36,9 +38,9 @@ function checkCtxDeps(fnName, o) {
  * @param {Object} o.ctx 輸入管道脈絡(須含 ctx.deps;取 deps.settings、deps.seen)
  * @param {Object} [o.source] 輸入來源記錄(原樣帶入各項目)
  * @param {String} [o.fetcherId] 輸入抓取器 id(原樣帶入各項目)
- * @param {Integer} [o.itemsPerSource] 輸入每來源項目數上限(未給取 settings.capture.sources.itemsPerSource)
+ * @param {Integer} [o.itemsPerSource] 輸入每來源項目數上限(非負整數;0＝不截斷)，未給取 settings.capture.sources.itemsPerSource
  * @returns {Object} 回傳 {items:Array, invalid:Array, dupInBatch:Integer}
- * @throws {Error} o 非物件或缺 ctx(ctx.deps)時拋出
+ * @throws {Error} o 非物件或缺 ctx(ctx.deps)、o.itemsPerSource 給了而非非負整數(invalid o.itemsPerSource: …)時拋出
  * @throws {TypeError} rawItems 非陣列時拋出(來自 w-data-pipeline normalizeItems)
  * @example
  * const ctx = { deps: { settings: { capture: { sources: { itemsPerSource: 8 } } } } }
@@ -55,13 +57,14 @@ export function normalizeFeedItems(rawItems, o) {
 
     //check
     checkCtxDeps('normalizeFeedItems', o)
-    const { source, fetcherId, ctx, itemsPerSource } = o
+    const { source, fetcherId, ctx } = o
+    const itemsPerSource = countOf(strictReader('normalizeFeedItems', o, 'o'), 'itemsPerSource', null, 0)
 
     const { settings, seen } = ctx.deps
     // 契約層不截 feed 內文(maxTextChars 0):截斷與原長之記錄歸 toRecord(core/util/records.docRecord 記 feedFullLength)——若在此即截,
     //   docRecord 拿到的已是截後字串,feedFullLength 恆不成立、feed 入口之超長判準(健全閘 maxSaneChars)失效
     return normalizeItems(rawItems, {
-        maxItems: itemsPerSource ?? settings.capture.sources.itemsPerSource,
+        maxItems: itemsPerSource ?? countOf(settingsReader('normalizeFeedItems', settings, 'capture.sources'), 'itemsPerSource', undefined, 0),
         maxTextChars: 0,
         identity: seen?.identity || null,
         source,
@@ -79,6 +82,7 @@ export function normalizeFeedItems(rawItems, o) {
  * @param {Function} [o.filter] 輸入業務過濾函數 (items, {source, ctx}) => Promise<Array>|Array，未給即放行
  * @returns {Promise} 回傳 Promise，resolve 回傳 {kept:Array, dropped:Integer}
  * @throws {Error} o 非物件或缺 ctx(ctx.deps)時拋出
+ * @throws {Error} o.filter 給了而非函數時拋出(invalid o.filter: must be a function)——當成未給即全部放行
  * @throws {TypeError} o.filter 回傳非陣列時拋出
  * @example
  * const ctx = { deps: {} }
@@ -91,9 +95,10 @@ export async function filterFeedItems(items, o) {
 
     //check
     checkCtxDeps('filterFeedItems', o)
-    const { source, ctx, filter } = o
+    const { source, ctx } = o
+    const filter = funOf(strictReader('filterFeedItems', o, 'o'), 'filter')
 
-    if (typeof filter !== 'function') return { kept: items, dropped: 0 }
+    if (!filter) return { kept: items, dropped: 0 }
     const kept = await filter(items, { source, ctx })
     if (!Array.isArray(kept)) throw new TypeError('filterItems 之 filter 必須回傳陣列（要保留的項目）')
     return { kept, dropped: items.length - kept.length }
@@ -111,7 +116,7 @@ export async function filterFeedItems(items, o) {
  * @param {Object} [o.fetcher] 輸入抓取器 { id }(記入 seen.admit 之 meta)
  * @param {Function} [o.toRecord] 輸入記錄組裝函數 (item, meta) => 文件記錄,未給即用內建 defaultToRecord
  * @returns {Promise} 回傳 Promise，resolve 回傳 seen.admit 之結果(含 fresh/dup/invalid;另 sameContent:Integer)
- * @throws {Error} o 非物件或缺 ctx(ctx.deps)時拋出
+ * @throws {Error} o 非物件或缺 ctx(ctx.deps)、toRecord 或所用之設定(articles.maxTextChars、standards.sameContent)給了而無效時拋出(先於入庫)
  * @example
  * import W from 'w-data-pipeline/src/WDataPipeline.mjs'
  * const rows = new Map()
@@ -143,7 +148,9 @@ export async function admitFeedItems(items, o) {
 
     //check
     checkCtxDeps('admitFeedItems', o)
-    const { source, fetcher, ctx, toRecord } = o
+    const { source, fetcher, ctx } = o
+    const toRecord = funOf(strictReader('admitFeedItems', o, 'o'), 'toRecord')
+    readSettings('admitFeedItems', ctx.deps.settings, admitUses(toRecord)) // 先於入庫(同一內容之開關於入庫之後才用)
 
     const r = await ctx.deps.seen.admit(items, { toRecord: toRecord || defaultToRecord(ctx.deps), meta: { source, fetcher } })
     r.sameContent = await markSameContent(ctx, r.fresh || [])

@@ -29,10 +29,17 @@ import { discoverFeed, FEED_PROBE_TIMEOUT_MS, FEED_PROBE_MAX_RETRIES, FEED_PROBE
 import { bingNewsSearchUrl, arxivSearchUrl } from '../fetchers/endpoints.mjs'
 import { sourceId, autoSourceOrigin } from '../core/util/records.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
+import { errText } from '../core/util/errText.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
+import { strictReader, countOf, boolOf, funOf, strListOf, chainOf } from '../core/captureOptions.mjs'
+import { admitUses, readSettings, usingSettings, checkChainSettings } from '../core/settingsUse.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /** 一次探測請求之最壞耗時(毫秒):快速失敗之單次逾時 × 嘗試次數(含初始共 maxRetries＋1 次),加重試之間之線性退避(w-fetch-web 之 curl 抓取:第 k 次重試前等 3k 秒) */
 const PROBE_REQUEST_MS = (FEED_PROBE_MAX_RETRIES + 1) * FEED_PROBE_TIMEOUT_MS + 3_000 * (FEED_PROBE_MAX_RETRIES * (FEED_PROBE_MAX_RETRIES + 1) / 2)
+
+/** 線索退避之基數(小時;未給 capture.articles.retryBackoffHours 時) */
+const RETRY_BACKOFF_HOURS = 6
 
 /**
  * 一條線索之探測最壞耗時(開工門檻之估計):site 線索＝首頁一次＋至多 FEED_PROBE_MAX_CANDIDATES 個候選 feed 網址各一次(discoverFeed,逐次循序);
@@ -67,6 +74,39 @@ function newSource(p, clue, nowIso) {
         okCount: 0,
         failCount: 0,
     }
+}
+
+/**
+ * 探測之選項(建構期與呼叫時同一份判定;入庫閘門之鍵於抓取之後才用,屆時才拋即已對外請求)
+ *
+ * @param {String} fn 輸入函數名
+ * @param {*} opt 輸入 mwProbe／probeSearchEndpoints 之 opt
+ * @returns {Object} 回傳 { arxivCategories:Array|undefined, ingest:{ filter?, toRecord?, itemsPerSource? } }(未給之鍵不列入 ingest)
+ * @throws {Error} opt 非物件、arxivCategories 給了而非非空字串之陣列、ingest 給了而非物件或其鍵無效時拋出
+ */
+function probeOptOf(fn, opt) {
+    const rd = strictReader(fn, opt)
+    const ri = strictReader(fn, rd.strict('ingest', {}, isParamObj, 'an object'), 'opt.ingest')
+    const got = { filter: funOf(ri, 'filter'), toRecord: funOf(ri, 'toRecord'), itemsPerSource: countOf(ri, 'itemsPerSource', null, 0) }
+    return { arxivCategories: strListOf(rd, 'arxivCategories'), ingest: Object.fromEntries(Object.entries(got).filter(([, v]) => v !== null)) }
+}
+
+/**
+ * 探測所用之設定(core/settingsUse;入庫閘門之鍵同列:抓取之後才驗即已對外請求)
+ *
+ * @param {String} fn 輸入函數名
+ * @param {*} settings 輸入設定
+ * @param {Object} own 輸入 probeOptOf 之產物(opt 已給之鍵不讀設定)
+ * @returns {Object} 回傳 { expand, 'services.bingNews', 'services.arxiv', sources, articles, standards }
+ */
+function readProbe(fn, settings, own) {
+    return readSettings(fn, settings, {
+        'expand': { arxivCategories: !own.arxivCategories && 'strs' },
+        'services.bingNews': { base: 'str' },
+        'services.arxiv': { base: 'str' },
+        'sources': { itemsPerSource: !('itemsPerSource' in own.ingest) && 'count0' },
+        ...admitUses(own.ingest.toRecord),
+    })
 }
 
 /**
@@ -107,12 +147,13 @@ export async function probeSiteFeed(clue, ctx) {
  *
  * @param {Object} clue 輸入線索記錄，需含 type、value；非物件回 null
  * @param {Object} ctx 輸入鏈上下文，取 ctx.deps.{stores,clock,settings}
- * @param {Object} [opt={}] 輸入設定物件，非物件則視為{}
- * @param {Array} [opt.arxivCategories] 輸入 arXiv 類別過濾字串陣列，優先於 settings.capture.expand.arxivCategories，皆無即不限
+ * @param {Object} [opt={}] 輸入設定物件
+ * @param {Array} [opt.arxivCategories] 輸入 arXiv 類別過濾字串陣列(空陣列＝不加此過濾)，優先於 settings.capture.expand.arxivCategories，皆無即不限
  * @param {Object} [opt.ingest] 輸入探測入庫閘門之覆寫(預設由 createCaptureObject 自 listFetch 之 opts 帶入)，含 filter、toRecord、itemsPerSource
  * @returns {Promise} 回傳 Promise，resolve 回傳 null(非 keyword/topic 線索)，或 { ok, resolved, yieldDocs, newSources, invalid, filtered, sameContent, partialErrors? }
  *   (invalid／filtered／sameContent＝契約不符或去重層不收、業務過濾、與既有文件同一內容〔CS10〕之筆數,計入 report detail)／ { ok:false, error }
  *   (端點全數失敗另帶 endpointFail:true;本輪關鍵詞端點已判故障者回 { ok:false, skipped:true, error })
+ * @throws {Error} opt 非物件,或 arxivCategories、ingest(含其 filter、toRecord、itemsPerSource)給了而無效時拋出(先於對外請求)
  * @example
  * // keyword／topic 線索會實際連線 Bing News 與 arXiv；此處示範不連網的兩種回傳
  * let ctx = { deps: {} }
@@ -130,22 +171,21 @@ export async function probeSearchEndpoints(clue, ctx, opt = {}) {
     if (!isobj(clue)) {
         return null
     }
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const own = probeOptOf('probeSearchEndpoints', opt)
     if (clue.type !== 'keyword' && clue.type !== 'topic') return null
 
     const { stores, clock, settings } = ctx.deps
+    const use = readProbe('probeSearchEndpoints', settings, own)
     // 本輪已判定探測端點故障(同輪連 2 篇關鍵詞之端點全敗而網路通)→ 略過,原狀留下輪(不計、不退避)
     if (clue._probeRound?.keywordBroken) return { ok: false, skipped: true, error: '本輪關鍵詞探測端點故障，略過' }
     const kw = clue.value
     const isCJK = /[一-鿿぀-ヿ가-힯]/.test(kw)
     // arXiv 類別過濾:opt.arxivCategories 優先,其次 settings.capture.expand.arxivCategories;皆無即不限(通用套件預設)
-    const arxivCategories = Array.isArray(opt.arxivCategories) ? opt.arxivCategories : (settings?.capture?.expand?.arxivCategories || [])
+    const arxivCategories = own.arxivCategories ?? use.expand.arxivCategories ?? []
     // 端點基底可注入(settings.capture.services.bingNews.base／arxiv.base;測試可指向本機假站台離線測)
     const probes = [
-        { name: `Bing News：${kw}`, url: bingNewsSearchUrl(kw, settings?.capture?.services?.bingNews?.base), lang: '' },
-        ...(isCJK ? [] : [{ name: `arXiv 查詢：${kw}`, url: arxivSearchUrl(kw, { categories: arxivCategories, base: settings?.capture?.services?.arxiv?.base }), lang: 'en' }]),
+        { name: `Bing News：${kw}`, url: bingNewsSearchUrl(kw, use['services.bingNews'].base), lang: '' },
+        ...(isCJK ? [] : [{ name: `arXiv 查詢：${kw}`, url: arxivSearchUrl(kw, { categories: arxivCategories, base: use['services.arxiv'].base }), lang: 'en' }]),
     ]
     let docsAdded = 0
     let registered = 0
@@ -163,10 +203,10 @@ export async function probeSearchEndpoints(clue, ctx, opt = {}) {
         catch (e) {
             // 端點失敗須留痕:網路失敗不可與「查無內容」混為一談(否則線索被標 done 而零產出之 done 失真);
             // 全數端點失敗即回 ok:false 留 pending 重試
-            errors.push(`${p.name}：${cutAtChar(oneline(e?.message, null), 80)}`)
+            errors.push(`${p.name}：${cutAtChar(oneline(errText(e), null), 80)}`)
             continue
         }
-        const ins = await ingestFeedItems(items, { source: src, fetcherId: 'probe:rss', ctx, ...(opt.ingest || {}) })
+        const ins = await ingestFeedItems(items, { source: src, fetcherId: 'probe:rss', ctx, ...own.ingest })
         docsAdded += ins.fresh.length
         invalid += ins.invalid.length + (ins.unidentified?.length || 0) // 契約不符＋去重層不收(兩者不重複;見 stages/listFetchStage 之 admitPersist)
         filtered += ins.dropped
@@ -189,8 +229,9 @@ export async function probeSearchEndpoints(clue, ctx, opt = {}) {
  *
  * 讀 msg.data(線索:type、value);寫 msg.data._outcome(探測結果)與 msg.data._probeBy(勝出候選名);不短路(恆呼叫 next)
  *
- * @param {Object} [opt={}] 輸入設定物件，非物件則視為{}，原樣傳入 probeSearchEndpoints
+ * @param {Object} [opt={}] 輸入設定物件，原樣傳入 probeSearchEndpoints
  * @returns {Object} 回傳 defineFirstMw 產物
+ * @throws {Error} opt 之各鍵給了而無效(同 probeSearchEndpoints)時建構即拋出
  * @example
  * let mw = mwProbe()
  * console.log(mw.name, mw.mode, mw.candidates.map((c) => c.name))
@@ -204,11 +245,9 @@ export async function probeSearchEndpoints(clue, ctx, opt = {}) {
 export const mwProbe = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const own = probeOptOf('mwProbe', opt)
 
-    return defineFirstMw({
+    return usingSettings(defineFirstMw({
         name: 'probe',
         candidates: [
             { name: 'site-feed', probe: (m, ctx) => probeSiteFeed(m.data, ctx) },
@@ -218,7 +257,7 @@ export const mwProbe = (opt = {}) => {
             msg.data._outcome = result || { ok: false, error: `無探測器可處理線索型別「${msg.data.type}」` }
             msg.data._probeBy = winner
         },
-    })
+    }), (settings) => readProbe('mwProbe', settings, own))
 }
 
 /**
@@ -226,9 +265,10 @@ export const mwProbe = (opt = {}) => {
  *
  * 讀 msg.data(線索:type、value、_outcome);不寫 msg.data(落帳寫入 stores.frontier);不短路(恆呼叫 next)
  *
- * @param {Object} [opt={}] 輸入設定物件，非物件則視為{}
- * @param {Integer} [opt.maxTries=2] 輸入線索失敗達幾次即轉 failed
+ * @param {Object} [opt={}] 輸入設定物件
+ * @param {Integer} [opt.maxTries=2] 輸入線索失敗達幾次即轉 failed(正整數)
  * @returns {Object} 回傳 defineMw 產物
+ * @throws {Error} opt 非物件、opt.maxTries 給了而非正整數時建構即拋出
  * @example
  * let rows = [{ id: 'c1', type: 'keyword', value: '黑洞光譜', status: 'pending', tries: 0 }]
  * let frontier = { patch: async (id, p) => Object.assign(rows.find((r) => r.id === id), p) }
@@ -241,18 +281,17 @@ export const mwProbe = (opt = {}) => {
 export const mwSettleClue = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const maxTries = countOf(strictReader('mwSettleClue', opt), 'maxTries', 2)
+    const read = (settings) => readSettings('mwSettleClue', settings, { articles: { retryBackoffHours: 'num0' } })
 
-    return defineMw({
+    return usingSettings(defineMw({
         name: 'settleClue',
         handle: async (msg, ctx, next) => {
             const { stores, clock, settings } = ctx.deps
             const clue = msg.data
             const outcome = clue._outcome
             const nowIso = clock.iso8()
-            const backoffHours = settings?.capture?.articles?.retryBackoffHours ?? 6
+            const backoffHours = read(settings).articles.retryBackoffHours ?? RETRY_BACKOFF_HOURS
             // 本輪端點已斷:原狀留下輪
             if (outcome.skipped) {
                 count(msg, 'clueSkipped')
@@ -273,10 +312,10 @@ export const mwSettleClue = (opt = {}) => {
                     if (round.endpointFails >= 2) round.keywordBroken = true
                 }
                 count(msg, 'endpointDeferred')
-                ctx.log.warn(`擴充：${clue.type}[${clue.value}] 探測端點皆失敗（${String(outcome.error || '').slice(0, 100)}），端點故障不計線索失敗，退避至 ${d.retryAt || '-'}${round?.keywordBroken ? '；本輪停探關鍵詞' : ''}`)
+                ctx.log.warn(`擴充：${clue.type}[${clue.value}] 探測端點皆失敗（${cutAtChar(outcome.error, 100)}），端點故障不計線索失敗，退避至 ${d.retryAt || '-'}${round?.keywordBroken ? '；本輪停探關鍵詞' : ''}`)
                 return next(msg)
             }
-            const settled = await settleClue(stores.frontier, clue, outcome, { nowIso, maxTries: opt.maxTries ?? 2, backoffHours })
+            const settled = await settleClue(stores.frontier, clue, outcome, { nowIso, maxTries, backoffHours })
             if (outcome.ok) {
                 count(msg, 'newSources', outcome.newSources || 0)
                 count(msg, 'docsAdded', outcome.yieldDocs || 0)
@@ -288,29 +327,31 @@ export const mwSettleClue = (opt = {}) => {
             }
             else {
                 if (settled.status === 'failed') count(msg, 'clueFailed')
-                ctx.log.warn(`擴充：${clue.type}[${clue.value}] 失敗（${String(outcome.error || '').slice(0, 100)}）→ ${settled.status}`)
+                ctx.log.warn(`擴充：${clue.type}[${clue.value}] 失敗（${cutAtChar(outcome.error, 100)}）→ ${settled.status}`)
             }
             return next(msg)
         },
-    })
+    }), read)
 }
 
 /**
  * 擴充子階段:自我擴充(待探索線索 → 新來源/新文件)。hook 錨點:capture.expand.{probe(first), settleClue}
  *
- * @param {Object} [opt={}] 輸入設定物件，非物件則視為{}
- * @param {Array} [opt.chain] 輸入自組動作鏈(defineMw 產物陣列)，未給則以 tap 組裝預設鏈
+ * @param {Object} [opt={}] 輸入設定物件
+ * @param {Array} [opt.chain] 輸入自組動作鏈(defineMw 產物之非空陣列)，未給則以 tap 組裝預設鏈;給了者 tap、maxTries、ingest、arxivCategories 不起作用而仍照檢
  * @param {Object} [opt.tap] 輸入認名掛載規格(applyTaps 之 taps)，於預設鏈上 before/after/replace/add
- * @param {Integer} [opt.perRun] 輸入本輪取用線索筆數上限，未給則用 settings.capture.expand.perRun
- * @param {Integer} [opt.maxPending] 輸入待探索線索上限，未給則用 settings.capture.expand.maxPending
- * @param {Integer} [opt.maxTries=2] 輸入線索失敗達幾次即轉 failed
+ * @param {Integer} [opt.perRun] 輸入本輪取用線索筆數上限(非負整數;0＝不取)，未給則用 settings.capture.expand.perRun
+ * @param {Integer} [opt.maxPending] 輸入待探索線索上限(非負整數;0＝不設限)，未給則用 settings.capture.expand.maxPending
+ * @param {Integer} [opt.maxTries=2] 輸入線索失敗達幾次即轉 failed(正整數)
  * @param {Object} [opt.ingest] 輸入探測入庫閘門之 opts(filter、toRecord、itemsPerSource)，預設同 listFetch
  * @param {Number|Function} [opt.reserveMs] 輸入保留給後段之毫秒數(非負)，或 (ctx) => 毫秒數(每輪求值):> 0 時每筆線索開工前須「整輪剩餘 − 保留 ≥ 本輪各線索之探測最壞耗時
  *   之最大者(keyword／topic 54 秒、site 約 4 分)」才開工,不足即少探、未取件之線索仍為 pending(detail.reserveDeferred 記筆數);由組裝者注入(如後段工作之最低時間),本段不讀他工作之設定。
  *   未給(或 null)則取每輪依賴之 ctx.deps.reserveMs,皆未給為 0(只守整輪逾期,行為不變);明給 0 優先於依賴
  * @returns {Object} 回傳 stage 物件 { name, run }
  * @throws {MwContractError} opt.tap 指向不存在之錨點(可用 probe、settleClue)，或掛載規格不合法時拋出
- * @throws {Error} opt.reserveMs 非非負毫秒數亦非函數時建構即拋出(deps.reserveMs 不合、函數回傳不合者於該輪開工時拋出)
+ * @throws {Error} opt 非物件,或 perRun、maxPending、maxTries、ingest、arxivCategories、enabled、chain 給了而無效(invalid opt.<鍵>: must be …)時建構即拋出;
+ *   opt.reserveMs 非非負毫秒數亦非函數時建構即拋出(deps.reserveMs 不合、函數回傳不合者於該輪開工時拋出);
+ *   run 時本段與各環會用到之設定給了而無效(invalid settings.<路徑>: must be …)即拋出,先於任何讀寫、本機網路探測與 AI 呼叫
  * @example
  * // 以 tap 置換 probe 錨點為替身探測器(不連網);settleClue 照常落帳
  * let fakeProbe = defineMw({
@@ -334,32 +375,42 @@ export const mwSettleClue = (opt = {}) => {
 export function stageExpand(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    //   筆數上限給了而無效即拋(建構期,先於任何讀寫與探測):當成未給即取設定之筆數或全部線索、或不淘汰
+    const rd = strictReader('stageExpand', opt)
+    opt = opt ?? {}
+    const ownPerRun = countOf(rd, 'perRun', null, 0)
+    const ownMaxPending = countOf(rd, 'maxPending', null, 0)
+    boolOf(rd, 'enabled', null) // 由子階段執行器讀(stageFields 原樣帶出);無效者不得視為啟用
 
     // 保留時間:opt 明給者優先(建構即檢核);未給者每輪取 ctx.deps.reserveMs(組裝者之依賴);取值規則各段同一份(core/util/stageReserve)
     const reserveFn = stageReserveFnOf(opt, 'stageExpand')
-    const chain = opt.chain || applyTaps([mwProbe(opt), mwSettleClue(opt)], opt.tap, { chainName: 'capture.expand' })
+    const chain = chainOf(rd, applyTaps([mwProbe(opt), mwSettleClue(opt)], opt.tap, { chainName: 'capture.expand' }))
     return {
         ...stageFields(opt, { name: 'expand' }),
         run: async (ctx) => {
             const keepMs = reserveFn(ctx) // 本輪之保留(不合法即於此拋出,不先動任何線索)
             const { stores, settings, clock } = ctx.deps
+            // 本段與各環所用之設定於此先驗,先於網路探測與任何線索之改動(core/settingsUse)
+            const use = readSettings('stageExpand', settings, {
+                expand: { perRun: ownPerRun === null && 'count0', maxPending: ownMaxPending === null && 'count0' },
+                sources: { reprobeDays: 'num0', reprobePerRun: 'count0' },
+                articles: { retryBackoffHours: 'num0' },
+            })
+            checkChainSettings(chain, settings)
+            const perRun = ownPerRun ?? use.expand.perRun
+            const maxPending = ownMaxPending ?? use.expand.maxPending
             // 本機網路不通:本段略過(不發請求、不計任何線索之失敗;core/util/netGuard)
             if (await netDownAtStart(ctx, '擴充')) return stdReport({ detail: { netDown: true, picked: 0, newSources: 0, docsAdded: 0, failed: 0 } })
             const nowIso = clock.iso8()
             const nowMs = Date.parse(nowIso)
             // failed 線索之冷卻重探(與來源同一組冷卻參數 capture.sources.reprobeDays／reprobePerRun)
-            const sp = settings.capture.sources || {}
-            const rp = await reprobeFailedClues(stores.frontier, { nowMs, nowIso, reprobeDays: sp.reprobeDays, perRun: sp.reprobePerRun })
+            const rp = await reprobeFailedClues(stores.frontier, { nowMs, nowIso, reprobeDays: use.sources.reprobeDays, perRun: use.sources.reprobePerRun })
             if (rp.reprobed.length) ctx.log.info(`擴充：failed 線索冷卻期滿重探 ${rp.reprobed.length} 筆（${oneline(rp.reprobed.map((c) => `${c.type}[${c.value}]`).join('、'), 160)}）`)
             // 上限淘汰(frontierPolicy):線索產生量≫消化量,無上限即永無止境成長;淘汰者記錄保留、再被提及即復活
-            const maxPending = opt.maxPending ?? settings.capture.expand.maxPending
             const cap = await enforceFrontierCap(stores.frontier, { maxPending, nowIso })
             if (cap.evicted > 0) ctx.log.warn(`擴充：待探索線索 ${cap.pending + cap.evicted} 筆超過上限 ${maxPending}，淘汰優先序最低之 ${cap.evicted} 筆（記錄保留，再被提及即復活）`)
             // 退避中(retryAt 未到)者不取
-            const pending = await pickClues(stores.frontier, opt.perRun ?? settings.capture.expand.perRun, { nowMs })
+            const pending = await pickClues(stores.frontier, perRun, { nowMs })
             if (pending.length === 0) {
                 ctx.log.info('擴充：待探索清單為空（或皆在退避中）')
                 return stdReport({ detail: { picked: 0, newSources: 0, docsAdded: 0, failed: 0, evicted: cap.evicted, pending: cap.pending, reprobed: rp.reprobed.length } })
@@ -374,7 +425,7 @@ export function stageExpand(opt = {}) {
             const gate = stageReserveGateOf(ctx, keepMs)
             const stepMs = stageStepMsOf(...pending.map(clueStepMs))
             let reserveCut = false // 本段是否因保留而停(最後一次 shouldStop 為真之成因)
-            const backoffHours = settings?.capture?.articles?.retryBackoffHours ?? 6
+            const backoffHours = use.articles.retryBackoffHours ?? RETRY_BACKOFF_HOURS
             const r = await runChainOverMsgs({
                 chain,
                 ctx,
@@ -389,8 +440,8 @@ export function stageExpand(opt = {}) {
                     return false
                 },
                 onFail: async (m, e) => {
-                    const d = await deferClue(stores.frontier, m.data, { nowIso: clock.iso8(), kind: 'chain', error: `逐線索鏈異常：${cutAtChar(oneline(e?.message, null), 120)}`, backoffHours })
-                    ctx.log.warn(`擴充：${m.data.type}[${m.data.value}] 逐線索鏈異常（第 ${d.chainFails} 次；程式或環境問題，不計失敗、不轉 failed，退避至 ${d.retryAt || '-'}）：${oneline(e?.message, 120)}`)
+                    const d = await deferClue(stores.frontier, m.data, { nowIso: clock.iso8(), kind: 'chain', error: `逐線索鏈異常：${cutAtChar(oneline(errText(e), null), 120)}`, backoffHours })
+                    ctx.log.warn(`擴充：${m.data.type}[${m.data.value}] 逐線索鏈異常（第 ${d.chainFails} 次；程式或環境問題，不計失敗、不轉 failed，退避至 ${d.retryAt || '-'}）：${oneline(errText(e), 120)}`)
                 },
             })
             for (const e of r.errors) ctx.log.warn(`expand 逐線索異常：${e}`)

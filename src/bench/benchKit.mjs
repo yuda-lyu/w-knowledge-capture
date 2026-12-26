@@ -9,7 +9,7 @@
 // 【分頁】一次呼叫含一頁之案(預設一案一頁;角色以 pageSize 或 paginate 定):同頁之案共用一份提示詞與一次回覆,由 verdictOf 依頁內序號
 //   取該案之項;呼叫失敗及於整頁各案。同頁之案須同一份詞彙(同一個 domain):內建分頁遇詞彙不同即換頁(不改案序),自訂分頁混用即拋。
 // 【提示詞與正式管線同源】提示詞＝角色之 promptOf(該頁之案, domain);domain 由角色之 domainOf(詞彙) 建——角色須以正式管線之 domain 建構
-//   函數為之。案自帶詞彙者(角色之 vocabOf,預設 input.vocab)以之另建該案之 domain;opt.vocab(命令列 --vocab)為其餘案之詞彙覆寫,
+//   函數為之。正式管線等待 domain 之提示詞函數,故 promptOf 亦可回傳 Promise(逐頁依序等待;皆為字串者全程同步)。案自帶詞彙者(角色之 vocabOf,預設 input.vocab)以之另建該案之 domain;opt.vocab(命令列 --vocab)為其餘案之詞彙覆寫,
 //   讓安裝方以自己的詞彙與正式提示詞跑自己的題組。席位 { use:受測模型, fallback:[] }——不遞補,量的是單一模型。
 //   交調度層之 check 只驗可解析／形狀(預設只要求可解析為 JSON):契約之判定留在 verdictOf(生產之 check 較嚴、不合者交遞補;
 //   此處要把不合契約者分出來計分)。
@@ -33,10 +33,10 @@
 
 import fs from 'fs'
 import path from 'path'
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import pmMap from 'wsemi/src/pmMap.mjs'
 import providersAll from 'w-dispatch-ai/src/providers.mjs'
@@ -45,6 +45,8 @@ import { resolveSettings } from '../core/settingsDefault.mjs'
 import { genClockTZ, oneline } from '../core/runnerPackage.mjs'
 import { sha1 } from '../core/util/text.mjs'
 import { unknownKeysProblem } from '../core/util/values.mjs'
+import { errText } from '../core/util/errText.mjs'
+import { isParamObj } from '../core/captureOptions.mjs'
 import { appendJsonlRow } from '../core/util/jsonl.mjs'
 import { writeBenchReport, mergeBenchBoard } from './report.mjs'
 
@@ -126,7 +128,7 @@ export function freeModelsOf(catalogue, opt = {}) {
     const first = getOptReader('w-knowledge-capture freeModelsOf', opt)('first', null, isestr, 'a non-empty string', 'null')
     const list = isarr(catalogue) ? catalogue : providersAll
     const ids = [...new Set(list
-        .filter((p) => isobj(p) && isestr(p.id) && !NON_TEXT_KINDS.includes(p.kind) && !isSubscriptionEntry(p))
+        .filter((p) => isParamObj(p) && isestr(p.id) && !NON_TEXT_KINDS.includes(p.kind) && !isSubscriptionEntry(p))
         .filter((p) => /free/i.test(p.id) || /free/i.test(String(p.model || '')) || FREE_BY_PRICING.includes(p.id))
         .map((p) => p.id))]
     return ids.includes(first) ? [first, ...ids.filter((x) => x !== first)] : ids //first 未給或非預期時為 null,ids 只含非空字串故不前置
@@ -220,7 +222,7 @@ const DEFINED = new WeakSet()
  * @param {Integer} [def.pageSize=1] 輸入一頁(一次呼叫)幾案：依題組順序每 pageSize 案一頁(遇詞彙不同即換頁)；與 paginate 擇一
  * @param {Function} [def.paginate] 輸入自訂分頁 (cases, ctx) => Array<Array<案或案 id>>(如依字數打包、同焦點一頁)；每案恰列一次、頁非空、
  *   同頁之案須同一份詞彙，否則拋錯；與 pageSize 擇一
- * @param {Function} def.promptOf 輸入一頁之提示詞 (cases, domain, ctx) => String(非空;須以 domain 之提示詞函數組，與正式管線同源;ctx.base 為該頁之項編號基數)
+ * @param {Function} def.promptOf 輸入一頁之提示詞 (cases, domain, ctx) => String 或 Promise<String>(非空;須以 domain 之提示詞函數組，與正式管線同源;ctx.base 為該頁之項編號基數)
  * @param {Function} [def.check] 輸入交調度層之 check (data, cases, ctx) => true|String(驗 verdictOf 所讀之外層形狀;不合即該頁呼叫失敗，記 reply;ctx 帶 domain、base)，
  *   未給只要求可解析為 JSON——調度層取回覆中最後一段過 check 者(core/ai/jsonReply),未給 check 會取到尾隨說明之小片段,宜給(內建角色皆給)
  * @param {Object} [def.callOpt={}] 輸入逐次呼叫選項(併入調度層 callJson 之第三參數;如正式管線對陣列輸出之呼叫逐次給 { acceptTruncated:true }——
@@ -263,7 +265,7 @@ export function defineBenchRole(def) {
     if (DEFINED.has(def)) {
         return def
     }
-    if (!isobj(def)) {
+    if (!isParamObj(def)) {
         throw new Error('defineBenchRole 需要角色定義物件')
     }
 
@@ -300,7 +302,7 @@ export function defineBenchRole(def) {
 
     // 逐次呼叫選項
     if (given('callOpt')) {
-        if (!isobj(def.callOpt)) problems.push('callOpt 須為物件(併入調度層 callJson 之第三參數)')
+        if (!isParamObj(def.callOpt)) problems.push('callOpt 須為物件(併入調度層 callJson 之第三參數)')
         else {
             const clash = Object.keys(def.callOpt).filter((k) => CALL_OPT_RESERVED.includes(k))
             if (clash.length) problems.push(`callOpt 不得含 ${clash.join('、')}（由核心給）`)
@@ -310,7 +312,7 @@ export function defineBenchRole(def) {
     // 無回覆時之角色欄位
     let blankFields = {}
     if (given('blankFields')) {
-        if (!isobj(def.blankFields)) problems.push('blankFields 須為物件')
+        if (!isParamObj(def.blankFields)) problems.push('blankFields 須為物件')
         else {
             blankFields = { ...def.blankFields }
             const clash = Object.keys(blankFields).filter((k) => RUN_RESERVED.includes(k))
@@ -321,7 +323,7 @@ export function defineBenchRole(def) {
     // 報表
     let report = { criteria: DEFAULT_CRITERIA, caseColumns: [], runColumns: [] }
     if (given('report')) {
-        if (!isobj(def.report)) problems.push('report 須為物件 { criteria?, caseColumns?, runColumns? }')
+        if (!isParamObj(def.report)) problems.push('report 須為物件 { criteria?, caseColumns?, runColumns? }')
         else {
             const r = def.report
             const bad = unknownKeysProblem(r, ['criteria', 'caseColumns', 'runColumns'], 'report')
@@ -338,14 +340,14 @@ export function defineBenchRole(def) {
                 }
                 r[k].forEach((col, i) => {
                     const at = `report.${k}[${i}]`
-                    if (!isobj(col) || !isestr(col.name) || !isestr(col.key)) return problems.push(`${at} 須為 { name, key${md ? ', md?' : ''} }（皆非空字串）`)
+                    if (!isParamObj(col) || !isestr(col.name) || !isestr(col.key)) return problems.push(`${at} 須為 { name, key${md ? ', md?' : ''} }（皆非空字串）`)
                     const extra = unknownKeysProblem(col, md ? ['name', 'key', 'md'] : ['name', 'key'], at)
                     if (extra) problems.push(extra)
                     if (md && col.md !== undefined && typeof col.md !== 'boolean') problems.push(`${at}.md 須為布林`)
                     // 每回欄取自每回紀錄:不在無回覆欄位(blankFields)者多半是打錯之鍵(該欄恆空)
                     if (!md && Object.keys(blankFields).length && !(col.key in blankFields)) problems.push(`${at}.key「${col.key}」不在 blankFields`)
                 })
-                report[k] = r[k].map((col) => (isobj(col) ? { name: col.name, key: col.key, ...(md ? { md: col.md === true } : {}) } : col))
+                report[k] = r[k].map((col) => (isParamObj(col) ? { name: col.name, key: col.key, ...(md ? { md: col.md === true } : {}) } : col))
             }
         }
     }
@@ -358,7 +360,7 @@ export function defineBenchRole(def) {
         options: [],
     }
     if (given('cli')) {
-        if (!isobj(def.cli)) problems.push('cli 須為物件 { command?, casesHelp?, options? }')
+        if (!isParamObj(def.cli)) problems.push('cli 須為物件 { command?, casesHelp?, options? }')
         else {
             const c = def.cli
             const bad = unknownKeysProblem(c, ['command', 'casesHelp', 'options'], 'cli')
@@ -375,7 +377,7 @@ export function defineBenchRole(def) {
                     const keys = new Set()
                     c.options.forEach((o, i) => {
                         const at = `cli.options[${i}]`
-                        if (!isobj(o)) return problems.push(`${at} 須為物件 { flag, key, arg?, help?, parse? }`)
+                        if (!isParamObj(o)) return problems.push(`${at} 須為物件 { flag, key, arg?, help?, parse? }`)
                         const extra = unknownKeysProblem(o, ['flag', 'key', 'arg', 'help', 'parse'], at)
                         if (extra) problems.push(extra)
                         if (!isestr(o.flag) || !CLI_FLAG_RE.test(o.flag)) problems.push(`${at}.flag 須為「--小寫英數與連字號」`)
@@ -390,7 +392,7 @@ export function defineBenchRole(def) {
                         if (o.help !== undefined && typeof o.help !== 'string') problems.push(`${at}.help 須為字串`)
                         if (o.parse !== undefined && !isfun(o.parse)) problems.push(`${at}.parse 須為函數`)
                     })
-                    cli.options = c.options.map((o) => (isobj(o) ? { flag: o.flag, key: o.key, arg: isestr(o.arg) ? o.arg : '<值>', help: typeof o.help === 'string' ? o.help : '', parse: isfun(o.parse) ? o.parse : (v) => v } : o))
+                    cli.options = c.options.map((o) => (isParamObj(o) ? { flag: o.flag, key: o.key, arg: isestr(o.arg) ? o.arg : '<值>', help: typeof o.help === 'string' ? o.help : '', parse: isfun(o.parse) ? o.parse : (v) => v } : o))
                 }
             }
         }
@@ -416,12 +418,12 @@ export function defineBenchRole(def) {
         caseFieldsOf: isfun(def.caseFieldsOf) ? def.caseFieldsOf : () => ({}),
         vocabOf: isfun(def.vocabOf) ? def.vocabOf : (c) => c?.input?.vocab,
         domainOf: def.domainOf,
-        domainProblem: isfun(def.domainProblem) ? def.domainProblem : (d) => (isobj(d) ? '' : '須為物件'),
+        domainProblem: isfun(def.domainProblem) ? def.domainProblem : (d) => (isParamObj(d) ? '' : '須為物件'),
         pageSize: given('pageSize') ? def.pageSize : 1,
         paginate: isfun(def.paginate) ? def.paginate : null,
         promptOf: def.promptOf,
         check: isfun(def.check) ? def.check : () => true,
-        callOpt: Object.freeze(isobj(def.callOpt) ? { ...def.callOpt } : {}),
+        callOpt: Object.freeze(isParamObj(def.callOpt) ? { ...def.callOpt } : {}),
         call: isfun(def.call) ? def.call : null,
         verdictOf: def.verdictOf,
         blankFields: Object.freeze(blankFields),
@@ -468,7 +470,7 @@ function domainProblemOf(role, d) {
         return typeof p === 'string' ? p : (p ? String(p) : '')
     }
     catch (e) {
-        return `檢核拋錯：${oneline(e?.message || e, 160)}`
+        return `檢核拋錯：${oneline(errText(e), 160)}`
     }
 }
 
@@ -485,7 +487,7 @@ function problemsOf(fn, arg) {
         out = fn(arg)
     }
     catch (e) {
-        return [`角色之檢核拋錯：${oneline(e?.message || e, 160)}`]
+        return [`角色之檢核拋錯：${oneline(errText(e), 160)}`]
     }
     return isarr(out) ? out.filter(isestr) : []
 }
@@ -522,7 +524,7 @@ export function validateBenchCases(role, x) {
     //check
     role = defineBenchRole(role)
     const set = isarr(x) ? { cases: x } : x
-    if (!isobj(set) || !isarr(set.cases) || set.cases.length === 0) {
+    if (!isParamObj(set) || !isarr(set.cases) || set.cases.length === 0) {
         throw new Error('題組須為 { std?, v?, note?, cases:[…] } 或案陣列，且至少一案')
     }
 
@@ -534,7 +536,7 @@ export function validateBenchCases(role, x) {
     const ids = new Set()
     set.cases.forEach((c, i) => {
         const at = `cases[${i}]${isestr(c?.id) ? `(${c.id})` : ''}`
-        if (!isobj(c)) {
+        if (!isParamObj(c)) {
             problems.push(`${at} 須為物件`)
             return
         }
@@ -615,6 +617,9 @@ export function loadBenchCases(role, file) {
 }
 
 // ════════════════ 逐案判準、失敗歸類、指紋 ════════════════
+
+/** 計時毫秒之上限說明(錯誤訊息用;逾此之計時器無法設定) */
+const TIMER_NOTE = '（毫秒，至多 2147483647）'
 
 /** 呼叫失敗之類別說明(報表與未通過原因共用;鍵與 report.mjs 之 BENCH_FAIL_COLUMNS 同一組) */
 export const BENCH_FAIL_KINDS = Object.freeze({ timeout: '逾時', limit: '額度用盡或限流', reply: '回覆非 JSON', error: '執行錯誤', skipped: '略過（預算、中止或斷網）' })
@@ -731,7 +736,7 @@ function domainsOf(role, opt) {
     const domainOf = isfun(opt.domainOf) ? opt.domainOf : role.domainOf
     const hasVocab = opt.vocab !== undefined && opt.vocab !== null
     const hasDomain = opt.domain !== undefined && opt.domain !== null
-    if (hasVocab && !isobj(opt.vocab)) throw new Error(`${name} 之 vocab 須為物件（詞彙覆寫）`)
+    if (hasVocab && !isParamObj(opt.vocab)) throw new Error(`${name} 之 vocab 須為物件（詞彙覆寫）`)
     if (hasVocab && hasDomain) throw new Error(`${name} 之 domain 與 vocab 擇一（vocab 經 domainOf 建 domain）`)
     let base
     if (hasDomain) base = opt.domain
@@ -740,7 +745,7 @@ function domainsOf(role, opt) {
             base = domainOf(opt.vocab)
         }
         catch (e) {
-            throw new Error(`${name} 之 vocab 不合：${e?.message || e}`)
+            throw new Error(`${name} 之 vocab 不合：${errText(e)}`)
         }
     }
     else base = role.domainOf(null)
@@ -759,7 +764,7 @@ function domainsOf(role, opt) {
  */
 function roleOptOf(role, opt) {
     if (opt.roleOpt === undefined || opt.roleOpt === null) return {}
-    if (!isobj(opt.roleOpt)) throw new Error(`${role.runnerName} 之 roleOpt 須為物件（角色參數）`)
+    if (!isParamObj(opt.roleOpt)) throw new Error(`${role.runnerName} 之 roleOpt 須為物件（角色參數）`)
     return { ...opt.roleOpt }
 }
 
@@ -771,7 +776,7 @@ function roleOptOf(role, opt) {
  */
 function stableKey(v) {
     if (isarr(v)) return `[${v.map(stableKey).join(',')}]`
-    if (isobj(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableKey(v[k])}`).join(',')}}`
+    if (isParamObj(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableKey(v[k])}`).join(',')}}`
     return String(JSON.stringify(v))
 }
 
@@ -782,23 +787,24 @@ function stableKey(v) {
  * @param {Array} reserved 輸入共通欄位名
  * @returns {Object} 回傳新物件(非物件回 {})
  */
-const ownFields = (o, reserved) => (isobj(o) ? Object.fromEntries(Object.entries(o).filter(([k]) => !reserved.includes(k))) : {})
+const ownFields = (o, reserved) => (isParamObj(o) ? Object.fromEntries(Object.entries(o).filter(([k]) => !reserved.includes(k))) : {})
 
 /**
- * 準備:各案之 domain、應然、角色欄位 → 分頁 → 各頁提示詞(皆在任何呼叫之前;組不出即拋)
+ * 準備:各案之 domain、應然、角色欄位 → 分頁 → 各頁提示詞(皆在任何呼叫之前;組不出即拋)。
+ *   promptOf 回傳 Promise 者自該頁起依序等待(前一頁有結果才組下一頁),回傳值即為 Promise;皆為字串者同步回傳
  *
  * @param {Object} role 輸入角色
  * @param {Object} set 輸入已驗之題組
  * @param {Object} domains 輸入 domainsOf 之產物
  * @param {Object} ctx 輸入 { roleOpt }
- * @returns {Object} 回傳 { items:[{ i, c, domain, vkey, expect, fields, seq(項編號:依分頁之序跨頁連續、1 起) }], pages:[{ items, cases, ids, domain, prompt, label, base(首案之項編號減一) }] }
+ * @returns {Object} 回傳 { items:[{ i, c, domain, vkey, expect, fields, seq(項編號:依分頁之序跨頁連續、1 起) }], pages:[{ items, cases, ids, domain, prompt, label, base(首案之項編號減一) }] };任一頁之提示詞為非同步組出者回傳 resolve 同一物件之 Promise
  * @throws {Error} 案之 domain 形狀不合、應然類別無法判定、分頁不合或提示詞非非空字串時拋出
  */
 function prepare(role, set, domains, ctx) {
     const name = role.runnerName
     const items = set.cases.map((c, i) => {
         const cv = role.vocabOf(c)
-        const own = isobj(cv)
+        const own = isParamObj(cv)
         let domain = domains.base
         if (own) {
             domain = domains.domainOf(cv)
@@ -848,12 +854,27 @@ function prepare(role, set, domains, ctx) {
         for (const it of g) it.seq = ++seq
         const cases = g.map((it) => it.c)
         const ids = cases.map((c) => c.id)
-        const domain = g[0].domain
-        const prompt = role.promptOf(cases, domain, { ...ctx, base })
-        if (!isestr(prompt) || !prompt.trim()) throw new Error(`${name} 之 promptOf 須回傳非空字串（頁：${ids.join('、')}）`)
-        return { items: g, cases, ids, domain, prompt, base, label: ids.length === 1 ? ids[0] : `${ids[0]}～${ids[ids.length - 1]}（${ids.length} 案）` }
+        return { items: g, cases, ids, domain: g[0].domain, prompt: '', base, label: ids.length === 1 ? ids[0] : `${ids[0]}～${ids[ids.length - 1]}（${ids.length} 案）` }
     })
-    return { items, pages }
+    const put = (page, prompt) => {
+        if (!isestr(prompt) || !prompt.trim()) throw new Error(`${name} 之 promptOf 須回傳非空字串（頁：${page.ids.join('、')}）`)
+        page.prompt = prompt
+    }
+    const fillFrom = (k) => {
+        for (let i = k; i < pages.length; i++) {
+            const page = pages[i]
+            const prompt = role.promptOf(page.cases, page.domain, { ...ctx, base: page.base })
+            if (isfun(prompt?.then)) {
+                return Promise.resolve(prompt).then((x) => {
+                    put(page, x)
+                    return fillFrom(i + 1)
+                })
+            }
+            put(page, prompt)
+        }
+        return { items, pages }
+    }
+    return fillFrom(0)
 }
 
 /**
@@ -861,7 +882,7 @@ function prepare(role, set, domains, ctx) {
  *
  * @param {Object} role 輸入角色(defineBenchRole 之產物或定義)
  * @param {Object} [opt={}] 輸入設定物件(cases、vocab、domain、domainOf、roleOpt;語意同 runBench)
- * @returns {Object} 回傳 { set(已驗之題組), pages:[{ ids, prompt, base(該頁首案之項編號減一) }], promptFp }
+ * @returns {Object|Promise} 回傳 { set(已驗之題組), pages:[{ ids, prompt, base(該頁首案之項編號減一) }], promptFp };角色之 promptOf 回傳 Promise 者改回傳 resolve 同一物件之 Promise(呼叫端一律 await 即兩者皆可)
  * @throws {Error} 角色定義、題組、詞彙、domain、分頁或提示詞不合時拋出
  * @example
  * let role = defineBenchRole({
@@ -888,14 +909,15 @@ export function planBench(role, opt = {}) {
 
     //check
     role = defineBenchRole(role)
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
 
     const set = casesOf(role, opt.cases)
     const domains = domainsOf(role, opt)
-    const { pages } = prepare(role, set, domains, { roleOpt: roleOptOf(role, opt) })
-    return { set, pages: pages.map((p) => ({ ids: [...p.ids], prompt: p.prompt, base: p.base })), promptFp: benchPromptFpOf(pages) }
+    const done = ({ pages }) => ({ set, pages: pages.map((p) => ({ ids: [...p.ids], prompt: p.prompt, base: p.base })), promptFp: benchPromptFpOf(pages) })
+    const prepared = prepare(role, set, domains, { roleOpt: roleOptOf(role, opt) })
+    return isfun(prepared.then) ? prepared.then(done) : done(prepared)
 }
 
 // ════════════════ 執行器 ════════════════
@@ -940,15 +962,30 @@ function verdictSafe(role, data, c, at) {
         v = role.verdictOf(data, c, at)
     }
     catch (e) {
-        return { cls: null, valid: false, problem: `判定拋錯：${oneline(e?.message || e, 160)}`, fields: role.blankFields }
+        return { cls: null, valid: false, problem: `判定拋錯：${oneline(errText(e), 160)}`, fields: role.blankFields }
     }
-    if (!isobj(v)) return { cls: null, valid: false, problem: '判定未回傳物件（verdictOf 須回傳 { cls, valid, problem, fields }）', fields: role.blankFields }
+    if (!isParamObj(v)) return { cls: null, valid: false, problem: '判定未回傳物件（verdictOf 須回傳 { cls, valid, problem, fields }）', fields: role.blankFields }
     const cls = isestr(v.cls) ? v.cls : null
     return {
         cls,
         valid: cls !== null && v.valid === true,
         problem: typeof v.problem === 'string' && v.problem ? v.problem : (cls === null ? '回覆無可用之裁決' : ''),
-        fields: isobj(v.fields) ? v.fields : role.blankFields,
+        fields: isParamObj(v.fields) ? v.fields : role.blankFields,
+    }
+}
+
+/**
+ * 回覆之顯示文字(無裁決者附於紀錄;含 BigInt、循環參照等無法表示為 JSON 者以其說明代之)
+ *
+ * @param {*} data 輸入該頁回覆
+ * @returns {String} 回傳文字
+ */
+function replyText(data) {
+    try {
+        return String(JSON.stringify(data) ?? '')
+    }
+    catch (e) {
+        return `（無法表示為 JSON：${errText(e)}）`
     }
 }
 
@@ -977,20 +1014,29 @@ async function callPage(role, adapter, page, spec, run, ctx) {
             : await adapter.callJson(page.prompt, check, { ...role.callOpt, spec, onEvent })
     }
     catch (e) {
-        r = { ok: false, error: `調度層拋錯：${oneline(e?.message || e, 200)}` }
+        r = { ok: false, error: `調度層拋錯：${oneline(errText(e), 200)}` }
     }
     const ms = Date.now() - t0
-    const base = { run, notRun: false, ms, providerId: String(r?.providerId || '') }
-    if (!r || r.ok !== true) {
-        const f = benchFailOf(r, events)
-        const head = { ...base, cls: null, callFail: true, failKind: f.kind, error: f.error, reply: f.reply }
-        return { call: { notRun: false, callFail: true, failKind: f.kind, error: f.error, ms }, records: page.items.map(() => recordOf(role, head, null)) }
+    // 該回之紀錄:置換之調度層與 call 可回任何值(無法轉字串之 providerId、含 BigInt 之回覆、讀取即拋錯之欄位)
+    const settle = (res) => {
+        const base = { run, notRun: false, ms, providerId: textOf((v) => String(v || ''), res?.providerId) }
+        if (!res || res.ok !== true) {
+            const f = benchFailOf(res, events)
+            const head = { ...base, cls: null, callFail: true, failKind: f.kind, error: f.error, reply: f.reply }
+            return { call: { notRun: false, callFail: true, failKind: f.kind, error: f.error, ms }, records: page.items.map(() => recordOf(role, head, null)) }
+        }
+        const records = page.items.map((it, k) => {
+            const v = verdictSafe(role, res.data, it.c, { index: k + 1, seq: it.seq, base: page.base, domain: page.domain, cases: page.cases, roleOpt: ctx.roleOpt })
+            return recordOf(role, { ...base, cls: v.cls, callFail: false, failKind: '', error: '', reply: v.cls === null ? oneline(replyText(res.data), 200) : '' }, v)
+        })
+        return { call: { notRun: false, callFail: false, failKind: '', error: '', ms }, records }
     }
-    const records = page.items.map((it, k) => {
-        const v = verdictSafe(role, r.data, it.c, { index: k + 1, seq: it.seq, base: page.base, domain: page.domain, cases: page.cases, roleOpt: ctx.roleOpt })
-        return recordOf(role, { ...base, cls: v.cls, callFail: false, failKind: '', error: '', reply: v.cls === null ? oneline(JSON.stringify(r.data), 200) : '' }, v)
-    })
-    return { call: { notRun: false, callFail: false, failKind: '', error: '', ms }, records }
+    try {
+        return settle(r)
+    }
+    catch (e) {
+        return settle({ ok: false, error: `調度層之回傳無法判讀：${oneline(errText(e), 200)}` })
+    }
 }
 
 /**
@@ -1016,12 +1062,13 @@ const mean = (xs) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.
  * @param {Integer|null} dflt 輸入預設值
  * @param {String} name 輸入選項名(錯誤訊息用)
  * @param {String} runner 輸入執行器名(錯誤訊息用)
+ * @param {String} [use='count'] 輸入用途(wsemi iseint 之 use:'count' 個數、'timer' 計時毫秒),定上限
  * @returns {Integer|null} 回傳選項值
- * @throws {Error} 給了但非正整數時拋出
+ * @throws {Error} 給了但非正整數、或逾該用途之上限時拋出
  */
-function pintOpt(v, dflt, name, runner) {
+function pintOpt(v, dflt, name, runner, use = 'count') {
     if (v === undefined || v === null) return dflt
-    if (!Number.isInteger(v) || v <= 0) throw new Error(`${runner} 之 ${name} 須為正整數，收到 ${JSON.stringify(v)}`)
+    if (typeof v !== 'number' || !iseint(v, { use, min: 1 })) throw new Error(`${runner} 之 ${name} 須為正整數${use === 'timer' ? TIMER_NOTE : ''}，收到 ${replyText(v)}`)
     return v
 }
 
@@ -1067,7 +1114,7 @@ export async function runBench(role, opt = {}) {
 
     //check
     role = defineBenchRole(role)
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
     const name = role.runnerName
@@ -1077,11 +1124,11 @@ export async function runBench(role, opt = {}) {
     }
     const set = casesOf(role, opt.cases)
     const runs = pintOpt(opt.runs, 2, 'runs', name)
-    const timeoutMs = pintOpt(opt.timeoutMs, null, 'timeoutMs', name)
+    const timeoutMs = pintOpt(opt.timeoutMs, null, 'timeoutMs', name, 'timer')
     const concurrency = pintOpt(opt.concurrency, 2, 'concurrency', name)
     const stopAfterFails = pintOpt(opt.stopAfterFails, 2, 'stopAfterFails', name)
     // 調度層之形狀:預設須具 callJson;角色給了 call 者只要求為物件(用哪些函數由 call 決定;檔頭【自訂呼叫】)
-    const usable = (a) => isobj(a) && (role.call !== null || isfun(a.callJson))
+    const usable = (a) => isParamObj(a) && (role.call !== null || isfun(a.callJson))
     let adapterOf = null
     if (isfun(opt.adapterOf)) adapterOf = opt.adapterOf
     else if (usable(opt.aiAdapter)) adapterOf = () => opt.aiAdapter
@@ -1091,7 +1138,7 @@ export async function runBench(role, opt = {}) {
     const domains = domainsOf(role, opt)
     const ctx = { roleOpt: roleOptOf(role, opt) }
     const onProgress = isfun(opt.onProgress) ? opt.onProgress : null
-    const clock = isobj(opt.clock) && isfun(opt.clock.iso8) && isfun(opt.clock.stamp8) ? opt.clock : genClockTZ(isestr(opt.timeZone) ? opt.timeZone : 'Asia/Taipei')
+    const clock = isParamObj(opt.clock) && isfun(opt.clock.iso8) && isfun(opt.clock.stamp8) ? opt.clock : genClockTZ(isestr(opt.timeZone) ? opt.timeZone : 'Asia/Taipei')
 
     /**
      * 送出進度事件(回呼拋錯不外洩)
@@ -1108,7 +1155,8 @@ export async function runBench(role, opt = {}) {
     }
 
     // 分頁與提示詞與模型無關:先全部組好(組不出即拋,在任何呼叫之前),指紋即實際送出之提示詞
-    const { items, pages } = prepare(role, set, domains, ctx)
+    const prepared = prepare(role, set, domains, ctx)
+    const { items, pages } = isfun(prepared.then) ? await prepared : prepared
     const meta = {
         std: set.std,
         v: set.v,
@@ -1142,7 +1190,7 @@ export async function runBench(role, opt = {}) {
             if (!usable(adapter)) stopped = role.call ? '調度層非物件' : '調度層不具 callJson'
         }
         catch (e) {
-            stopped = `調度層建立失敗：${oneline(e?.message || e, 160)}`
+            stopped = `調度層建立失敗：${oneline(errText(e), 160)}`
         }
         // 條目可否解析(具 chainFor 之調度層):不可用者不呼叫,各回記未呼叫
         if (!stopped && isfun(adapter.chainFor)) {
@@ -1150,7 +1198,7 @@ export async function runBench(role, opt = {}) {
                 adapter.chainFor(spec)
             }
             catch (e) {
-                stopped = `條目不可用：${oneline(e?.message || e, 200)}`
+                stopped = `條目不可用：${oneline(errText(e), 200)}`
             }
         }
         if (stopped) emit({ type: 'model-stopped', model, reason: stopped })
@@ -1311,13 +1359,13 @@ export function paginateByVocab(cases, size, keyOf = vocabKeyOf) {
 export function inputVocabProblemsOf(c, validate) {
     const v = c?.input?.vocab
     if (v === undefined) return []
-    if (!isobj(v)) return ['input.vocab 須為物件']
+    if (!isParamObj(v)) return ['input.vocab 須為物件']
     try {
         validate(v)
         return []
     }
     catch (e) {
-        return [`input.vocab 不合：${e.message}`]
+        return [`input.vocab 不合：${errText(e)}`]
     }
 }
 
@@ -1334,7 +1382,7 @@ export function inputVocabProblemsOf(c, validate) {
  */
 export function domainNeedsOf(fns, extra) {
     return (d) => {
-        if (!isobj(d)) return `須為物件（具 ${fns.join('、')}）`
+        if (!isParamObj(d)) return `須為物件（具 ${fns.join('、')}）`
         const miss = fns.filter((f) => !isfun(d[f]))
         if (miss.length) return `須具 ${fns.join('、')}（缺 ${miss.join('、')}）`
         return isfun(extra) ? (extra(d) || '') : ''
@@ -1413,15 +1461,16 @@ export const batchOption = (dflt, what) => ({ flag: '--batch', key: 'batch', arg
  *
  * @param {String} v 輸入參數值
  * @param {String} flag 輸入選項名(錯誤訊息用)
+ * @param {String} [use='count'] 輸入用途:'count' 個數(至多 4294967295)、'timer' 計時毫秒(至多 2147483647)
  * @returns {Integer} 回傳正整數
- * @throws {Error} 非正整數時拋出
+ * @throws {Error} 非正整數、或逾該用途之上限時拋出
  * @example
  * console.log(benchArgPint('20', '--page-size'))
  * // => 20
  */
-export function benchArgPint(v, flag) {
+export function benchArgPint(v, flag, use = 'count') {
     const n = Number(v)
-    if (!/^\d+$/.test(String(v)) || !Number.isInteger(n) || n <= 0) throw new Error(`${flag} 須為正整數，收到「${v}」`)
+    if (!/^\d+$/.test(String(v)) || !iseint(n, { use: use === 'timer' ? 'timer' : 'count', min: 1 })) throw new Error(`${flag} 須為正整數${use === 'timer' ? TIMER_NOTE : ''}，收到「${v}」`)
     return n
 }
 
@@ -1437,7 +1486,7 @@ function cliTimeZone(v) {
         genClockTZ(v).iso8()
     }
     catch (e) {
-        throw new Error(`--tz 須為 IANA 時區（如 Asia/Taipei、UTC），收到「${v}」：${oneline(e?.message, 120)}`)
+        throw new Error(`--tz 須為 IANA 時區（如 Asia/Taipei、UTC），收到「${v}」：${oneline(errText(e), 120)}`)
     }
     return v
 }
@@ -1546,7 +1595,7 @@ export function parseBenchArgs(argv, role) {
         runs: got.runs === undefined ? 2 : benchArgPint(got.runs, '--runs'),
         out: path.resolve(got.out === undefined ? 'bench-out' : got.out),
         env: got.env === undefined ? '' : path.resolve(got.env),
-        timeoutMs: got.timeoutMs === undefined ? null : benchArgPint(got.timeoutMs, '--timeout'),
+        timeoutMs: got.timeoutMs === undefined ? null : benchArgPint(got.timeoutMs, '--timeout', 'timer'),
         concurrency: got.concurrency === undefined ? 2 : benchArgPint(got.concurrency, '--concurrency'),
         timeZone: got.timeZone === undefined ? 'Asia/Taipei' : cliTimeZone(got.timeZone),
         board: got.board === undefined ? '' : path.resolve(got.board),
@@ -1579,7 +1628,7 @@ export function readBenchVocabFile(file) {
     catch (e) {
         throw new Error(`--vocab 詞彙檔讀取失敗（${file}）：${e.message}`)
     }
-    if (!isobj(v)) throw new Error(`--vocab 詞彙檔須為 JSON 物件（${file}）`)
+    if (!isParamObj(v)) throw new Error(`--vocab 詞彙檔須為 JSON 物件（${file}）`)
     return v
 }
 
@@ -1597,7 +1646,7 @@ function readVocabFile(role, file) {
         role.domainOf(v)
     }
     catch (e) {
-        throw new Error(`--vocab 詞彙不合（${file}）：${e?.message || e}`)
+        throw new Error(`--vocab 詞彙不合（${file}）：${errText(e)}`)
     }
     return v
 }
@@ -1623,8 +1672,8 @@ function readVocabFile(role, file) {
  */
 export async function runBenchCli(role, argv, inject = {}) {
     role = defineBenchRole(role)
-    if (!isobj(inject)) inject = {}
-    const log = isobj(inject.log) && isfun(inject.log.info) ? inject.log : { info: (m) => console.log(m), error: (m) => console.error(m) }
+    if (!isParamObj(inject)) inject = {}
+    const log = isParamObj(inject.log) && isfun(inject.log.info) ? inject.log : { info: (m) => console.log(m), error: (m) => console.error(m) }
     const args = parseBenchArgs(argv, role)
     if (args.help) {
         log.info(benchUsageOf(role))
@@ -1639,7 +1688,7 @@ export async function runBenchCli(role, argv, inject = {}) {
     }
     else if (fs.existsSync(path.resolve('.env'))) envFile = path.resolve('.env')
     fs.mkdirSync(args.out, { recursive: true })
-    const own = !isobj(inject.aiAdapter)
+    const own = !isParamObj(inject.aiAdapter)
     const workspace = path.join(args.out, 'ai-workspace')
     // 角色之自訂呼叫(call)可經工作流入口(getWkf／seatSpec)呼叫,內建調度層即開之;未給 call 者照舊(檔頭【自訂呼叫】)
     const ai = own ? createAiAdapter({ ai: resolveSettings({}).ai, workspace, ...(envFile ? { envFile } : {}), ...(role.call ? { workflow: true } : {}) }) : inject.aiAdapter

@@ -16,17 +16,16 @@ describe('unit-capture-ops', function() {
     // ══════════════════════════ reviveDocs ══════════════════════════
     describe('reviveDocs', function() {
 
-        it('reviveDeadDocs：stores 非物件或缺 docs.select/patch 拋錯；cfg.match 非函數拋既有錯(訊息不變)', async () => {
-            await assert.rejects(() => reviveDeadDocs(undefined, { match: () => true }), /reviveDeadDocs 需要 stores\.docs\.select／stores\.docs\.patch（docs 集合）/)
-            await assert.rejects(() => reviveDeadDocs({}, { match: () => true }), /reviveDeadDocs 需要 stores\.docs\.select／stores\.docs\.patch（docs 集合）/)
+        it('reviveDeadDocs：stores 非物件或缺 docs.select/get/patch 拋錯；cfg.match 非函數拋既有錯(訊息不變)', async () => {
+            await assert.rejects(() => reviveDeadDocs(undefined, { match: () => true }), /reviveDeadDocs 需要 stores\.docs\.select／stores\.docs\.get／stores\.docs\.patch（docs 集合）/)
+            await assert.rejects(() => reviveDeadDocs({}, { match: () => true }), /reviveDeadDocs 需要 stores\.docs\.select／stores\.docs\.get／stores\.docs\.patch（docs 集合）/)
+            await assert.rejects(() => reviveDeadDocs({ docs: { select: async () => [], patch: async () => {} } }, { match: () => true }), /stores\.docs\.get/)
             await assert.rejects(() => reviveDeadDocs({ docs: memStore() }, {}), /reviveDeadDocs 需要 match\(doc\) 函數/)
         })
 
-        it('deadMatcher：opt 非物件回退為 {}(恆不比對，回傳 false)', () => {
-            const m0 = deadMatcher(null)
-            assert.equal(m0({ url: 'https://x.com', lastError: 'boom' }), false)
-            const m1 = deadMatcher('not-obj')
-            assert.equal(m1({ url: 'https://x.com', lastError: 'boom' }), false)
+        it('deadMatcher：opt 未給者恆不比對(回傳 false)；給了而非一般物件即拋', () => {
+            for (const none of [undefined, null, {}]) assert.equal(deadMatcher(none)({ url: 'https://x.com', lastError: 'boom' }), false)
+            assert.throws(() => deadMatcher('not-obj'), /^Error: invalid opt: must be a readable object$/)
         })
 
         it('deadMatcher(host) 篩出子網域，reviveDeadDocs 依 match 回填並清 fetchTries、留 revivedFrom;回傳 picked(本次回填篇數)與 byClass(類別分布;舊記錄無類別欄 → unclassified)', async () => {
@@ -35,7 +34,7 @@ describe('unit-capture-ops', function() {
                 { id: 'd2', url: 'https://other.com/y', status: 'dead', lastError: '404' },
             ])
             const r = await reviveDeadDocs({ docs }, { match: deadMatcher({ host: 'dead.example.com' }), nowIso: NOW })
-            assert.deepEqual(r, { dead: 2, matched: 1, picked: 1, revived: 1, fetchTries: 0, byClass: { unclassified: 1 }, sample: ['https://dead.example.com/x'] })
+            assert.deepEqual(r, { dead: 2, matched: 1, picked: 1, revived: 1, skipped: 0, fetchTries: 0, byClass: { unclassified: 1 }, sample: ['https://dead.example.com/x'] })
             const d1 = await docs.get('d1')
             assert.equal(d1.status, 'new')
             assert.equal(d1.fetchTries, 0)
@@ -91,6 +90,15 @@ describe('unit-capture-ops', function() {
                 const r = await reviveDeadDocs({ docs }, { match: () => true, nowIso: NOW, ...cfg })
                 assert.deepEqual([r.fetchTries, (await docs.get('a')).fetchTries], [want, want], JSON.stringify(cfg))
             }
+            // 設定值給了而無效即拋,先於讀集合;未給者照預設(1−1＝0)
+            const never = { docs: { select: async () => assert.fail('不得讀集合'), get: async () => null, patch: async () => {} } }
+            for (const bad of [0, -1, 1.5, 'x', '', true, [3]]) await assert.rejects(() => reviveDeadDocs(never, { match: () => true, nowIso: NOW, capture: cap(bad), fetchTries: 1 }), /^Error: invalid cfg\.capture\.articles\.maxTries: must be a positive integer$/, JSON.stringify(bad))
+            for (const bad of [-1, 1.5, 'x']) await assert.rejects(() => reviveDeadDocs(never, { match: () => true, nowIso: NOW, capture: { browser: { perRun: bad } } }), /^Error: invalid cfg\.capture\.browser\.perRun: must be a non-negative integer$/, JSON.stringify(bad))
+            for (const bad of ['x', 5, []]) await assert.rejects(() => reviveDeadDocs(never, { match: () => true, nowIso: NOW, capture: { articles: bad } }), /^Error: invalid cfg\.capture\.articles: must be a readable object$/, JSON.stringify(bad))
+            for (const none of [{}, { articles: {} }, { articles: { maxTries: null } }]) assert.equal((await reviveDeadDocs({ docs: mk() }, { match: () => true, nowIso: NOW, capture: none })).fetchTries, 0)
+            // 帶 Symbol.toStringTag 之一般物件亦為參數物件
+            const tagged = Object.assign({ [Symbol.toStringTag]: 'Tagged' }, cap(3))
+            assert.equal((await reviveDeadDocs({ docs: mk() }, { match: () => true, nowIso: NOW, capture: tagged })).fetchTries, 2)
             // dryRun 亦回傳生效值(預演輸出用)
             assert.equal((await reviveDeadDocs({ docs: mk() }, { match: () => true, nowIso: NOW, dryRun: true, capture: cap(4) })).fetchTries, 3)
         })

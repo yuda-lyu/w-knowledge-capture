@@ -2,7 +2,7 @@
 // 規則(出自 WKnowledgeCapture 檔頭):
 //   ①公開模組各列一次,export * 與載入期重名檢查(NAMESPACES)取同一組模組;入口只有具名匯出
 //   ②兩個公開模組匯出同名而不同實體時載入即拋(export * 會靜默剔除該名,以具名匯入取用時才爆)
-//   ③不列入者只有 fetchers/fetch_web_cli.mjs(瀏覽器階梯之子行程執行檔,載入即執行,不是函式庫模組)
+//   ③不列入者只有 fetchers/fetch_web_cli.mjs(瀏覽器階梯之子行程執行檔,載入即執行,不是函式庫模組)與內部小件(下列 NOT_PUBLIC);內部小件之預設匯出與其具名匯出同一組
 // 執行:自套件根 npx mocha test/unit-entry.test.mjs
 // 【以本檔位置定根,不用 cwd】本測試會 import(＝執行)原始碼夾(套件根下之 src/)每一支 .mjs,原始碼夾須與 cwd 無關;下文路徑皆相對 src/
 
@@ -18,6 +18,9 @@ const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'sr
 // 不是函式庫模組、不得 import 之檔(載入即執行子行程邏輯)
 const NOT_LIBRARY = new Set(['fetchers/fetch_web_cli.mjs'])
 
+// 內部小件:不列入主入口之模組(規則③)
+const NOT_PUBLIC = new Set(['core/captureOptions.mjs', 'core/settingsUse.mjs', 'core/util/errText.mjs', 'core/util/paramObj.mjs', 'core/stores/stockRun.mjs', 'standards/sameContent.mjs'])
+
 /**
  * 走訪套件根下之 .mjs(略過測試、暫存與 node_modules;遞迴走訪不得進入其他測試並行建立又刪除之 test/_tmp)
  *
@@ -31,7 +34,7 @@ const walk = (dir, rel = '') => fs.readdirSync(dir, { withFileTypes: true }).fla
     return [r]
 })
 
-const libraryFiles = () => walk(PKG).filter((f) => f.endsWith('.mjs') && f !== 'WKnowledgeCapture.mjs' && !NOT_LIBRARY.has(f))
+const libraryFiles = () => walk(PKG).filter((f) => f.endsWith('.mjs') && f !== 'WKnowledgeCapture.mjs' && !NOT_LIBRARY.has(f) && !NOT_PUBLIC.has(f))
 
 describe('unit-entry', function() {
 
@@ -51,6 +54,15 @@ describe('unit-entry', function() {
         assert.ok(stars.length >= 40, `export * 過少(掃描失效):${stars.length}`)
         assert.deepEqual(listed.map((id) => nsImports.get(id)).sort(), [...stars].sort())
         assert.match(skeleton, /^composeNamespaces\("#\d+#",\s*NAMESPACES\)/m, '須於模組頂層呼叫(載入時執行)')
+    })
+
+    it('不列入主入口之內部小件確實存在,且其匯出不在入口(豁免清單不得留下失效之檔名)', async () => {
+        for (const f of NOT_PUBLIC) {
+            const mod = await import(pathToFileURL(path.join(PKG, f)).href)
+            const names = Object.keys(mod).filter((k) => k !== 'default')
+            assert.deepEqual(names.filter((k) => k in WKnowledgeCapture), [], f)
+            if (typeof mod.default === 'object') assert.deepEqual([Object.keys(mod.default).sort(), names.filter((k) => mod.default[k] !== mod[k])], [names.sort(), []], `${f} 之預設匯出`)
+        }
     })
 
     it('入口成員皆有定義(無 undefined 成員)', () => {

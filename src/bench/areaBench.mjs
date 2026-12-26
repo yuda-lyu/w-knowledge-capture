@@ -16,7 +16,6 @@
 // 【命令列】runAreaBenchCli 可程式呼叫;bench/cli.mjs 只是直接執行之薄殼。
 
 import { fileURLToPath } from 'url'
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { createAreaDomain } from '../domain/areaDomain.mjs'
@@ -28,6 +27,7 @@ import {
     benchModelsCsv, benchCasesCsv, benchMarkdown, writeBenchReport, mergeBenchBoard, BENCH_BOARD_HEADER, BENCH_FAIL_KINDS,
     typeName, inputVocabProblemsOf, domainNeedsOf,
 } from './benchKit.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 export { DEFAULT_FREE_MODELS, freeModelsOf } from './benchKit.mjs'
 
@@ -78,11 +78,11 @@ export function areaVerdictOf(data, domain) {
  */
 function areaCaseProblems(c) {
     const problems = []
-    const inp = isobj(c.input) ? c.input : {}
-    if (!isobj(inp.candidate) || !isestr(inp.candidate.label)) problems.push('缺 input.candidate.label')
-    if (!isarr(inp.areas) || !inp.areas.every((a) => isobj(a) && isestr(a.label) && isestr(a.query))) problems.push('input.areas 須為 [{ label, query }]')
+    const inp = isParamObj(c.input) ? c.input : {}
+    if (!isParamObj(inp.candidate) || !isestr(inp.candidate.label)) problems.push('缺 input.candidate.label')
+    if (!isarr(inp.areas) || !inp.areas.every((a) => isParamObj(a) && isestr(a.label) && isestr(a.query))) problems.push('input.areas 須為 [{ label, query }]')
     problems.push(...inputVocabProblemsOf(c, resolveVocab))
-    if (!isobj(c.expect) || typeof c.expect.covered !== 'boolean') problems.push('expect.covered 須為布林')
+    if (!isParamObj(c.expect) || typeof c.expect.covered !== 'boolean') problems.push('expect.covered 須為布林')
     return problems
 }
 
@@ -114,7 +114,7 @@ export const areaBenchRole = defineBenchRole({
     domainProblem: domainNeedsOf(['buildPrompt', 'isValidItem']),
     promptOf: (cases, domain) => domain.buildPrompt([cases[0].input.candidate], cases[0].input.areas),
     // 外層形狀(index 1 之項、covered 為布林——areaVerdictOf 所讀者);契約(label／query)不在此擋,留給本層分出 new-invalid
-    check: (d) => (isarr(d) && d.some((x) => isobj(x) && x.index === 1 && typeof x.covered === 'boolean') ? true : `回覆無 index 1 且 covered 為布林之項（${typeName(d)}）`),
+    check: (d) => (isarr(d) && d.some((x) => isParamObj(x) && x.index === 1 && typeof x.covered === 'boolean') ? true : `回覆無 index 1 且 covered 為布林之項（${typeName(d)}）`),
     verdictOf: (data, c, at) => {
         const { verdict, problem } = areaVerdictOf(data, at.domain)
         return { cls: areaClassOf(verdict), valid: verdict ? verdict.valid : false, problem, fields: areaFieldsOf(verdict) }
@@ -290,7 +290,7 @@ export function areaBenchMarkdown(result) {
  * // => [ 'modelsCsv', 'casesCsv', 'md', 'json' ] true
  */
 export function writeAreaBenchReport(result, outDir, opt = {}) {
-    return writeBenchReport(result, outDir, { ...(isobj(opt) ? opt : {}), role: areaBenchRole })
+    return writeBenchReport(result, outDir, { ...(isParamObj(opt) ? opt : {}), role: areaBenchRole })
 }
 
 /**
@@ -309,7 +309,7 @@ export function writeAreaBenchReport(result, outDir, opt = {}) {
  * console.log(r.written, r.skipped)
  */
 export function mergeAreaBenchBoard(file, result, opt = {}) {
-    return mergeBenchBoard(file, result, { ...(isobj(opt) ? opt : {}), role: areaBenchRole })
+    return mergeBenchBoard(file, result, { ...(isParamObj(opt) ? opt : {}), role: areaBenchRole })
 }
 
 /** 評比表之角色名(本評分量的是領域發現;＝areaBenchRole.name) */

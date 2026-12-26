@@ -12,12 +12,17 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import { sourceId } from '../core/util/records.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
 import { normalizeConcept, cutAtChar } from '../core/util/text.mjs'
+import { cmp } from '../core/util/values.mjs'
+import { strictReader, countOf, numOf } from '../core/captureOptions.mjs'
 import { noteDocIdOf, noteCreatedMsOf, noteTitleOf, notePrimaryConceptOf } from '../core/stores/noteFields.mjs'
 import { gridSourceUrl, checkGridTopics } from '../fetchers/endpoints.mjs'
 import { isLowYield, reprobeDue, freshWindowPatch } from './sourcePolicy.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 const DAY = 86400_000
 
@@ -50,7 +55,7 @@ export function areaIdOf(query) {
  * // => 網格：黑洞光譜 grid seed true
  */
 export function gridSourceOf(area, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     const url = gridSourceUrl(area.query)
     return {
         id: sourceId('grid', url),
@@ -97,7 +102,7 @@ export function gridSourceOf(area, opt = {}) {
  * // => { added: 0, revived: 0, retired: 1, relabeled: 0 }
  */
 export async function syncSeedAreas(areas, gridTopics, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     checkGridTopics(gridTopics)
     const nowIso = opt.nowIso || ''
     const want = new Map()
@@ -153,7 +158,7 @@ export async function syncSeedAreas(areas, gridTopics, opt = {}) {
  * // => { id: 'a1', paused: true, pauseReason: '領域paused：低產出' }
  */
 export async function syncAreaSources(sources, areas, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     const list = (await areas.select()).filter((a) => a.id !== AREA_META_ID && a.query)
     const active = list.filter((a) => a.status === 'active')
     let added = 0
@@ -200,8 +205,9 @@ export function coveringArea(label, areas) {
  * 挑領域候選:筆記主概念(窗內支持數與成長,扣除既有領域 grid 文件之貢獻)＋線索(相異文件數);排除已涵蓋與冷卻中之已拒者
  *
  * @param {Object} input 輸入資料 { notes, docSourceOf:(docId)=>sourceId, clues, areas }
- * @param {Object} cfg 輸入設定 { nowMs, windowDays, minSupport, minClueDocs, limit }
+ * @param {Object} [cfg={}] 輸入設定 { nowMs(毫秒;預設現在), windowDays=30, minSupport=20, minClueDocs=3, limit=8 }(後四者為正整數或其數字字串)
  * @returns {Array} 回傳候選陣列 [{ key, label, kind:'concept'|'clue', support, growth, clueDocs, score, samples:[{noteId,title}] }]
+ * @throws {Error} cfg 非物件、cfg 之鍵給了而無效(invalid cfg.<鍵>: must be …)時拋出
  * @example
  * const notes = [
  *     { id: 'n1', docId: 'd1', title: '恆星演化概述', createdAt: '2026-08-25T00:00:00Z', concepts: ['恆星演化'] },
@@ -218,8 +224,12 @@ export function pickAreaCandidates(input, cfg) {
     const clues = isarr(input?.clues) ? input.clues : []
     const areas = isarr(input?.areas) ? input.areas : []
     const docSourceOf = isfun(input?.docSourceOf) ? input.docSourceOf : () => ''
-    const nowMs = Number.isFinite(cfg?.nowMs) ? cfg.nowMs : Date.now()
-    const W = (cfg?.windowDays || 30) * DAY
+    const rd = strictReader('pickAreaCandidates', cfg, 'cfg')
+    const nowMs = numOf(rd, 'nowMs', undefined) ?? Date.now()
+    const W = countOf(rd, 'windowDays', 30) * DAY
+    const minSupport = countOf(rd, 'minSupport', 20)
+    const minClueDocs = countOf(rd, 'minClueDocs', 3)
+    const limit = countOf(rd, 'limit', 8)
     const gridIds = new Set(areas.map((a) => a.id))
     const rejected = areas.filter((a) => a.status === 'rejected' && Date.parse(a.cooldownUntil || '') > nowMs)
     const isRejected = (label) => rejected.some((a) => normalizeConcept(a.label) === normalizeConcept(label) || String(a.candidate || '') === label)
@@ -244,7 +254,7 @@ export function pickAreaCandidates(input, cfg) {
     }
     const concepts = []
     for (const [key, g] of tally) {
-        if (g.recent < (cfg?.minSupport || 20)) continue
+        if (g.recent < minSupport) continue
         if (coveringArea(g.label, live) || isRejected(g.label)) continue
         const growth = g.recent / Math.max(1, g.prev)
         concepts.push({ key, label: g.label, kind: 'concept', support: g.recent, growth: Math.round(growth * 100) / 100, clueDocs: 0, score: g.recent * (1 + Math.min(growth, 3)), samples: g.samples })
@@ -254,15 +264,14 @@ export function pickAreaCandidates(input, cfg) {
     for (const c of clues) {
         if (!['keyword', 'topic'].includes(c?.type) || c.status === 'failed') continue
         const docsN = Number(c.distinctDocs) || Number(c.hits) || 0
-        if (docsN < (cfg?.minClueDocs || 3)) continue
+        if (docsN < minClueDocs) continue
         const label = String(c.value || '').trim()
         if (!label || coveringArea(label, live) || isRejected(label)) continue
         clueCands.push({ key: normalizeConcept(label) || label.toLowerCase(), label, kind: 'clue', support: 0, growth: 0, clueDocs: docsN, score: docsN, samples: [] })
     }
-    concepts.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key))
-    clueCands.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key))
+    concepts.sort((a, b) => b.score - a.score || cmp(a.key, b.key))
+    clueCands.sort((a, b) => b.score - a.score || cmp(a.key, b.key))
     // 兩類各取半(互補不互擠),不足者由另一類補滿
-    const limit = cfg?.limit || 8
     const half = Math.ceil(limit / 2)
     const picked = [...concepts.slice(0, half), ...clueCands.slice(0, half)]
     for (const x of [...concepts.slice(half), ...clueCands.slice(half)]) {
@@ -285,7 +294,7 @@ export function pickAreaCandidates(input, cfg) {
  * // => { lowYieldRate: 0.3, minJudged: 6, minFreshRate: 0.2 }
  */
 export function areaQualityCfgOf(settings) {
-    const sp = isobj(settings?.capture?.sources) ? settings.capture.sources : {}
+    const sp = isParamObj(settings?.capture?.sources) ? settings.capture.sources : {}
     return { lowYieldRate: sp.lowYieldRate, minJudged: sp.cullMinJudged, minFreshRate: settings?.capture?.areas?.minFreshRate }
 }
 
@@ -294,7 +303,7 @@ export function areaQualityCfgOf(settings) {
  *   冗餘(近 5 次新件率均值 < minFreshRate)
  *
  * @param {Object} src 輸入該領域之 grid 來源記錄(judged／yielded／freshHist)
- * @param {Object} cfg 輸入設定 { lowYieldRate, minJudged, minFreshRate }
+ * @param {Object} cfg 輸入設定 { lowYieldRate(預設 0＝不判低產出), minJudged(預設 6), minFreshRate(預設 0.2) };給了而無效者取預設,不拋錯
  * @returns {String} 回傳不合格之理由,合格回空字串
  * @example
  * const cfg = { lowYieldRate: 0.3, minJudged: 6, minFreshRate: 0.2 }
@@ -307,10 +316,16 @@ export function areaQualityCfgOf(settings) {
  */
 export function areaQualityIssue(src, cfg) {
     if (!isobj(src)) return ''
-    if (isLowYield(src, { lowYieldRate: cfg?.lowYieldRate, minJudged: cfg?.minJudged })) return `低產出（已判定 ${src.judged}、產出 ${src.yielded || 0}）`
+    // 門檻給了而無效者取預設(判定為唯讀之列示與建議,不因一個門檻中斷整批);isLowYield 直接呼叫者則拋錯,故只交有效值
+    const c = isParamObj(cfg) ? cfg : {}
+    const ratio = (v, def) => (isenum(v) && Number(v) >= 0 ? Number(v) : def)
+    const lowYieldRate = ratio(c.lowYieldRate, 0)
+    const minJudged = iseint(c.minJudged, { use: 'count', min: 1 }) ? Number(c.minJudged) : 6
+    const minFreshRate = ratio(c.minFreshRate, 0.2)
+    if (isLowYield(src, { lowYieldRate, minJudged })) return `低產出（已判定 ${src.judged}、產出 ${src.yielded || 0}）`
     const h = isarr(src.freshHist) ? src.freshHist : []
     const avg = h.length ? h.reduce((s, x) => s + (Number(x) || 0), 0) / h.length : 1
-    if (h.length >= 5 && avg < (cfg?.minFreshRate ?? 0.2)) return `冗餘（近 ${h.length} 次新件率均值 ${avg.toFixed(2)}）`
+    if (h.length >= 5 && avg < minFreshRate) return `冗餘（近 ${h.length} 次新件率均值 ${avg.toFixed(2)}）`
     return ''
 }
 
@@ -379,8 +394,9 @@ export function watchSeedAreas(areas, sourcesById, cfg) {
  *   手動暫停(statusBy manual)不在此列(只由維運解除)
  *
  * @param {Array} areas 輸入領域陣列
- * @param {Object} cfg 輸入設定 { nowMs, reprobeDays, reprobePerRun }
+ * @param {Object} [cfg={}] 輸入設定 { nowMs(毫秒;未給不重探), reprobeDays=0(非負有限數;0＝不重探), reprobePerRun=0(非負整數;0＝不重探) }
  * @returns {Array} 回傳應重探之領域(依暫停時刻升冪)
+ * @throws {Error} cfg 非物件、cfg 之鍵給了而無效(invalid cfg.<鍵>: must be …)時拋出
  * @example
  * const areas = [
  *     { id: 'a1', origin: 'auto', status: 'paused', statusBy: 'auto', pausedAt: '2026-01-01T00:00:00Z', reprobes: 0 },
@@ -392,11 +408,14 @@ export function watchSeedAreas(areas, sourcesById, cfg) {
  * // => [ 'a1' ]
  */
 export function reprobeAutoAreas(areas, cfg) {
-    const perRun = Number(cfg?.reprobePerRun) || 0
+    const rd = strictReader('reprobeAutoAreas', cfg, 'cfg')
+    const perRun = countOf(rd, 'reprobePerRun', 0, 0)
+    const reprobeDays = numOf(rd, 'reprobeDays', 0)
+    const nowMs = numOf(rd, 'nowMs', undefined)
     if (!(perRun > 0)) return []
     return (isarr(areas) ? areas : [])
-        .filter((a) => a?.origin === 'auto' && a.status === 'paused' && a.statusBy === 'auto' && reprobeDue(a.pausedAt, a.reprobes, cfg?.nowMs, cfg?.reprobeDays))
-        .sort((a, b) => String(a.pausedAt).localeCompare(String(b.pausedAt)) || String(a.id).localeCompare(String(b.id)))
+        .filter((a) => a?.origin === 'auto' && a.status === 'paused' && a.statusBy === 'auto' && reprobeDue(a.pausedAt, a.reprobes, nowMs, reprobeDays))
+        .sort((a, b) => cmp(String(a.pausedAt), String(b.pausedAt)) || cmp(String(a.id), String(b.id)))
         .slice(0, perRun)
 }
 
@@ -456,7 +475,7 @@ export function activeAreaCount(areas, sourcesById) {
  * // => 1 1 1
  */
 export function areaCountsOf(areas, sourcesById, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     const rows = (isarr(areas) ? areas : []).filter((a) => a && a.id !== AREA_META_ID)
     const grid = sourcesById instanceof Map ? [...sourcesById.values()] : []
     const active = (a) => a.status === 'active'
@@ -468,7 +487,7 @@ export function areaCountsOf(areas, sourcesById, opt = {}) {
         rejected: rows.filter((a) => a.status === 'rejected').length,
         sourceDisabled: rows.filter((a) => active(a) && sourcesById?.get?.(a.id)?.enabled === false).length,
         fresh: grid.filter((s) => s?.mode === 'fresh').length,
-        seedWatch: isobj(opt.areaQuality) ? watchSeedAreas(rows, sourcesById, opt.areaQuality) : [],
+        seedWatch: isParamObj(opt.areaQuality) ? watchSeedAreas(rows, sourcesById, opt.areaQuality) : [],
     }
 }
 
@@ -491,10 +510,10 @@ export function areaCountsOf(areas, sourcesById, opt = {}) {
  * // => | 黑洞光譜 | black hole spectra | 種子 | active | 追新 | 10 | 0.40 | - |  |
  */
 export function renderAreasMd(areas, sourcesById, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     const rows = (isarr(areas) ? areas : []).filter((a) => a && a.id !== AREA_META_ID && a.status !== 'rejected')
     const order = { active: 0, paused: 1, retired: 2 }
-    rows.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || String(a.origin).localeCompare(String(b.origin)) || String(a.label).localeCompare(String(b.label)))
+    rows.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || cmp(String(a.origin), String(b.origin)) || cmp(String(a.label), String(b.label)))
     const cell = (v) => String(v ?? '').replace(/\|/g, '／').replace(/\s+/g, ' ').trim()
     const line = (a) => {
         const s = sourcesById?.get?.(a.id) || {}
@@ -552,7 +571,7 @@ export function renderAreasMd(areas, sourcesById, opt = {}) {
  * // => { ok: false, error: '找不到領域：不存在' }
  */
 export async function setAreaStatus(stores, idOrLabel, status, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     if (!['active', 'paused'].includes(status)) return { ok: false, error: `status 須為 active 或 paused，收到 ${status}` }
     const list = (await stores.areas.select()).filter((a) => a.id !== AREA_META_ID && a.status !== 'rejected')
     const a = list.find((x) => x.id === idOrLabel) || list.find((x) => x.label === idOrLabel)

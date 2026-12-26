@@ -18,6 +18,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /**
  * 每輪執行摘要之格式版本號：buildRunSummary 寫入摘要的 version 欄位，readRunSummary 讀取時版本不符即視為無效
@@ -98,7 +99,7 @@ function tryCall(fn) {
 export function buildRunSummary(p) {
 
     //check
-    if (!isobj(p)) {
+    if (!isParamObj(p)) {
         p = {}
     }
 
@@ -163,7 +164,7 @@ export function buildRunSummary(p) {
 export function writeRunSummary(p) {
 
     //check
-    if (!isobj(p)) {
+    if (!isParamObj(p)) {
         return null
     }
 
@@ -225,7 +226,7 @@ export function readRunSummary(file) {
 export function writeRunStart(p) {
 
     //check
-    if (!isobj(p)) {
+    if (!isParamObj(p)) {
         return null
     }
 
@@ -235,7 +236,7 @@ export function writeRunStart(p) {
         const folder = path.join(p.dir, stamp.slice(0, 8))
         fsCreateFolder(folder)
         const file = path.join(folder, `${stamp}-run.start.json`)
-        fs.writeFileSync(file, JSON.stringify({ ...(isobj(p.start) ? sanitize(p.start) : {}), version: RUN_START_VERSION, stamp }, null, 2), 'utf8')
+        fs.writeFileSync(file, JSON.stringify({ ...(isParamObj(p.start) ? sanitize(p.start) : {}), version: RUN_START_VERSION, stamp }, null, 2), 'utf8')
         return file
     }
     catch {

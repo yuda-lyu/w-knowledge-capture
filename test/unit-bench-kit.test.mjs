@@ -621,7 +621,7 @@ describe('unit-bench-kit', function() {
         assert.equal(ai1.peak.all, 1)
     })
 
-    it('併發:結果依 models 之序,與完成先後無關;非預期之錯誤(單一模型之評分拋出)即拒絕,已開始者做完、未開始之模型不再開始', async () => {
+    it('併發:結果依 models 之序,與完成先後無關;非預期之錯誤(單一模型之評分拋出;調度層之回傳無法判讀者不屬之,記為該回呼叫失敗)即拒絕,已開始者做完、未開始之模型不再開始', async () => {
         // 完成先後:m1 於其餘皆完成後才放行
         const doneOf = []
         let open1
@@ -644,8 +644,8 @@ describe('unit-bench-kit', function() {
         assert.deepEqual([doneOf, r.models.map((m) => m.model)], [['m2', 'm3', 'm4', 'm1'], ['m1', 'm2', 'm3', 'm4']])
         assert.deepEqual(r.models.map((m) => m.cases[0].runs[0].providerId), ['m1:x', 'm2:x', 'm3:x', 'm4:x'], '各模型之結果未錯置')
 
-        // 非預期之錯誤:m1 回無法轉為字串之 providerId 使其評分拋出;m2 於拒絕之後才放行
-        const run = (models, m1Id) => {
+        // 非預期之錯誤:m1 之調度層於讀取 chainFor 時拋出(不在呼叫之內,無從記為某一回之失敗);m2 於拒絕之後才放行
+        const run = (models, m1Extra) => {
             const st = { started: [], done: [] }
             let open
             const gate = new Promise((resolve) => {
@@ -660,9 +660,9 @@ describe('unit-bench-kit', function() {
                 const callJson = async (prompt) => {
                     if (model === 'm2') await gate
                     const texts = [...String(prompt).matchAll(/^\d+\. 【(.+?)】/gm)].map((m) => m[1])
-                    return { ok: true, data: right(texts), providerId: model === 'm1' ? m1Id : model }
+                    return { ok: true, data: right(texts), providerId: model }
                 }
-                return { callJson }
+                return model === 'm1' ? Object.defineProperties({ callJson }, m1Extra) : { callJson }
             }
             const onProgress = (ev) => {
                 if (ev.type !== 'model-done') return
@@ -672,13 +672,19 @@ describe('unit-bench-kit', function() {
             return { st, open, m2Done, p: runBench(topicRole, { models, cases: TOPIC, adapterOf, clock: FIXED, runs: 1, concurrency: 2, onProgress }) }
         }
         const models = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6']
-        const bad = run(models, Object.create(null))
+        const bad = run(models, {
+            chainFor: {
+                get() {
+                    throw new TypeError('chainFor 壞了')
+                },
+            },
+        })
         await assert.rejects(bad.p, TypeError, '前提:m1 之評分拋出而整體拒絕')
         bad.open()
         await bad.m2Done
         for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve))
         assert.deepEqual(bad.st, { started: ['m1', 'm2'], done: ['m2'] }, '已開始之 m2 做完;m3 起不再開始')
-        const good = run(models, 'm1')
+        const good = run(models, {})
         good.open()
         await good.p
         assert.deepEqual([good.st.started, good.st.done.length], [models, 6], '對照:無此錯誤時六個皆評')

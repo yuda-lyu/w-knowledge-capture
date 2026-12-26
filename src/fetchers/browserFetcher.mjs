@@ -17,8 +17,13 @@ import isarr from 'wsemi/src/isarr.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import { execCliJsonFile } from '../core/runnerPackage.mjs'
+import { cutAtChar } from '../core/util/text.mjs'
+import { errText } from '../core/util/errText.mjs'
 import { gateDetectorSpecsOf } from '../core/util/injectables.mjs'
 import { BROWSER_STEPS, ladderFor } from '../stores/fetchPolicy.mjs'
+import { strictReader, funOf } from '../core/captureOptions.mjs'
+import { GATE_USES, BROWSER_USES, readSettings } from '../core/settingsUse.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 const { defineFetcher } = W
 
 /** CLI 之絕對路徑(模組所在資料夾之檔案:以 fileURLToPath 解析;URL.pathname 為 URL 編碼字串,遇空格、中文、Windows 磁碟機代號會錯) */
@@ -95,7 +100,7 @@ export function ladderTimeoutMs(steps, cap) {
  * @param {String} [opt.tag='doc'] 輸入暫存檔名標記(通常為 doc id)
  * @param {Array} [opt.skip=[]] 輸入本輪已斷路之方法
  * @param {Array} [opt.adapterSpecs=[]] 輸入帶 module 之站台 adapter 規格(總組裝 deps.siteAdapterSpecs;子行程據以載入)
- * @param {Function} [opt.runCli=execCliJsonFile] 輸入子行程執行器(測試注入)
+ * @param {Function} [opt.runCli=execCliJsonFile] 輸入子行程執行器(測試注入)，給了而非函數即拋(當成未給即啟動真實瀏覽器)
  * @returns {Promise} 回傳 Promise，resolve 回傳 CLI 結果(見 browserLadder);子行程層失敗時 reason 為 'cli-timeout'(頁面失敗)或 'browser-env'(環境失敗)
  * @example
  * // 以替身 runCli 取代真實子行程(不啟動瀏覽器)；暫存設定檔寫入 tmpDir 下的 browser 資料夾，讀回後即刪
@@ -111,7 +116,8 @@ export function ladderTimeoutMs(steps, cap) {
  * // => error cli-timeout
  */
 export async function runBrowserCli(url, steps, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    const run = funOf(strictReader('runBrowserCli', opt), 'runCli') || execCliJsonFile
+    opt = opt ?? {}
     const cap = opt.capture || {}
     const dir = path.join(opt.tmpDir || 'tmp', 'browser')
     const tag = String(opt.tag || 'doc').replace(/[^\w.-]/g, '_').slice(0, 60)
@@ -135,15 +141,14 @@ export async function runBrowserCli(url, steps, opt = {}) {
         fs.rmSync(outFile, { force: true })
     }
     catch (e) {
-        return { status: 'error', reason: 'browser-env', httpCode: 0, message: `瀏覽器暫存檔寫入失敗：${String(e?.message || e).slice(0, 200)}`, final: false, envBroken: [], steps: [] }
+        return { status: 'error', reason: 'browser-env', httpCode: 0, message: `瀏覽器暫存檔寫入失敗：${cutAtChar(errText(e), 200)}`, final: false, envBroken: [], steps: [] }
     }
-    const run = typeof opt.runCli === 'function' ? opt.runCli : execCliJsonFile
     let r
     try {
         r = await run({ script: BROWSER_CLI, exe: process.execPath, args: [url, optsFile], outputPath: outFile, timeoutMs })
     }
     catch (e) {
-        r = { status: 'error', message: `子行程無法啟動：${e?.message || e}` }
+        r = { status: 'error', message: `子行程無法啟動：${errText(e)}` }
     }
     finally {
         // 清暫存失敗(檔案被鎖)不得蓋掉本篇結果
@@ -187,7 +192,7 @@ export async function runBrowserCli(url, steps, opt = {}) {
  * // => true
  */
 export function createBrowserRound(cap, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     const now = typeof opt.now === 'function' ? opt.now : Date.now
     const t0 = now()
     const quota = Number.isInteger(cap?.browser?.perRun) && cap.browser.perRun >= 0 ? cap.browser.perRun : 0
@@ -238,6 +243,7 @@ export function createBrowserRound(cap, opt = {}) {
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Function} [opt.runCli] 輸入子行程執行器(測試注入)
  * @returns {Object} 回傳 defineFetcher 產物(id 'browser'、role 'detail'、只供指名)
+ * @throws {Error} opt 非物件、opt.runCli 給了而非函數時建構即拋出
  * @example
  * // 以替身 runCli 取代真實子行程(不啟動瀏覽器)
  * let runCli = async () => ({ status: 'success', method: 'curl', content: '黑洞光譜的觀測結果', title: '黑洞光譜' })
@@ -248,7 +254,7 @@ export function createBrowserRound(cap, opt = {}) {
  * // => browser detail true 黑洞光譜的觀測結果
  */
 export function createBrowserFetcher(opt = {}) {
-    if (!isobj(opt)) opt = {}
+    const runCli = funOf(strictReader('createBrowserFetcher', opt), 'runCli')
     return defineFetcher({
         id: 'browser',
         role: 'detail',
@@ -257,15 +263,16 @@ export function createBrowserFetcher(opt = {}) {
         timeoutMs: 900_000,
         fetch: async (doc, ctx) => {
             const cap = ctx.deps.settings.capture
+            const camofoxEnabled = readSettings('createBrowserFetcher', ctx.deps.settings, { ...BROWSER_USES, standards: GATE_USES })['browser.camofox'].enabled
             // 下游(如摘要)回報「素材壞了」之重抓(doc.refetchSkip):排除產生該素材之方法,含 curl 者不前置 curl——否則跨輪階梯首階 curl
             //   原樣取回同一份、過閘即停,等於沒換抓法。排除後無階可跑 → 終態(無他法可抓)
             const avoid = new Set(isarr(doc.refetchSkip) ? doc.refetchSkip.map(String) : [])
-            const steps = ladderFor(doc.lastClass || 'render', { camofoxEnabled: cap.browser.camofox.enabled, crossRound: !avoid.has('curl') })
+            const steps = ladderFor(doc.lastClass || 'render', { camofoxEnabled, crossRound: !avoid.has('curl') })
                 .filter((s) => !avoid.has(BROWSER_STEPS[s]?.method))
             if (!steps.length) return { ok: false, reason: 'no-alt-method', message: `素材問題之重抓：已無可換之抓取方法（排除 ${[...avoid].join('、')}）`, extra: { final: true, steps: [] } }
             const round = doc._browserRound || null
             if (round) round.take()
-            const r = await runBrowserCli(doc.url, steps, { capture: cap, tmpDir: ctx.deps.dirs?.tmp, tag: doc.id, skip: round ? [...round.broken] : [], adapterSpecs: ctx.deps.siteAdapterSpecs, runCli: opt.runCli })
+            const r = await runBrowserCli(doc.url, steps, { capture: cap, tmpDir: ctx.deps.dirs?.tmp, tag: doc.id, skip: round ? [...round.broken] : [], adapterSpecs: ctx.deps.siteAdapterSpecs, runCli })
             if (round) round.account(r)
             const extra = { method: r.method || '', finalUrl: r.finalUrl || '', adapterId: r.adapterId || '', httpCode: r.httpCode || 0, final: !!r.final, envBroken: r.envBroken || [], steps: (r.steps || []).map((s) => `${s.step}:${s.ok ? 'ok' : (s.skipped || s.gate || s.reason || 'fail')}`), ...(isobj(r.evidence) ? { evidence: r.evidence } : {}) }
             return r.status === 'success'

@@ -19,9 +19,10 @@
 //   (如判定小組之執行器),包成 async 會把同步拋出變成 rejected promise。
 // 【gate】只需 shouldStop(ms) 與 remainingMs():w-data-pipeline 之 reserveOf 與本套件之 stageReserveGateOf 皆合(保留 0 時兩者之語意差異另案)。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import castBudgetMs from 'w-dispatch-ai/src/castBudgetMs.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /** 鏈內續派之最低所需(毫秒):席位未給 minAttemptMs 時,扣保留之剩餘不少於此數才續派遞補 */
 export const AI_CHAIN_STEP_MS = 60_000
@@ -41,10 +42,10 @@ const abortedResult = () => ({ ok: false, data: null, error: 'ABORTED', provider
  * // => 60000 30000 0 30000
  */
 export function aiChainStepMsOf(firstMs, seat) {
-    const ms = Number(firstMs)
-    if (!(ms > 0)) return 0
-    const own = Number(seat?.minAttemptMs)
-    return Math.min(ms, own > 0 ? own : AI_CHAIN_STEP_MS)
+    const posOf = (v) => (isenum(v, { use: 'positive' }) ? Number(v) : 0)
+    const ms = firstMs === Infinity ? Infinity : posOf(firstMs)
+    if (ms <= 0) return 0
+    return Math.min(ms, posOf(seat?.minAttemptMs) || AI_CHAIN_STEP_MS)
 }
 
 /**
@@ -99,7 +100,7 @@ export function reservedAiCallOf(call, gate, opt) {
     if (!isfun(call)) {
         throw new Error('invalid call: must be a function')
     }
-    if (!isobj(gate) || !isfun(gate.shouldStop) || !isfun(gate.remainingMs)) {
+    if (!isParamObj(gate) || !isfun(gate.shouldStop) || !isfun(gate.remainingMs)) {
         throw new Error('invalid gate: must be an object with shouldStop(ms) and remainingMs()')
     }
     const firstMs = opt?.firstMs
@@ -108,7 +109,7 @@ export function reservedAiCallOf(call, gate, opt) {
     }
 
     return (prompt, check, callOpt) => {
-        const { startMs, ...rest } = isobj(callOpt) ? callOpt : {}
+        const { startMs, ...rest } = isParamObj(callOpt) ? callOpt : {}
         // 本次之進門門檻(檔頭【進門】):正數之 startMs(含小數;十進位數字字串亦收)與 firstMs 取小;否則 firstMs(未保留者 firstMs 0 → 仍為 0)
         const own = startMsOf(startMs)
         const enterMs = own > 0 ? Math.min(own, firstMs) : firstMs

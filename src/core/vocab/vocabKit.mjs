@@ -12,11 +12,11 @@
 // 【改名鏈】renameChainProblems:分類法／型別改名之宣告 { 舊名: 新名 } 之形狀與目標——舊名須已自現行清單移除、新名循對照須到達現行清單、
 //   不得成環(連續改名 A→B→C 以對照鏈宣告)。下游各工作之改名宣告同用,問題一次列全。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { given, checkKeys } from '../util/values.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /**
  * 詞彙表之頭:非物件視為 {};不認得之鍵拋錯(值為 undefined 之鍵亦檢);認得之鍵之值為 undefined 者剔除(視為未給);null 依 o.nullAs 之逐鍵宣告
@@ -32,10 +32,10 @@ import { given, checkKeys } from '../util/values.mjs'
  * // => { domain: '天文學', renames: {} }
  */
 export function vocabHeadOf(override, keys, o = {}) {
-    const src = isobj(override) ? override : {}
+    const src = isParamObj(override) ? override : {}
     checkKeys(src, isarr(keys) ? keys : [], isestr(o?.name) ? o.name : 'vocab')
-    const nullAs = isobj(o?.nullAs) ? o.nullAs : {}
-    const defaults = isobj(o?.defaults) ? o.defaults : {}
+    const nullAs = isParamObj(o?.nullAs) ? o.nullAs : {}
+    const defaults = isParamObj(o?.defaults) ? o.defaults : {}
     const out = {}
     for (const [k, v] of Object.entries(src)) {
         if (v === undefined) continue
@@ -57,9 +57,9 @@ export function vocabHeadOf(override, keys, o = {}) {
  * // => { domain: '天文學', guide: { summarize: { target: '知識' } } }
  */
 export function pickVocabKeys(vocab, keys, o = {}) {
-    const v = isobj(vocab) ? vocab : {}
+    const v = isParamObj(vocab) ? vocab : {}
     const out = Object.fromEntries((isarr(keys) ? keys : []).filter((k) => v[k] !== undefined).map((k) => [k, v[k]]))
-    if (isarr(o?.guideSections) && isobj(out.guide)) {
+    if (isarr(o?.guideSections) && isParamObj(out.guide)) {
         out.guide = Object.fromEntries(o.guideSections.filter((s) => out.guide[s] !== undefined).map((s) => [s, out.guide[s]]))
     }
     return out
@@ -98,19 +98,19 @@ const GUIDE_TYPES = Object.freeze({
  */
 export function mergeGuideFields(fields, defaults, user, o = {}) {
     const name = isestr(o?.name) ? o.name : 'vocab.guide'
-    const table = isobj(fields) ? fields : {}
+    const table = isParamObj(fields) ? fields : {}
     const secs = Object.keys(table)
-    if (given(user) && !isobj(user)) throw new Error(`${name} 須為物件 { ${secs.join(', ')} }`)
+    if (given(user) && !isParamObj(user)) throw new Error(`${name} 須為物件 { ${secs.join(', ')} }`)
     // 段與欄位之名同頭之政策:值為 undefined 者亦檢(打錯之名不因當下無值而放過);其值為 undefined／null 者沿用預設
-    const u = isobj(user) ? user : {}
+    const u = isParamObj(user) ? user : {}
     checkKeys(u, secs, name)
     for (const sec of secs) {
-        if (given(u[sec]) && !isobj(u[sec])) throw new Error(`${name}.${sec} 須為物件`)
+        if (given(u[sec]) && !isParamObj(u[sec])) throw new Error(`${name}.${sec} 須為物件`)
     }
-    const types = { ...GUIDE_TYPES, ...(isobj(o?.types) ? o.types : {}) }
+    const types = { ...GUIDE_TYPES, ...(isParamObj(o?.types) ? o.types : {}) }
     const out = {}
     for (const [sec, fs] of Object.entries(table)) {
-        const us = isobj(u[sec]) ? u[sec] : {}
+        const us = isParamObj(u[sec]) ? u[sec] : {}
         checkKeys(us, Object.keys(fs), `${name}.${sec}`)
         out[sec] = {}
         for (const [k, type] of Object.entries(fs)) {
@@ -142,7 +142,7 @@ export function mergeGuideFields(fields, defaults, user, o = {}) {
  * // => [ 'vocab.categoryRenames 之「丙」仍在現行清單（改名之舊名須已自清單移除）', 'vocab.categoryRenames.丙 之新名「戊」不在現行清單（丙、丁）' ]
  */
 export function renameChainProblems(map, list, name) {
-    if (!isobj(map)) return [`${name} 須為物件 { 舊名: 新名 }`]
+    if (!isParamObj(map)) return [`${name} 須為物件 { 舊名: 新名 }`]
     const cur = isarr(list) ? list : []
     const out = []
     for (const [from, to] of Object.entries(map)) {

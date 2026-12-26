@@ -673,9 +673,10 @@ describe('unit-assembly', function() {
             assert.deepEqual(Object.keys(seen.stores), ['docs', 'docTexts', 'sources', 'frontier', 'areas', 'notes'])
         })
 
-        it('cfg.stages 之子階段:run 與 when 只收到 ctx(無第二引數);when 可為 async、回 false 即略過而不入 report,回非布林值者為該子階段失敗(訊息指名 subStage)並續跑其餘', async () => {
-            // 規則:README〈Breaking changes〉之 when 與自組管線兩條——cfg.stages 是抓取物件內之子階段,不是管線之階段
+        it('cfg.stages 之子階段:run 收到 ctx 與 { signal }(抓取物件所屬階段之中止訊號)、when 只收到 ctx;when 可為 async、回 false 即略過而不入 report,回非布林值者為該子階段失敗(訊息指名 subStage)並續跑其餘', async () => {
+            // 規則:README〈Breaking changes〉之 when 與〈子階段收到中止訊號〉——cfg.stages 是抓取物件內之子階段,不是管線之階段
             const args = {}
+            const signals = []
             const st = (name, when) => ({
                 name,
                 when: (...a) => {
@@ -684,6 +685,7 @@ describe('unit-assembly', function() {
                 },
                 run: async (...a) => {
                     args[`${name}.run`] = a.map((x) => typeof x?.deps)
+                    signals.push(a[1]?.signal)
                     return stdReport({ stats: { in: 1, out: 1 } })
                 },
             })
@@ -692,7 +694,9 @@ describe('unit-assembly', function() {
             const sub = rep.stages[0].result.detail
             assert.deepEqual(Object.keys(sub), ['yes', 'bad', 'last'], `略過者不入 report:${JSON.stringify(sub)}`)
             assert.deepEqual([sub.yes.ok, sub.bad.ok, sub.bad.summary, sub.last.ok], [true, false, '失敗：invalid return value of subStage[bad].when: must be a boolean', true])
-            assert.deepEqual(args, Object.fromEntries(['yes.when', 'yes.run', 'no.when', 'bad.when', 'last.when', 'last.run'].map((k) => [k, ['object']])))
+            assert.deepEqual(args, Object.fromEntries(['yes.when', 'yes.run', 'no.when', 'bad.when', 'last.when', 'last.run'].map((k) => [k, k.endsWith('.run') ? ['object', 'undefined'] : ['object']])))
+            assert.deepEqual(signals.map((s) => [s instanceof AbortSignal, s?.aborted]), [[true, false], [true, false]])
+            assert.equal(signals[0], signals[1], '同一階段之各子階段收到同一訊號')
         })
 
         it('開工標記:run.start.json 於子階段執行之前已落地(被砍之輪次沒有 run.json,外部巡檢逐輪判界靠它);內容為本輪上限之宣告;時間戳與日誌、摘要同一個', async () => {

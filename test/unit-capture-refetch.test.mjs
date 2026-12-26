@@ -8,7 +8,7 @@ import path from 'node:path'
 import { memStore } from './tools/memStore.mjs'
 import { settingsOf } from './tools/captureTestKit.mjs'
 import { genClockTZ } from '../src/core/runnerPackage.mjs'
-import { docTextOf } from '../src/core/stores/docTexts.mjs'
+import { docTextOf, packText } from '../src/core/stores/docTexts.mjs'
 import { createHealthGates } from '../src/stores/healthRecheck.mjs'
 import { titleKeyOf, refetchMethodOf, judgeArticleRefetch, judgeAbstractRefetch, refetchSources, REFETCH_LEDGER_FILE } from '../src/ops/refetchSources.mjs'
 
@@ -107,6 +107,59 @@ describe('unit-capture-refetch', function() {
         assert.deepEqual([re.candidates, re.byMethod], [1, { article: 1 }])
         const reAll = await refetchSources(deps, { apply: true, retry: 'all' })
         assert.deepEqual([reAll.candidates, reAll.byMethod], [2, { 'openalex-title': 1, article: 1 }])
+    })
+
+    it('收尾未完者:原文已由前次回溯另存而帳上沒有 archived 之結論 → 再執行只補清標記與記帳、不抓取,不論 retry;預演列出而不寫;非回溯所另存者、已有結論者不列', async () => {
+        // 規則:檔頭【收尾未完者】
+        const state = `${TMP}/state-finish`
+        const rec = (id, o = {}) => ({ id, status: 'noted', textFrom: 'article', url: `https://e.com/${id}`, title: '台股動量策略之長期實證研究', paraKeysNoText: true, ...o })
+        const docs = memStore([rec('f1'), rec('f2'), rec('f3'), rec('f4'), rec('f5', { textFrom: 'abstract', url: 'https://arxiv.org/abs/2301.00001' }), rec('f6', { textFrom: 'abstract', url: 'https://doi.org/10.1000/f6' }), rec('f7', { textFrom: 'abstract' })])
+        const saved = (id, textFrom) => ({ id, gz: packText(BODY('甲')), feedGz: '', textFrom, sha1: 'h' })
+        // f1 帳上無列、f2 記為另存失敗而原文在、f3 已有結論、f4 為瘦身所另存、f5～f7 為摘要類(依 arXiv 編號、DOI、題名重取者各一)
+        const docTexts = memStore([saved('f1', 'refetch:article'), saved('f2', 'refetch:article'), saved('f3', 'refetch:article'), saved('f4', 'article'), saved('f5', 'refetch:arxiv'), saved('f6', 'refetch:openalex'), saved('f7', 'refetch:openalex')])
+        fs.mkdirSync(state, { recursive: true })
+        fs.writeFileSync(`${state}/${REFETCH_LEDGER_FILE}`, [['f2', 'fetch-failed'], ['f3', 'archived']].map(([id, outcome]) => JSON.stringify({ at: 'T0', id, method: 'article', outcome })).join('\n') + '\n')
+        const calls = []
+        const refetch = Object.fromEntries(['arxiv', 'openalexDoi', 'openalexTitle', 'article'].map((k) => [k, async (x) => {
+            calls.push([k, x])
+            return new Map()
+        }]))
+        const deps = { stores: { docs, docTexts }, dirs: { state }, clock, settings: settingsOf({}), refetch }
+        const before = JSON.stringify([docs._dump(), docTexts._dump()])
+        const pre = await refetchSources(deps, {})
+        assert.deepEqual([pre.candidates, pre.finishing, pre.byMethod, pre.processed], [5, 5, { 'article': 2, 'arxiv': 1, 'openalex-doi': 1, 'openalex-title': 1 }, 0])
+        assert.equal(JSON.stringify([docs._dump(), docTexts._dump()]), before, '預演不寫')
+        assert.deepEqual((await refetchSources(deps, { methods: ['arxiv'] })).sample.map((s) => s.split('｜')[0]), ['f5'], '範圍之選項照用')
+        const texts = JSON.stringify(docTexts._dump())
+        const r = await refetchSources(deps, { apply: true })
+        assert.deepEqual([r.processed, r.finishing, r.outcomes, calls], [5, 5, { archived: 5 }, []], '不抓取')
+        assert.equal(JSON.stringify(docTexts._dump()), texts, '另存之原文不動')
+        assert.deepEqual(docs._dump().map((d) => [d.id, d.paraKeysNoText]), [['f1', null], ['f2', null], ['f3', true], ['f4', true], ['f5', null], ['f6', null], ['f7', null]])
+        const led = fs.readFileSync(`${state}/${REFETCH_LEDGER_FILE}`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).slice(2)
+        assert.deepEqual(led.map((x) => [x.id, x.method, x.outcome, x.why, x.chars]), Object.entries({ f1: 'article', f2: 'article', f5: 'arxiv', f6: 'openalex-doi', f7: 'openalex-title' }).map(([id, method]) => [id, method, 'archived', '前次已另存，補完收尾', BODY('甲').length]))
+        const again = await refetchSources(deps, { apply: true, retry: 'all' })
+        assert.deepEqual([again.candidates, again.finishing, again.processed, calls], [0, 0, 0, []])
+    })
+
+    it('清「無原文」標記以現值判斷:抓取期間該文件已不在者不另建一筆;標記已由他處清除者不重寫', async () => {
+        for (const gone of [true, false]) {
+            const docs = memStore([{ id: 'g1', status: 'noted', textFrom: 'article', url: 'https://e.com/g1', title: '台股動量策略之長期實證研究', paraKeysNoText: true }])
+            const writes = []
+            const patch = docs.patch
+            docs.patch = async (id, f) => {
+                writes.push(id)
+                return patch(id, f)
+            }
+            const refetch = {
+                article: async () => {
+                    if (gone) await docs.del('g1')
+                    else await patch('g1', { paraKeysNoText: null })
+                    return { ok: true, title: 'x', content: BODY('台股動量策略之長期實證研究') }
+                }
+            }
+            const r = await refetchSources({ stores: { docs, docTexts: memStore([]) }, dirs: { state: `${TMP}/state-gone-${gone}` }, clock, settings: settingsOf({ standards: { minTextChars: 300 } }), refetch }, { apply: true })
+            assert.deepEqual([r.outcomes, writes, docs._dump().length], [{ archived: 1 }, [], gone ? 0 : 1])
+        }
     })
 
     it('對象之定義:有筆記集合(stores.notes)時限於被筆記引用之 noted 文件;筆記集合可缺,缺時對象為全部無原文之 noted 文件(有原文者、非 noted 者不列),apply 照常另存', async () => {

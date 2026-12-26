@@ -23,6 +23,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { strOf as s, msOfTimeTZ, msOfTimeTZParam } from '../util/values.mjs'
 import { cutAtChar } from '../util/text.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /**
  * 登錄狀態之全集:open 未結案、resolved 已結案(條件成立後處置完成)、waived 已豁免(使用者裁示)
@@ -86,7 +87,7 @@ export function holdKey(object, oid, std) {
  */
 export async function putHold(store, h, nowIso) {
     need(store)
-    if (!isobj(h) || !isestr(h.object) || !isestr(h.oid) || !isestr(h.std)) throw new Error('putHold 需要 object、oid、std')
+    if (!isParamObj(h) || !isestr(h.object) || !isestr(h.oid) || !isestr(h.std)) throw new Error('putHold 需要 object、oid、std')
     if (!isestr(h.reason) || !isestr(h.next)) throw new Error(`putHold 需要原因與下一步：${holdKey(h.object, h.oid, h.std)}`)
     const owner = h.owner || 'pipeline'
     if (!HOLD_OWNERS.includes(owner)) throw new Error(`putHold 之負責者「${owner}」不在清單（${HOLD_OWNERS.join('、')}）`)
@@ -95,7 +96,7 @@ export async function putHold(store, h, nowIso) {
     const id = holdKey(h.object, h.oid, h.std)
     const cur = await store.get(id)
     const reopen = !cur || cur.status !== 'open'
-    const ctx = isobj(h.ctx) ? Object.fromEntries(Object.entries(h.ctx).map(([k, v]) => [k, s(v)])) : {}
+    const ctx = isParamObj(h.ctx) ? Object.fromEntries(Object.entries(h.ctx).map(([k, v]) => [k, s(v)])) : {}
     // 重開已結案／已豁免之登錄:前一段之處置(結案方式、豁免之裁示者與內容)存入 history,不被新登錄抹除(裁示須可追溯)
     const closed = cur && cur.status !== 'open'
         ? { status: cur.status, since: s(cur.since), at: s(cur.at), reason: s(cur.reason), ...(cur.resolvedAt ? { resolvedAt: s(cur.resolvedAt), how: s(cur.how) } : {}), ...(cur.waivedAt ? { waivedAt: s(cur.waivedAt), waivedBy: s(cur.waivedBy), ruling: s(cur.ruling) } : {}) }
@@ -343,7 +344,7 @@ export function holdDeadlineOf(nowIso, days) {
 export async function holdStockUnfixable(store, h, o = {}) {
     if (!isfun(store?.get)) throw new Error('未開 holds 集合，修不了之存量未登錄待判')
     // 於任何 await 之前取淺複本:驗的值即登錄的值
-    const hh = isobj(h) ? { ...h } : h
+    const hh = isParamObj(h) ? { ...h } : h
     // 期限先驗:下面先記帳列才登錄,登錄時才拒收會留下未發生之登錄之帳列
     msOfTimeTZParam(hh?.deadline, 'h.deadline', { E: RangeError })
     const key = holdKey(hh?.object, hh?.oid, hh?.std)

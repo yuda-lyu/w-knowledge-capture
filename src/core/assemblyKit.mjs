@@ -21,6 +21,10 @@
 // 【每輪序列】建目錄 → 日誌 → 啟動期警告 → 開工標記 → 開集合 → 管線(鎖、時間預算) → 未取得鎖即回 → 符合度掃描(回呼;逾時間預算略過、
 //   失敗只留 warn) → 執行摘要 run.json → 收尾鉤子(失敗只留 warn) → 關集合。收尾讀 run.json 時當輪的已存在;未取得鎖＝本輪未執行,
 //   不掃描、不寫摘要、不收尾(寫了會被外部巡檢當成一輪早夭的執行)。開工標記與執行摘要為附加產物,寫入失敗只留 warn。
+// 【集合之關閉時機】各段皆已落定者於每輪之末關閉。有逾時而仍在執行之階段者,集合留到其全部落定才關,與執行鎖之釋放同一時機(先關集合、後釋放鎖)——
+//   提早關閉,其後續寫入即落在已關閉之集合。落定由管道釋放執行鎖得知(子管道內之階段亦在內);未設執行鎖(cfg.lock 為 false)者看各段之 run 是否落定,
+//   子管道已返回而其內之階段仍在執行者無從得知,於該輪之末即關。永不落定者:run() 照常返回,同一行程之後續各輪因執行鎖而略過(各輪自開自關其集合),
+//   開著之集合不使行程留住。
 
 import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
@@ -32,10 +36,13 @@ import WOrmDefault from 'w-orm-lmdb/src/WOrmLmdb.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import { acquireLock, genClockTZ, oneline, createLogger } from './runnerPackage.mjs'
 import { given, checkKeys, msOfTimeTZParam } from './util/values.mjs'
+import { strictReader, funOf } from './captureOptions.mjs'
+import { errText } from './util/errText.mjs'
 import { promptSigText, promptSigsProblem } from './prompts.mjs'
 import { expandDirs } from './dirs.mjs'
 import { buildRunSummary, writeRunSummary, writeRunStart } from './ops/runSummary.mjs'
 import { createAiAdapter } from './ai/adapter.mjs'
+import { isParamObj } from './util/paramObj.mjs'
 
 /**
  * cfg.lmdb 之可用鍵
@@ -102,7 +109,7 @@ export { checkKeys }
  */
 export function resolveDirsCfg(workDir, dirsCfg, extra) {
     if (given(dirsCfg)) {
-        if (!isobj(dirsCfg)) throw new Error('cfg.dirs 須為物件 { 目錄鍵: 路徑 }')
+        if (!isParamObj(dirsCfg)) throw new Error('cfg.dirs 須為物件 { 目錄鍵: 路徑 }')
         checkKeys(dirsCfg, Object.keys(expandDirs(workDir, {}, extra)), 'cfg.dirs')
         for (const [k, v] of Object.entries(dirsCfg)) {
             if (!isestr(v)) throw new Error(`cfg.dirs.${k} 須為非空路徑字串`)
@@ -125,7 +132,7 @@ export function resolveDirsCfg(workDir, dirsCfg, extra) {
  * // => true
  */
 export function resolveClockCfg(clock, timeZone) {
-    if (given(clock) && !(isobj(clock) && isfun(clock.iso8) && isfun(clock.stamp8) && isfun(clock.date8))) {
+    if (given(clock) && !(isParamObj(clock) && isfun(clock.iso8) && isfun(clock.stamp8) && isfun(clock.date8))) {
         throw new Error('cfg.clock 須為時鐘物件（wsemi 之 genClockTZ 產物：iso8／stamp8／date8…）')
     }
     if (given(timeZone) && !isestr(timeZone)) throw new Error('cfg.timeZone 須為 IANA 時區字串（如 Asia/Taipei）')
@@ -165,7 +172,7 @@ export function resolvePromptsCfg(p, sigs) {
 
     if (!given(p)) return {}
     const keys = Object.keys(sigs)
-    if (!isobj(p)) throw new Error(`cfg.prompts 須為物件 { ${keys.map((k) => `${k}?`).join(', ')} }`)
+    if (!isParamObj(p)) throw new Error(`cfg.prompts 須為物件 { ${keys.map((k) => `${k}?`).join(', ')} }`)
     checkKeys(p, keys, 'cfg.prompts')
     const out = {}
     for (const k of keys) {
@@ -189,7 +196,7 @@ export function resolvePromptsCfg(p, sigs) {
  * // => 1
  */
 export function promptDomainConflicts(prompts, injected, ownerOf) {
-    if (!isobj(prompts) || !isobj(injected) || !isobj(ownerOf)) return []
+    if (!isParamObj(prompts) || !isParamObj(injected) || !isParamObj(ownerOf)) return []
     return Object.keys(prompts)
         .filter((p) => given(prompts[p]) && isestr(ownerOf[p]) && given(injected[ownerOf[p]]))
         .map((p) => `cfg.prompts.${p} 與 cfg.domains.${ownerOf[p]} 擇一：注入之 domain 整組置換內建者，提示詞覆寫對它不生效（要以內建者改提示詞，請只給 cfg.prompts；要整組置換，請把提示詞寫進注入之 domain）`)
@@ -214,12 +221,12 @@ export function promptDomainConflicts(prompts, injected, ownerOf) {
 export function mergeDomains(builtin, injected, o = {}) {
     if (!given(injected)) return builtin
     const keys = Object.keys(builtin)
-    if (!isobj(injected)) throw new Error(`cfg.domains 須為物件 { ${keys.map((k) => `${k}?`).join(', ')} }`)
+    if (!isParamObj(injected)) throw new Error(`cfg.domains 須為物件 { ${keys.map((k) => `${k}?`).join(', ')} }`)
     checkKeys(injected, keys, 'cfg.domains')
     const out = { ...builtin }
     for (const [k, d] of Object.entries(injected)) {
         if (!given(d)) continue
-        if (!isobj(d)) throw new Error(`cfg.domains.${k} 須為 domain 物件`)
+        if (!isParamObj(d)) throw new Error(`cfg.domains.${k} 須為 domain 物件`)
         const hint = `建議以 ${isestr(o?.factories?.[k]) ? o.factories[k] : '內建 domain 之工廠'} 之產物展開後覆寫`
         const optional = isarr(o?.optional?.[k]) ? o.optional[k] : []
         const missing = Object.keys(builtin[k]).filter((m) => !optional.includes(m)).filter((m) => (isfun(builtin[k][m]) ? !isfun(d[m]) : d[m] === undefined))
@@ -244,7 +251,7 @@ export function mergeDomains(builtin, injected, o = {}) {
  * // => ok
  */
 export function checkDataKeys(d, keys) {
-    if (isobj(d)) checkKeys(d, keys, 'cfg.data')
+    if (isParamObj(d)) checkKeys(d, keys, 'cfg.data')
 }
 
 /**
@@ -261,8 +268,8 @@ export function checkDataKeys(d, keys) {
 export function resolveDataCfg(d, o = {}) {
     const keys = isarr(o?.keys) && o.keys.length ? o.keys : ['vocab']
     if (!given(d)) d = {}
-    if (!isobj(d)) throw new Error(`cfg.data 須為物件 { ${keys.join(', ')} }`)
-    if (given(d.vocab) && !isobj(d.vocab)) throw new Error(`cfg.data.vocab 須為物件（詞彙覆寫${isestr(o?.vocabKeysOf) ? `，鍵見 ${o.vocabKeysOf}` : ''}）`)
+    if (!isParamObj(d)) throw new Error(`cfg.data 須為物件 { ${keys.join(', ')} }`)
+    if (given(d.vocab) && !isParamObj(d.vocab)) throw new Error(`cfg.data.vocab 須為物件（詞彙覆寫${isestr(o?.vocabKeysOf) ? `，鍵見 ${o.vocabKeysOf}` : ''}）`)
     return { vocab: d.vocab || null }
 }
 
@@ -291,7 +298,7 @@ export function checkStageConfig(stages, stageOpts, stageKeys) {
         if (!isarr(stages) || stages.length === 0) throw new Error('cfg.stages 須為非空陣列（子階段 { name, run(ctx) }）')
         const names = new Set()
         stages.forEach((st, i) => {
-            if (!isobj(st) || !isestr(st.name) || !isfun(st.run)) throw new Error(`cfg.stages[${i}] 須為 { name: 非空字串, run(ctx) }`)
+            if (!isParamObj(st) || !isestr(st.name) || !isfun(st.run)) throw new Error(`cfg.stages[${i}] 須為 { name: 非空字串, run(ctx) }`)
             // 物件 report 以子階段名為鍵,重名會互相覆蓋
             if (names.has(st.name)) throw new Error(`cfg.stages 有重複之子階段名：${st.name}`)
             names.add(st.name)
@@ -300,10 +307,10 @@ export function checkStageConfig(stages, stageOpts, stageKeys) {
         if (given(stageOpts)) throw new Error('cfg.stages（整組自訂子階段）與 cfg.stageOpts（內建子階段之 opt）擇一：自組子階段請直接對各子階段工廠傳 opt')
     }
     if (given(stageOpts)) {
-        if (!isobj(stageOpts)) throw new Error(`cfg.stageOpts 須為物件 { ${stageKeys.join(', ')} }`)
+        if (!isParamObj(stageOpts)) throw new Error(`cfg.stageOpts 須為物件 { ${stageKeys.join(', ')} }`)
         checkKeys(stageOpts, stageKeys, 'cfg.stageOpts')
         for (const [k, v] of Object.entries(stageOpts)) {
-            if (given(v) && !isobj(v)) throw new Error(`cfg.stageOpts.${k} 須為物件（該子階段工廠之 opt）`)
+            if (given(v) && !isParamObj(v)) throw new Error(`cfg.stageOpts.${k} 須為物件（該子階段工廠之 opt）`)
         }
     }
 }
@@ -324,14 +331,14 @@ export function checkOptionalCollections(optional) {
     if (!given(optional)) {
         return []
     }
-    if (!isobj(optional)) {
+    if (!isParamObj(optional)) {
         throw new Error('checkOptionalCollections 需要 { 集合對外名: { value, label } }')
     }
 
     const on = []
     for (const [key, o] of Object.entries(optional)) {
-        const v = isobj(o) ? o.value : undefined
-        const label = isobj(o) && isestr(o.label) ? o.label : key
+        const v = isParamObj(o) ? o.value : undefined
+        const label = isParamObj(o) && isestr(o.label) ? o.label : key
         if (given(v) && typeof v !== 'boolean' && !isestr(v)) {
             throw new Error(`cfg.${key} 須為 false（預設，不開${label}集合）、true（開 ${key} 集合）或${label}集合名字串`)
         }
@@ -361,32 +368,32 @@ export function checkOptionalCollections(optional) {
 export function resolveLmdbCfg(l, dirs, opt) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
     const keys = opt.keys
     if (!isarr(keys) || keys.length === 0 || !keys.every(isestr)) {
         throw new Error('resolveLmdbCfg 需要 opt.keys（集合之對外名陣列）')
     }
-    if (!isobj(dirs) || !isestr(dirs.db)) {
+    if (!isParamObj(dirs) || !isestr(dirs.db)) {
         throw new Error('resolveLmdbCfg 需要 dirs（含 db）')
     }
-    const defaults = isobj(opt.defaults) ? opt.defaults : {}
-    const optional = isobj(opt.optional) ? opt.optional : {}
+    const defaults = isParamObj(opt.defaults) ? opt.defaults : {}
+    const optional = isParamObj(opt.optional) ? opt.optional : {}
     for (const [what, o] of [['defaults', defaults], ['optional', optional]]) {
         const stray = Object.keys(o).filter((k) => !keys.includes(k))
         if (stray.length) throw new Error(`resolveLmdbCfg 之 opt.${what} 含 keys 以外之集合：${stray.join('、')}`)
     }
 
     if (!given(l)) l = {}
-    if (!isobj(l)) throw new Error('cfg.lmdb 須為物件 { WOrm?, path?, db?, cls? }')
+    if (!isParamObj(l)) throw new Error('cfg.lmdb 須為物件 { WOrm?, path?, db?, cls? }')
     checkKeys(l, LMDB_KEYS, 'cfg.lmdb')
     if (given(l.WOrm) && !isfun(l.WOrm)) throw new Error('cfg.lmdb.WOrm 須為 ORM 建構函數（w-orm-lmdb 之 WOrm 或相容實作）')
     for (const k of ['path', 'db']) {
         if (given(l[k]) && !isestr(l[k])) throw new Error(`cfg.lmdb.${k} 須為非空字串`)
     }
     if (given(l.cls)) {
-        if (!isobj(l.cls)) throw new Error('cfg.lmdb.cls 須為物件 { 對外名: 集合名 }')
+        if (!isParamObj(l.cls)) throw new Error('cfg.lmdb.cls 須為物件 { 對外名: 集合名 }')
         checkKeys(l.cls, keys, 'cfg.lmdb.cls')
         for (const [k, v] of Object.entries(l.cls)) {
             if (!isestr(v)) throw new Error(`cfg.lmdb.cls.${k} 須為非空字串（集合名）`)
@@ -395,7 +402,7 @@ export function resolveLmdbCfg(l, dirs, opt) {
     checkOptionalCollections(optional)
     const cls = { ...Object.fromEntries(keys.map((k) => [k, isestr(defaults[k]) ? defaults[k] : k])), ...(l.cls || {}) }
     for (const [key, o] of Object.entries(optional)) {
-        const v = isobj(o) ? o.value : undefined
+        const v = isParamObj(o) ? o.value : undefined
         if (!isestr(v)) continue
         const label = isestr(o.label) ? o.label : key
         if (isestr(l.cls?.[key]) && l.cls[key] !== v) throw new Error(`cfg.${key}（${v}）與 cfg.lmdb.cls.${key}（${l.cls[key]}）不一致：${label}集合名擇一給`)
@@ -421,8 +428,8 @@ export function resolveLmdbCfg(l, dirs, opt) {
 export function resolveLogFactory(logFactory, opt = {}) {
     if (given(logFactory) && !isfun(logFactory)) throw new Error('cfg.logFactory 須為函數 () => logger { info, warn, error }')
     if (isfun(logFactory)) return logFactory
-    const { dir, clock } = isobj(opt) ? opt : {}
-    if (!isestr(dir) || !isobj(clock)) throw new Error('resolveLogFactory 之預設日誌工廠需要 { dir, clock }')
+    const { dir, clock } = isParamObj(opt) ? opt : {}
+    if (!isestr(dir) || !isParamObj(clock)) throw new Error('resolveLogFactory 之預設日誌工廠需要 { dir, clock }')
     return () => createLogger('run', { dir, clock })
 }
 
@@ -482,12 +489,12 @@ function aiAdapterNeedOf(need, name) {
 export function checkAiAdapter(aiAdapter, opt = {}) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
     const need = aiAdapterNeedOf(opt.need, 'checkAiAdapter 之 opt.need')
 
-    if (given(aiAdapter) && !(isobj(aiAdapter) && need.every((k) => isfun(aiAdapter[k])))) {
+    if (given(aiAdapter) && !(isParamObj(aiAdapter) && need.every((k) => isfun(aiAdapter[k])))) {
         throw new Error(`cfg.aiAdapter 須為具 ${need.map((k) => (Object.prototype.hasOwnProperty.call(AI_ADAPTER_SIGS, k) ? AI_ADAPTER_SIGS[k] : k)).join('、')} 之物件`)
     }
 }
@@ -542,7 +549,7 @@ export function createRoundLog() {
  * // => 供應商能力：p 之 prompt 上限 100 字元，本輪有呼叫達 120 字元而改由遞補承接（未 spawn）
  */
 export function aiEventLoggersOf(roundLog, clock, opt = {}) {
-    const lang = isobj(opt) && isestr(opt.lang) ? opt.lang : 'zh-TW'
+    const lang = isParamObj(opt) && isestr(opt.lang) ? opt.lang : 'zh-TW'
     /**
      * 時刻(毫秒)→「時:分」(依時鐘之時區);非有限數、時區或語言代碼無效為 ?
      *
@@ -607,7 +614,7 @@ export const AI_OPTIONS_KEYS = Object.freeze(['providerPick', 'exes', 'persistSt
  * @param {Function} [p.createAdapter] 輸入調度層工廠(測試注入用)，預設 core/ai/adapter 之 createAiAdapter
  * @returns {Object} 回傳 AI 調度層
  * @throws {Error} p.need 形狀不合、p.options 給了而非物件或含不認得之鍵(cfg.aiOptions)、cfg.aiAdapter 給了而不具所需之函數、
- *   調度層建構失敗(見 createAiAdapter)、或給了 p.need 而內建調度層缺所需之函數時拋出
+ *   p.createAdapter 給了而非函數、調度層建構失敗(見 createAiAdapter)、或給了 p.need 而內建調度層缺所需之函數時拋出
  * @example
  * let roundLog = createRoundLog()
  * let ai = buildAiAdapter({ ai: resolveSettings({}).ai, workspace: './tmp/ai-workspace', clock: genClockTZ('Asia/Taipei'), roundLog })
@@ -628,20 +635,20 @@ export const AI_OPTIONS_KEYS = Object.freeze(['providerPick', 'exes', 'persistSt
 export function buildAiAdapter(p) {
 
     //check
-    if (!isobj(p)) {
+    if (!isParamObj(p)) {
         p = {}
     }
     const needGiven = given(p.need)
     const need = aiAdapterNeedOf(p.need, 'buildAiAdapter 之 p.need')
     // 安裝端之建構選項(cfg.aiOptions):形狀於此驗(注入 aiAdapter 時亦驗——打錯之鍵不得靜默接受),值之形狀由 createAiAdapter 驗
     const options = given(p.options) ? p.options : null
-    if (options !== null && !isobj(options)) throw new Error(`cfg.aiOptions 須為物件（內建調度層之建構選項：${AI_OPTIONS_KEYS.join('、')}）`)
+    if (options !== null && !isParamObj(options)) throw new Error(`cfg.aiOptions 須為物件（內建調度層之建構選項：${AI_OPTIONS_KEYS.join('、')}）`)
     if (options) checkKeys(options, AI_OPTIONS_KEYS, 'cfg.aiOptions')
 
     checkAiAdapter(p.aiAdapter, { need })
     if (given(p.aiAdapter)) return p.aiAdapter
-    const make = isfun(p.createAdapter) ? p.createAdapter : createAiAdapter
-    const extra = isobj(p.adapterOpt) ? p.adapterOpt : {}
+    const make = funOf(strictReader('buildAiAdapter', { createAdapter: p.createAdapter }, 'p'), 'createAdapter') || createAiAdapter // 替身給錯者不得改用內建(即真實之 AI 調度)
+    const extra = isParamObj(p.adapterOpt) ? p.adapterOpt : {}
     const loggers = aiEventLoggersOf(p.roundLog, p.clock, { lang: p.lang })
     /**
      * 事件回呼:呼叫端自帶者先呼叫(拋錯不外洩),再記當輪日誌
@@ -715,7 +722,7 @@ const PANEL_SEAT_KEYS = Object.freeze(['first', 'second', 'third'])
  * @returns {*} 回傳該值
  */
 function valueAtPath(obj, p) {
-    return String(p || '').split('.').filter(Boolean).reduce((o, k) => (isobj(o) ? o[k] : undefined), obj)
+    return String(p || '').split('.').filter(Boolean).reduce((o, k) => (isParamObj(o) ? o[k] : undefined), obj)
 }
 
 /**
@@ -731,7 +738,7 @@ function valueAtPath(obj, p) {
  * // => [ 'x' ] [ 'y' ]
  */
 export function featuresOnOf(features, settings, o = {}) {
-    const list = isarr(features) ? features.filter(isobj) : []
+    const list = isarr(features) ? features.filter(isParamObj) : []
     const forced = isarr(o?.enabled) ? new Set(o.enabled) : null
     return list.filter((f) => (forced ? forced.has(f.key) : (isfun(f.on) && f.on(settings) === true)))
 }
@@ -762,7 +769,7 @@ export function featureProblemsOf(features, settings, domain, o = {}) {
     for (const p of [...new Set(enabled.filter((f) => isestr(f.panel?.path)).map((f) => f.panel.path))]) {
         const fs = enabled.filter((f) => f.panel?.path === p)
         const panel = valueAtPath(settings, p)
-        const missing = PANEL_SEAT_KEYS.filter((k) => fs.some((f) => seatsOf(f).includes(k)) && !isobj(panel?.[k]))
+        const missing = PANEL_SEAT_KEYS.filter((k) => fs.some((f) => seatsOf(f).includes(k)) && !isParamObj(panel?.[k]))
         if (!missing.length) continue
         const by = fs.filter((f) => seatsOf(f).some((k) => missing.includes(k)))
         out.push(`${by.map((f) => f.what).join('、')}已啟用,但缺席位 ${missing.map((k) => `settings.${p}.${k}`).join('、')}`)
@@ -796,7 +803,7 @@ export function featureProblemsOf(features, settings, domain, o = {}) {
 export function createStoreOpener(lmdb, names) {
 
     //check
-    if (!isobj(lmdb) || !isfun(lmdb.WOrm) || !isestr(lmdb.path) || !isestr(lmdb.db) || !isobj(lmdb.cls)) {
+    if (!isParamObj(lmdb) || !isfun(lmdb.WOrm) || !isestr(lmdb.path) || !isestr(lmdb.db) || !isParamObj(lmdb.cls)) {
         throw new Error('createStoreOpener 需要 lmdb { WOrm, path, db, cls }（resolveLmdbCfg 之產物）')
     }
     if (!isarr(names) || names.length === 0 || !names.every(isestr)) {
@@ -830,13 +837,22 @@ export function createStoreOpener(lmdb, names) {
     }
 
     /**
-     * 關閉 openStores 開出之全部集合
+     * 關閉 openStores 開出之全部集合(逐一關閉;某一集合關閉失敗者續關其餘,最後彙整拋出)
      *
      * @param {Object} stores 輸入 openStores 之產物，未給視為{}
-     * @returns {Promise} 回傳 Promise，resolve 時代表全部集合皆已關閉
+     * @returns {Promise} 回傳 Promise，resolve 時代表全部集合皆已關閉；任一關閉失敗者 reject AggregateError(訊息列出集合名與原因，原錯誤在 errors)
      */
     const closeStores = async (stores) => {
-        for (const s of Object.values(stores || {})) await s.close()
+        const fails = []
+        for (const [name, s] of Object.entries(stores || {})) {
+            try {
+                await s.close()
+            }
+            catch (e) {
+                fails.push([name, e])
+            }
+        }
+        if (fails.length) throw new AggregateError(fails.map(([, e]) => e), `集合關閉失敗：${fails.map(([name, e]) => `${name}（${oneline(errText(e), 160)}）`).join('、')}`)
     }
 
     return { openStores, closeStores }
@@ -886,7 +902,7 @@ export function pipelineNameOf(name, builtin) {
  * @param {Array} [p.startupWarnings=[]] 輸入啟動期警告(每輪開頭以「啟動期檢核：」記入;每輪讀同一陣列)
  * @param {Object} p.runtime 輸入執行期生效值(core/runtime 之 resolveRuntime 產物;取 deadlineMs、lockStaleMs、lockFile、scheduleLimitMin、limitMin)
  * @param {Function} p.openStores 輸入開集合 () => stores
- * @param {Function} p.closeStores 輸入關集合 async (stores) => undefined
+ * @param {Function} p.closeStores 輸入關集合 async (stores) => undefined(有逾時而仍在執行之階段者,落定後才呼叫;檔頭【集合之關閉時機】)
  * @param {Function} p.buildDeps 輸入每輪依賴 (stores, log) => deps(只放可列舉之普通屬性)
  * @param {Array} p.stages 輸入管線之段(各為 { name, run(ctx) };每輪以同一組建管線)
  * @param {Object} [p.ai] 輸入 AI 調度層(執行摘要取其 aiUsageToday／health／drainStats)
@@ -907,20 +923,20 @@ export function pipelineNameOf(name, builtin) {
 export function createRoundRunner(p) {
 
     //check
-    if (!isobj(p)) {
+    if (!isParamObj(p)) {
         p = {}
     }
     const { name, dirs, clock, mkLog, runtime, openStores, closeStores, buildDeps, ai, roundLog } = p
     if (!isestr(name)) {
         throw new Error('createRoundRunner 需要 name（管線名）')
     }
-    if (!isobj(dirs) || !isestr(dirs.log)) {
+    if (!isParamObj(dirs) || !isestr(dirs.log)) {
         throw new Error('createRoundRunner 需要 dirs（含 log）')
     }
-    if (!isobj(clock) || !isfun(clock.iso8) || !isfun(clock.stamp8)) {
+    if (!isParamObj(clock) || !isfun(clock.iso8) || !isfun(clock.stamp8)) {
         throw new Error('createRoundRunner 需要 clock（時鐘物件）')
     }
-    if (!isobj(runtime)) {
+    if (!isParamObj(runtime)) {
         throw new Error('createRoundRunner 需要 runtime（resolveRuntime 之產物）')
     }
     for (const [k, f] of Object.entries({ mkLog, openStores, closeStores, buildDeps })) {
@@ -930,7 +946,7 @@ export function createRoundRunner(p) {
         throw new Error('createRoundRunner 需要 stages（管線之段陣列）')
     }
     const scan = given(p.scan) ? p.scan : null
-    if (scan && !(isobj(scan) && isfun(scan.audit) && isfun(scan.countsOf) && (isfun(scan.enabled) || typeof scan.enabled === 'boolean'))) {
+    if (scan && !(isParamObj(scan) && isfun(scan.audit) && isfun(scan.countsOf) && (isfun(scan.enabled) || typeof scan.enabled === 'boolean'))) {
         throw new Error('createRoundRunner 之 scan 須為 { enabled:布林值或 () => 布林值, audit:async ({ stores, deps, log }) => 掃描結果, countsOf:(掃描結果, { at, ms }) => 計數摘要 }')
     }
     if (given(p.afterRun) && !isfun(p.afterRun)) {
@@ -974,7 +990,7 @@ export function createRoundRunner(p) {
             return (isfun(scan.enabled) ? scan.enabled() : scan.enabled) === true
         }
         catch (e) {
-            log.warn(`符合度掃描失敗：${oneline(e?.message, 200)}（本輪不列違反數）`)
+            log.warn(`符合度掃描失敗：${oneline(errText(e), 200)}（本輪不列違反數）`)
             return false
         }
     }
@@ -990,7 +1006,7 @@ export function createRoundRunner(p) {
      * @param {String} stamp 輸入本輪 stamp
      * @returns {Array} 回傳包裝後之新階段陣列
      */
-    const stampedStagesOf = (list, stamp) => list.map((st) => {
+    const stampedStagesOf = (list, stamp, onRun) => list.map((st) => {
         if (st === null || typeof st !== 'object' || !isfun(st.run)) return st
         const { run, when } = st
         return {
@@ -1001,10 +1017,61 @@ export function createRoundRunner(p) {
             },
             run: function(ctx, ...rest) {
                 ctx.stamp = stamp
-                return run.call(this, ctx, ...rest)
+                return onRun(run.call(this, ctx, ...rest))
             },
         }
     })
+
+    /**
+     * 本輪集合之關閉(檔頭【集合之關閉時機】)
+     *
+     * @param {Object} stores 輸入本輪之集合
+     * @param {Object} log 輸入當輪日誌
+     * @returns {Object} 回傳 { onRun:(階段之 run 之回傳值)=>同值(登記其落定), lock:Function|undefined(交管道之執行鎖),
+     *   end:async (report)=>void(本輪之末;關閉失敗即拋) }
+     */
+    const createStoreCloser = (stores, log) => {
+        const running = new Set() // 尚未落定之各段(未設執行鎖時用)
+        let released = false // 管道已釋放執行鎖(全部落定)
+        let over = false // 本輪已結束,集合留待落定
+        const closeLate = async () => {
+            try {
+                await closeStores(stores)
+            }
+            catch (e) {
+                log.error?.(`逾時之階段落定後關閉集合失敗：${oneline(errText(e), 200)}`)
+            }
+        }
+        return {
+            onRun: (r) => {
+                const pm = Promise.resolve(r)
+                const off = () => running.delete(pm)
+                running.add(pm)
+                pm.then(off, off)
+                return r
+            },
+            lock: lockFile
+                ? async () => {
+                    const got = await acquireLock(lockFile, { staleMs: lockStaleMs })
+                    if (!got.ok) return got
+                    return {
+                        ...got,
+                        release: async () => {
+                            released = true
+                            if (over) await closeLate()
+                            return got.release()
+                        }
+                    }
+                }
+                : undefined,
+            end: async (report) => {
+                const late = report?.unsettled?.length > 0 && (lockFile ? !released : running.size > 0)
+                if (!late) return closeStores(stores)
+                over = true
+                if (!lockFile) Promise.allSettled([...running]).then(closeLate)
+            },
+        }
+    }
 
     return async () => {
         for (const d of Object.values(dirs)) fsCreateFolder(d)
@@ -1022,6 +1089,8 @@ export function createRoundRunner(p) {
             })
             if (!startFile) log.warn?.('開工標記（run.start.json）寫入失敗——外部巡檢對本輪退用其他判界來源')
             const stores = openStores()
+            const closer = createStoreCloser(stores, log)
+            let report
             try {
                 const deps = buildDeps(stores, log)
                 const root = W.definePipeline({
@@ -1029,13 +1098,13 @@ export function createRoundRunner(p) {
                     log,
                     onError: 'continue',
                     deadlineMs,
-                    lock: lockFile ? () => acquireLock(lockFile, { staleMs: lockStaleMs }) : undefined,
+                    lock: closer.lock,
                     deps,
-                    stages: stampedStagesOf(stages, stamp),
+                    stages: stampedStagesOf(stages, stamp, closer.onRun),
                 })
                 const startedAt = clock.iso8()
                 const t0Run = Date.now()
-                const report = await W.runPipeline(root, { log })
+                report = await W.runPipeline(root, { log })
                 // 未取得鎖＝本輪未執行(上一輪仍在跑):不掃描、不寫摘要、不收尾——寫了會被當成一輪早夭的執行。
                 //   因系統錯誤(讀不到或建不起鎖檔)而未取得鎖者亦走此路,不入摘要,由日誌之須見字樣呈現(logContract 之 CORE_LOG_MUST_SEE)
                 if (report.lockSkipped) return report
@@ -1052,7 +1121,7 @@ export function createRoundRunner(p) {
                             log.info(`符合度掃描（${((Date.now() - t0) / 1000).toFixed(1)}s）：${bad.length ? `違反 ${bad.map(([id, c]) => `${id} ${c.violation}`).join('、')}` : '各確定性標準皆無違反'}`)
                         }
                         catch (e) {
-                            log.warn(`符合度掃描失敗：${oneline(e?.message, 200)}（本輪不列違反數）`)
+                            log.warn(`符合度掃描失敗：${oneline(errText(e), 200)}（本輪不列違反數）`)
                         }
                     }
                 }
@@ -1077,14 +1146,14 @@ export function createRoundRunner(p) {
                         else log.info(`收尾完成（${sec}s）`)
                     }
                     catch (e) {
-                        report.afterRun = { ok: false, error: oneline(e?.message, 200) }
-                        log.warn(`收尾鉤子拋錯：${oneline(e?.message, 200)}`)
+                        report.afterRun = { ok: false, error: oneline(errText(e), 200) }
+                        log.warn(`收尾鉤子拋錯：${oneline(errText(e), 200)}`)
                     }
                 }
                 return report
             }
             finally {
-                await closeStores(stores)
+                await closer.end(report)
             }
         }
         finally {
@@ -1121,16 +1190,16 @@ export function createRoundRunner(p) {
 export function assemblyInfoOf(p) {
 
     //check
-    if (!isobj(p)) {
+    if (!isParamObj(p)) {
         p = {}
     }
-    const extra = isobj(p.extra) ? p.extra : {}
+    const extra = isParamObj(p.extra) ? p.extra : {}
     const clash = Object.keys(extra).filter((k) => INFO_COMMON_KEYS.includes(k))
     if (clash.length) {
         throw new Error(`assemblyInfoOf 之 extra 不可與共同欄同名：${clash.join('、')}`)
     }
 
-    const runtime = isobj(p.runtime) ? p.runtime : {}
+    const runtime = isParamObj(p.runtime) ? p.runtime : {}
     const { envFile, aiWorkspace, lockFile } = runtime
     return {
         dirs: p.dirs,

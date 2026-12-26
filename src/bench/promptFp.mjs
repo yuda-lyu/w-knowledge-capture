@@ -13,7 +13,7 @@
 // 【成本】planBench 不呼叫 AI:讀角色之內建題組檔、驗題組、逐頁組提示詞、取雜湊——實測內建與下游共 10 個角色
 //   (15～16 案)各約 3～27 ms(再次 1～12 ms),每輪每角色一次,相對 AI 呼叫可忽略。
 // 【無題組者回 null】角色未宣告內建題組(casesFile)者無從算起,回 null,呼叫端省略 promptFp 欄(makeProduced 視 null 為未給)。
-// 【算不出者回 null】題組檔讀不到、題組不合格、提示詞組不出等:回 null 並經 onFail 告知一次,同輪不重試——指紋是附記,
+// 【算不出者回 null】題組檔讀不到、題組不合格、提示詞組不出、角色之 promptOf 回傳 Promise(本函數為同步取用)等:回 null 並經 onFail 告知一次,同輪不重試——指紋是附記,
 //   不得因它算不出而拖垮寫入;但不靜默(呼叫端應把 onFail 接到日誌)。
 // 【dist(UMD)下】內建題組檔(src/bench/cases/*.json)不在打包產物旁,角色之 casesFile 指向 dist 旁不存在之路徑:
 //   經 UMD 取用時內建角色之指紋回 null(onFail 告知題組檔讀取失敗);要有指紋須由 src 取用(深層路徑),或角色之題組檔隨自身套件發布。
@@ -22,10 +22,10 @@
 // 【快取鍵】角色物件(defineBenchRole 之產物須為常駐物件才命中;傳入尚未定義之角色定義物件時每次皆重算)＋詞彙與角色參數之穩定序列化
 //   (鍵序無關;undefined 值視同無此鍵)。含函數、符號、BigInt、非有限數或非一般物件之值,無法序列化成鍵,該次不快取(每次重算,但仍正確)。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { planBench, defineBenchRole } from './benchKit.mjs'
+import { isParamObj } from '../core/captureOptions.mjs'
 
 /**
  * 穩定序列化(物件鍵排序;undefined 值視同無此鍵)
@@ -96,7 +96,7 @@ function stableKeyOf(v) {
 export function createPromptFpCache(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
     const onFail = isfun(opt.onFail) ? opt.onFail : null
@@ -114,11 +114,11 @@ export function createPromptFpCache(opt = {}) {
         catch {
             throw new Error('invalid role: must be a bench role (defineBenchRole product or definition)')
         }
-        if (!isobj(o)) {
+        if (!isParamObj(o)) {
             o = {}
         }
-        const vocab = isobj(o.vocab) ? o.vocab : undefined
-        const roleOpt = isobj(o.roleOpt) ? o.roleOpt : undefined
+        const vocab = isParamObj(o.vocab) ? o.vocab : undefined
+        const roleOpt = isParamObj(o.roleOpt) ? o.roleOpt : undefined
 
         // 無內建題組:無從算起(常態,非失敗)
         if (!r.casesFile) return null
@@ -129,7 +129,12 @@ export function createPromptFpCache(opt = {}) {
 
         let fp = null
         try {
-            fp = planBench(r, { ...(vocab ? { vocab } : {}), ...(roleOpt ? { roleOpt } : {}) }).promptFp
+            const plan = planBench(r, { ...(vocab ? { vocab } : {}), ...(roleOpt ? { roleOpt } : {}) })
+            if (isfun(plan.then)) {
+                plan.then(() => {}, () => {}) // 不取其結果;其失敗不得成為未處理之拒絕
+                throw new Error('角色之提示詞為非同步組出，指紋須同步取得')
+            }
+            fp = plan.promptFp
         }
         catch (e) {
             fp = null

@@ -8,13 +8,14 @@
 //   runAreaBenchCli(與套件入口同一實體),故可與其他公開模組一樣被載入檢查,不必列為例外。
 
 import { isDirectRun } from '../core/util/cli.mjs'
+import { errText } from '../core/util/errText.mjs'
 import { runAreaBenchCli, AREA_BENCH_USAGE } from './areaBench.mjs'
 
 export { runAreaBenchCli }
 
 if (isDirectRun(import.meta.url)) {
     runAreaBenchCli(process.argv.slice(2)).catch((e) => {
-        console.error(`領域發現 AI 能力評分失敗：${e?.message || e}\n${AREA_BENCH_USAGE}`)
+        console.error(`領域發現 AI 能力評分失敗：${errText(e)}\n${AREA_BENCH_USAGE}`)
         process.exitCode = 1
     })
 }

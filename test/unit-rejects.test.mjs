@@ -346,8 +346,9 @@ describe('unit-rejects', function() {
             assert.deepEqual(cut.rows.map((x) => x.id), ['dead-final', 'c-failed', 'dead-lastclass'], '截斷取最新者')
             assert.deepEqual(cut.counts, full.counts)
             assert.deepEqual(cut.pending, full.pending)
-            // 約定:limit 非正整數 → 不限(同 refetchSources 之 limit 慣例)
-            for (const bad of [0, -1, 1.5, 'x', undefined]) assert.equal((await list({ limit: bad })).rows.length, 25, `limit=${bad}`)
+            // 約定:limit 未給 → 不限;給了而非正整數 → 拋(同 refetchSources 之 limit)
+            for (const none of [undefined, null]) assert.equal((await list({ limit: none })).rows.length, 25, `limit=${none}`)
+            for (const bad of [0, -1, 1.5, 'x']) await assert.rejects(() => list({ limit: bad }), /^Error: invalid opt\.limit: must be a positive integer$/, `limit=${bad}`)
             // 規則:pending(待辦總表,不受篩選影響)
             const filtered = await list({ status: ['dead'], class: ['http-final'], host: 'nowhere.test', since: T(0.1), limit: 1 })
             assert.deepEqual(filtered.rows, [])
@@ -357,13 +358,13 @@ describe('unit-rejects', function() {
 
         it('錯誤輸入拋錯而不靜默放寬:未知物件、所需集合缺、since 無法解析、host 無效、stores 非物件', async () => {
             // 約定:錯誤輸入一律拋錯——靜默忽略會讓篩選丟失而範圍放寬(同 reviveDeadDocs 之嚴格解析原則)
-            await assert.rejects(() => list({ objects: ['bogus'] }), /未知物件「bogus」/)
+            await assert.rejects(() => list({ objects: ['bogus'] }), /^Error: invalid opt\.objects\[0\]: must be one of 'docs', /)
             await assert.rejects(() => rejectListOf({ docs: memStore([]) }, { objects: ['sources'] }), /需要 stores\.sources/)
             await assert.rejects(() => rejectListOf({}, { objects: ['clues'] }), /需要 stores\.frontier/)
             await assert.rejects(() => rejectListOf({}, { objects: ['areas'] }), /需要 stores\.areas/)
             await assert.rejects(() => rejectListOf({}, { objects: ['docs'] }), /需要 stores\.docs/)
             await assert.rejects(() => list({ since: 'garbage' }), /^Error: invalid opt\.since: must be a time string with timezone/)
-            await assert.rejects(() => list({ host: '*.' }), /host 須為主機名/)
+            await assert.rejects(() => list({ host: '*.' }), /^Error: invalid opt\.host: must be a host name/)
             await assert.rejects(() => rejectListOf(null, {}), /需要 stores 物件/)
         })
     })
@@ -422,7 +423,8 @@ describe('unit-rejects', function() {
 
         it('回溯帳不存在(或未給路徑)即略過:無 refetch 列、待辦為空;不因此拋錯、不建立檔案', async () => {
             const missing = `${TMP}/nostate/refetch-sources.jsonl`
-            for (const ledgerFile of [missing, undefined, '']) {
+            await assert.rejects(() => rejectListOf(stores(), { objects: ['refetch'], ledgerFile: '', nowMs: NOW_MS }), /^Error: invalid opt\.ledgerFile: must be a non-empty string$/, '路徑變數為空者不得當成沒有帳')
+            for (const ledgerFile of [missing, undefined, null]) {
                 const r = await rejectListOf(stores(), { objects: ['refetch'], ledgerFile, nowMs: NOW_MS })
                 assert.deepEqual([r.rows, r.counts, r.pending.refetch], [[], {}, { total: 0, byOutcome: {} }])
             }

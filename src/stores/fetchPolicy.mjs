@@ -17,6 +17,7 @@
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import { isTargetReplyCode } from '../core/util/httpCode.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /** HTTP 狀態:決定性失敗(一輪即終態) */
 export const FINAL_HTTP_CODES = [400, 402, 404, 405, 406, 410, 414, 451]
@@ -100,7 +101,7 @@ export function isPdfUrl(url) {
  * // => [ 'curl', 'playwright' ]
  */
 export function ladderFor(cls, opt = {}) {
-    if (!isobj(opt)) opt = {}
+    if (!isParamObj(opt)) opt = {}
     const base = BROWSER_CLASS_LADDER[cls] || []
     const steps = opt.camofoxEnabled === false ? base.filter((s) => s !== 'camofox') : [...base]
     if (!steps.length) return []
@@ -201,7 +202,7 @@ export function refetchSkipOf(doc) {
  * // => [ 'curl' ]
  */
 export function refetchRequestOf(doc, o = {}) {
-    if (!isobj(o)) o = {}
+    if (!isParamObj(o)) o = {}
     if (!browserQueueOn(o.capture)) return null
     const skip = refetchSkipOf(doc)
     if (!isarr(skip)) return null

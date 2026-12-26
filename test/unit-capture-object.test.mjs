@@ -50,12 +50,13 @@ describe('unit-capture-object', function() {
             assert.equal(o.onError, 'continue')
         })
 
-        it('opt 非物件(null/字串/數字/陣列)→ 視為{},回傳零參數之預設階段物件(不拋錯);opt 為有效物件 → name 覆寫仍生效', () => {
-            for (const bogus of [null, 'bogus', 42, [1, 2]]) {
-                const o = createCaptureObject(bogus)
+        it('opt 未給(undefined、null)→ 零參數之預設階段物件;給了而非一般物件(字串/數字/陣列)→ 建構時即拋(否則全部之鍵皆視為未給);有效物件 → name 覆寫仍生效', () => {
+            for (const none of [undefined, null]) {
+                const o = createCaptureObject(none)
                 assert.equal(o.name, '抓取')
                 assert.equal(o.onError, 'continue')
             }
+            for (const bogus of ['bogus', 42, [1, 2]]) assert.throws(() => createCaptureObject(bogus), /^Error: invalid opt: must be a readable object$/)
             assert.equal(createCaptureObject({ name: 'x1' }).name, 'x1')
         })
 
@@ -246,6 +247,84 @@ describe('unit-capture-object', function() {
             assert.deepEqual([warns.length, warns.some((m) => m.includes('secret-value'))], [3, false])
             await assert.rejects(() => runSubStages([st('hard', () => 1, { onError: 'abort' })], ctx), /^MwContractError: invalid return value of subStage\[hard\]\.when: must be a boolean$/)
             assert.deepEqual(ran, ['asyncYes', 'last'])
+        })
+
+        it('runSubStages:signal 已中止者其後之子階段一律不開工(when 亦不呼叫;等待 when 之期間中止者亦同),report 為 { detail:{ aborted:true } }、記一行 WARN;執行中者照其自身收工;未中止、未給 signal 或 always 之管道(signal 未中止)照常', async () => {
+            // 規則:captureObject 檔頭【已中止即不再開工】
+            const warns = []
+            const ctx = { deps: {}, log: { ...nullLogger(), warn: (m) => warns.push(m) } }
+            const ran = []
+            const ac = new AbortController()
+            const idle = stdReport({ detail: { aborted: true }, summary: '已中止，未開工' })
+            const st = (name, extra = {}) => ({
+                name,
+                run: async () => {
+                    ran.push(name)
+                    return stdReport({ stats: { in: 1 } })
+                },
+                ...extra,
+            })
+            const reports = await runSubStages([
+                st('a'),
+                {
+                    name: 'b',
+                    run: async (c, o) => {
+                        ran.push('b')
+                        ac.abort()
+                        return stdReport({ detail: { saw: o.signal.aborted } })
+                    }
+                },
+                st('c', {
+                    when: () => {
+                        ran.push('when c')
+                        return true
+                    }
+                }),
+                st('off', { enabled: false }),
+                st('hard', { onError: 'abort' }),
+            ], ctx, { signal: ac.signal })
+            assert.deepEqual(ran, ['a', 'b'])
+            assert.deepEqual([reports.c, reports.hard, reports.off.detail, reports.b.detail], [idle, idle, { disabled: true }, { saw: true }])
+            assert.deepEqual(warns, ['已中止，未開工之子階段：c、hard'])
+            // 等待 when 之期間中止
+            const ac2 = new AbortController()
+            const r2 = await runSubStages([st('w', {
+                when: async () => {
+                    ac2.abort()
+                    return true
+                }
+            })], ctx, { signal: ac2.signal })
+            assert.deepEqual([ran, r2.w], [['a', 'b'], idle])
+            // 對照
+            for (const o of [undefined, null, {}, { signal: undefined }, { signal: new AbortController().signal }]) {
+                assert.deepEqual(Object.values(await runSubStages([st('x')], ctx, o)).map((r) => r.stats.in), [1])
+            }
+        })
+
+        it('抓取物件:中止後未開工之子階段見於 report 與摘要——不用固定格式(其數字不存在),列「已中止，未開工」,不計入完成段數', async () => {
+            const ac = new AbortController()
+            const mkObj = (abortAt) => createCaptureObject({
+                stages: CAPTURE_STAGE_KEYS.map((name) => ({
+                    name,
+                    run: async () => {
+                        if (name === abortAt) ac.abort()
+                        return stdReport({ stats: { in: 1 }, detail: { sourcesTried: 1, newDocs: 1, filled: 1, aggregated: 0, dead: 0, picked: 0, newSources: 0 } })
+                    }
+                })),
+            })
+            const r = await mkObj('listFetch').run({ deps: {}, log: nullLogger() }, { signal: ac.signal })
+            assert.equal(r.summary, '3/7 段完成（in 3、out 0、fail 0）｜已中止，未開工：detailFetch、docMaintain、expand、areas')
+            assert.deepEqual([r.ok, r.detail.areas.detail], [true, { aborted: true }])
+            let called = 0
+            const idle = stdReport({ detail: { aborted: true } })
+            const fixed = () => {
+                called++
+                return 'FIXED'
+            }
+            assert.equal(summaryOf({ a: stdReport({ stats: { fail: 2 } }), b: idle }, fixed), '1/2 段完成（in 0、out 0、fail 2）｜失敗 2｜已中止，未開工：b')
+            assert.equal(summaryOf({ a: stdReport({ ok: false }), b: idle }, fixed), '0/2 段完成（in 0、out 0、fail 0）｜失敗：a｜已中止，未開工：b')
+            assert.equal(called, 0)
+            assert.equal(captureSummaryOf({ listFetch: idle, detailFetch: stdReport({ detail: { filled: 1 } }) }), '')
         })
 
         it('每個內建子階段皆收 opt.<子階段名>.enabled:false 與 when(ctx)(工廠以 stageFields 組契約欄位):停用者 report 為 { disabled:true }、不執行;when 不合者不入 report;輪抓停用時摘要退用通用格式(不印 undefined)', async () => {

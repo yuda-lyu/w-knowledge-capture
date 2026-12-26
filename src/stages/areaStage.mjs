@@ -22,18 +22,23 @@ import path from 'path'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import fetchWebByCurl from 'w-fetch-web/src/fetchWebByCurl.mjs'
 import { stdReport, rejectChainOpts, stageFields } from '../core/kernel.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
 import { stageReserveFnOf, stageReserveGateOf, captureCallMsOf, reserveNoteOf } from '../core/util/stageReserve.mjs'
 import { sha1, cutAtChar } from '../core/util/text.mjs'
+import { errText } from '../core/util/errText.mjs'
 import { ensureSeedSources } from '../stores/sourcePolicy.mjs'
 import { AREA_META_ID, areaIdOf, syncAreaSources, pickAreaCandidates, areaQualityCfgOf, reviewAutoAreas, reprobeAutoAreas, reopenArea, activeAreaCount, renderAreasMd } from '../stores/areaPolicy.mjs'
 import { createAreaDomain } from '../domain/areaDomain.mjs'
 import { openAlexGet, openAlexAuthOf, isOpenAlexQuota, OPENALEX_QUOTA_MESSAGE } from '../fetchers/openAlexNet.mjs'
 import { scriptOf } from '../core/locale.mjs'
 import { netDownAtStart } from '../core/util/netGuard.mjs'
+import { strictReader, boolOf, funOf } from '../core/captureOptions.mjs'
+import { readSettings } from '../core/settingsUse.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /** 發現所需之整輪剩餘時間下限(保護後段;與組裝者注入之保留並存,見檔頭【時間】) */
 export const AREA_MIN_REMAINING_MS = 25 * 60_000
@@ -45,6 +50,8 @@ export const DISCOVER_RETRY_MS = 3 * 3_600_000
 const VALIDATE_TIMEOUT_MS = 15_000
 /** 一次候選驗證之最壞耗時(毫秒;保留 > 0 時驗證迴圈每個候選前之開工門檻):逾時 × 2 次嘗試(maxRetries 1)＋重試等待 5 秒 */
 const AREA_VALIDATE_STEP_MS = 2 * VALIDATE_TIMEOUT_MS + 5_000
+/** validateAreaQuery 所用之設定(core/settingsUse;領域段用內建驗證者於開工時一併先驗) */
+const VALIDATE_USES = Object.freeze({ 'services.openAlex': { base: 'str', mailto: 'str' }, 'areas': { openAlexFields: 'str' }, 'discover': { minHits: 'num0' } })
 
 /**
  * 寫領域清單之投影 <dirs.knowledge>/areas.md(唯一寫法:領域子階段每輪末與領域維運工具〔暫停／恢復後重繪〕共用;投影可由資料庫重建)
@@ -69,7 +76,7 @@ export async function writeAreasProjection(stores, dirs, opt = {}) {
     const sourcesById = new Map((await stores.sources.select({ kind: 'grid' })).map((s) => [s.id, s]))
     fsCreateFolder(dirs.knowledge)
     const file = path.resolve(dirs.knowledge, 'areas.md')
-    fs.writeFileSync(file, renderAreasMd(areas, sourcesById, { nowIso: isobj(opt) ? opt.nowIso : undefined }), 'utf8')
+    fs.writeFileSync(file, renderAreasMd(areas, sourcesById, { nowIso: isParamObj(opt) ? opt.nowIso : undefined }), 'utf8')
     return { file, areas, sourcesById }
 }
 
@@ -84,6 +91,7 @@ export async function writeAreasProjection(stores, dirs, opt = {}) {
  * @param {Object} [opt.openAlexAuth] 輸入 OpenAlex 金鑰載體(createOpenAlexAuth 之產物)，優先於 ctx.deps.openAlexAuth；皆未給則不帶金鑰
  * @returns {Promise} 回傳 Promise，resolve 回傳 { ok, count, abstracts, overlap, reason }；OpenAlex 呼叫失敗或回應格式不符時另帶 transient:true(暫時性失敗，不應冷卻)；
  *   OpenAlex 回 429 時 reason 為固定訊息 OPENALEX_QUOTA_MESSAGE 並另帶 quota:true
+ * @throws {Error} opt 非物件、opt.fetchWebByCurl 給了而非函數時拋出(當成未給即對外請求)
  * @example
  * // 以替身抓取函數回傳 8 筆皆有摘要之結果(不連網)
  * let words = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`w${i}`, [i]]))
@@ -106,11 +114,12 @@ export async function writeAreasProjection(stores, dirs, opt = {}) {
  * // => false OpenAlex 驗證失敗：HTTP 503 true
  */
 export async function validateAreaQuery(query, ctx, opt = {}) {
-    const cap = ctx.deps.settings.capture
-    const fetchFn = typeof opt.fetchWebByCurl === 'function' ? opt.fetchWebByCurl : fetchWebByCurl
-    const oa = cap.services.openAlex
+    const use = readSettings('validateAreaQuery', ctx.deps.settings, VALIDATE_USES) // 計數門檻於對外請求之後才用,故先驗
+    const fetchFn = funOf(strictReader('validateAreaQuery', opt), 'fetchWebByCurl') || fetchWebByCurl
+    opt = opt ?? {}
+    const oa = use['services.openAlex']
     const base = String(oa.base || 'https://api.openalex.org').replace(/\/+$/, '')
-    const fields = String(cap.areas.openAlexFields || '').trim()
+    const fields = String(use.areas.openAlexFields || '').trim()
     const mailto = oa.mailto ? `&mailto=${encodeURIComponent(oa.mailto)}` : ''
     const u = `${base}/works?search=${encodeURIComponent(query)}&per-page=8&select=id,doi,primary_location,abstract_inverted_index` +
         (fields ? `&filter=${encodeURIComponent(`primary_topic.field.id:${fields}`)}` : '') + mailto
@@ -126,7 +135,7 @@ export async function validateAreaQuery(query, ctx, opt = {}) {
     catch {
         return { ok: false, count: 0, abstracts: 0, overlap: 0, reason: 'OpenAlex 回應非 JSON', transient: true }
     }
-    if (!isobj(j) || !isarr(j.results) || !Number.isFinite(Number(j.meta?.count))) return { ok: false, count: 0, abstracts: 0, overlap: 0, reason: 'OpenAlex 回應缺 results／meta.count', transient: true }
+    if (!isobj(j) || !isarr(j.results) || !iseint(j.meta?.count, { use: 'count' })) return { ok: false, count: 0, abstracts: 0, overlap: 0, reason: 'OpenAlex 回應缺 results／meta.count', transient: true }
     const count = Number(j.meta.count)
     const abstracts = j.results.filter((p) => isobj(p?.abstract_inverted_index) && Object.keys(p.abstract_inverted_index).length >= 20).length
     const urls = j.results.map((p) => p?.doi || p?.primary_location?.landing_page_url || '').filter((x) => /^https?:\/\//.test(x))
@@ -137,7 +146,7 @@ export async function validateAreaQuery(query, ctx, opt = {}) {
     }
     const overlap = urls.length ? inDb / urls.length : 0
     const reasons = []
-    if (count < cap.discover.minHits) reasons.push(`計數 ${count} < ${cap.discover.minHits}`)
+    if (count < use.discover.minHits) reasons.push(`計數 ${count} < ${use.discover.minHits}`)
     if (abstracts < 5) reasons.push(`首頁有摘要者 ${abstracts}/8`)
     if (overlap > 0.5) reasons.push(`首頁已在庫 ${Math.round(overlap * 100)}%（與既有來源冗餘）`)
     return { ok: reasons.length === 0, count, abstracts, overlap: Math.round(overlap * 100) / 100, reason: reasons.join('；') }
@@ -146,7 +155,7 @@ export async function validateAreaQuery(query, ctx, opt = {}) {
 /**
  * 領域子階段:品質回饋 → (到期時)自動發現 → 來源同步 → 投影
  *
- * @param {Object} [opt={}] 輸入子階段 opts，非物件則回退為 {}
+ * @param {Object} [opt={}] 輸入子階段 opts
  * @param {Object} [opt.domain] 輸入整組置換之領域發現 domain，未給則用 ctx.deps.domains.area(再無則依 vocab 建)
  * @param {Function} [opt.callAI] 輸入覆寫之 AI 呼叫函數 (prompt, check, { shouldStop, budgetMs }) => Promise<{ ok, data, error }>，未給則以 ctx.deps.ai.callJson 呼叫 settings.capture.discover.ai 席位
  * @param {Function} [opt.fetchWebByCurl] 輸入驗證用之 curl 抓取函數(測試注入)
@@ -159,7 +168,9 @@ export async function validateAreaQuery(query, ctx, opt = {}) {
  *   皆未給為 0(行為不變);明給 0 優先於依賴
  * @returns {Object} 回傳階段物件 { name:'areas', run(ctx) }(階段契約欄位 enabled／when 等見 core/kernel stageFields)
  * @throws {MwContractError} opt.tap／opt.chain 給了時拋出(本子階段無動作鏈)
- * @throws {Error} opt.reserveMs 非非負毫秒數亦非函數時建構即拋出(deps.reserveMs 不合、函數回傳不合者於該輪開工時拋出)
+ * @throws {Error} opt 非物件,或 domain、callAI、fetchWebByCurl、validate、now、enabled 給了而無效(invalid opt.<鍵>: must be …)時建構即拋出(當成未給即改呼叫
+ *   設定之 AI 席位或對外請求);opt.reserveMs 非非負毫秒數亦非函數時建構即拋出(deps.reserveMs 不合、函數回傳不合者於該輪開工時拋出);
+ *   run 時本段與各環會用到之設定給了而無效(invalid settings.<路徑>: must be …)即拋出,先於任何讀寫、本機網路探測與 AI 呼叫
  * @example
  * let stage = stageAreas()
  * console.log(stage.name, stage.onError, typeof stage.run)
@@ -172,10 +183,12 @@ export async function validateAreaQuery(query, ctx, opt = {}) {
 export function stageAreas(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const rd = strictReader('stageAreas', opt)
+    opt = opt ?? {}
     rejectChainOpts('areas', opt)
+    rd.strict('domain', null, isParamObj, 'an object')
+    for (const k of ['callAI', 'fetchWebByCurl', 'validate', 'now']) funOf(rd, k)
+    boolOf(rd, 'enabled', null) // 由子階段執行器讀(stageFields 原樣帶出);無效者不得視為啟用
 
     // 保留時間:opt 明給者優先(建構即檢核);未給者每輪取 ctx.deps.reserveMs(組裝者之依賴);取值規則各段同一份(core/util/stageReserve)
     const reserveFn = stageReserveFnOf(opt, 'stageAreas')
@@ -185,10 +198,11 @@ export function stageAreas(opt = {}) {
             const { stores, settings, clock, dirs } = ctx.deps
             if (!stores?.areas) return stdReport({ detail: { disabled: true, reason: '未開啟 areas 集合' } })
             const keepMs = reserveFn(ctx) // 本輪之保留(不合法即於此拋出,不先動任何領域)
-            const cap = settings.capture
-            const sp = cap.sources || {}
+            // 本段所用之設定於此先驗,先於任何領域之讀寫、AI 呼叫與對外驗證(core/settingsUse)
+            const use = readStageAreas(settings, !opt.validate)
+            const sp = use.sources
             const nowIso = clock.iso8()
-            const nowMs = typeof opt.now === 'function' ? opt.now() : Date.now()
+            const nowMs = opt.now ? opt.now() : Date.now()
             const all = await stores.areas.select()
             const meta = all.find((a) => a.id === AREA_META_ID) || { id: AREA_META_ID }
             let areas = all.filter((a) => a.id !== AREA_META_ID)
@@ -214,7 +228,7 @@ export function stageAreas(opt = {}) {
             // ② 自動發現(間隔、每日上限、啟用上限、整輪剩餘時間、本機網路皆守門)
             const day = nowIso.slice(0, 10)
             const addedToday = meta.day === day ? (meta.addedToday || 0) : 0
-            const everyMs = (cap.discover.everyHours || 0) * 3_600_000
+            const everyMs = (use.discover.everyHours || 0) * 3_600_000
             const lastMs = Date.parse(meta.lastDiscoverAt || '')
             // 發現失敗(AI 失敗、驗證端拋錯)不作廢窗口:lastDiscoverAt 不推進,失敗後 min(間隔, 3 時)再試
             //   (失敗亦寫 lastDiscoverAt 的話,斷網或供應商故障一次即等一整個間隔)
@@ -222,15 +236,15 @@ export function stageAreas(opt = {}) {
             const retryMs = Math.min(everyMs, DISCOVER_RETRY_MS)
             // 守門閘(core/util/stageReserve):整輪預算與保留皆經此;發現席位首家之單次逾時＝一次 AI 呼叫之估計(保留 > 0 時之開工門檻)
             const gate = stageReserveGateOf(ctx, keepMs)
-            const callMs = captureCallMsOf(settings, cap.discover.ai)
+            const callMs = captureCallMsOf(settings, use.discover.ai)
             areas = (await stores.areas.select()).filter((a) => a.id !== AREA_META_ID)
             const activeN = activeAreaCount(areas, srcById)
-            if (everyMs <= 0 || cap.discover.newPerDay <= 0) detail.skipped = '自動發現停用'
-            else if (!cap.discover.ai) detail.skipped = '未設領域發現席位（capture.discover.ai 為 null）'
+            if (everyMs <= 0 || use.discover.newPerDay <= 0) detail.skipped = '自動發現停用'
+            else if (!use.discover.ai) detail.skipped = '未設領域發現席位（capture.discover.ai 為 null）'
             else if (Number.isFinite(lastMs) && nowMs - lastMs < everyMs) detail.skipped = '未到發現間隔'
             else if (Number.isFinite(failMs) && nowMs - failMs < retryMs) detail.skipped = '上次發現失敗，未到重試間隔'
-            else if (addedToday >= cap.discover.newPerDay) detail.skipped = '已達每日新增上限'
-            else if (activeN >= cap.areas.maxActive) detail.skipped = `啟用中領域已達上限 ${cap.areas.maxActive}`
+            else if (addedToday >= use.discover.newPerDay) detail.skipped = '已達每日新增上限'
+            else if (activeN >= use.areas.maxActive) detail.skipped = `啟用中領域已達上限 ${use.areas.maxActive}`
             else if (gate.roundMs() < AREA_MIN_REMAINING_MS) detail.skipped = '整輪剩餘時間不足'
             // 扣保留後不足一次 AI 呼叫:本輪不發現(窗口不推進,下輪照常到期;整輪剩餘不足下限者已於上條歸因,不在此)
             else if (gate.cut(callMs)) {
@@ -242,12 +256,12 @@ export function stageAreas(opt = {}) {
             else {
                 detail.discovered = true
                 try {
-                    const r = await discover(ctx, { opt, areas, nowMs, nowIso, gate, room: Math.min(cap.discover.newPerDay - addedToday, cap.areas.maxActive - activeN) })
+                    const r = await discover(ctx, { opt, dc: use.discover, areas, nowMs, nowIso, gate, room: Math.min(use.discover.newPerDay - addedToday, use.areas.maxActive - activeN) })
                     Object.assign(detail, r)
                 }
                 catch (e) {
-                    ctx.log.warn(`領域發現失敗（${oneline(e?.message, 160)}），${Math.round(retryMs / 60_000)} 分後再試`)
-                    detail.error = cutAtChar(oneline(e?.message, null), 160)
+                    ctx.log.warn(`領域發現失敗（${oneline(errText(e), 160)}），${Math.round(retryMs / 60_000)} 分後再試`)
+                    detail.error = cutAtChar(oneline(errText(e), null), 160)
                 }
                 await stores.areas.insertNew([{ id: AREA_META_ID }])
                 const lastResult = { candidates: detail.candidates, added: detail.added, rejected: detail.rejected, error: detail.error || '' }
@@ -267,11 +281,29 @@ export function stageAreas(opt = {}) {
                 detail.total = p.areas.filter((a) => a.status !== 'rejected').length
             }
             catch (e) {
-                ctx.log.warn(`領域清單投影寫入失敗：${oneline(e?.message, 160)}`)
+                ctx.log.warn(`領域清單投影寫入失敗：${oneline(errText(e), 160)}`)
             }
             return stdReport({ stats: { in: detail.candidates, out: detail.added, fail: detail.error ? 1 : 0, aiCalls: detail.aiCalls }, detail })
         },
     }
+}
+
+/**
+ * 領域段所用之設定(core/settingsUse)
+ *
+ * @param {*} settings 輸入設定
+ * @param {Boolean} validates 輸入是否用內建之 OpenAlex 驗證(自訂驗證器者不讀其設定)
+ * @returns {Object} 回傳 { sources, areas, discover, … }
+ */
+function readStageAreas(settings, validates) {
+    const own = readSettings('stageAreas', settings, {
+        sources: { lowYieldRate: 'num0', cullMinJudged: 'count1', reprobeDays: 'num0', reprobePerRun: 'count0' },
+        areas: { minFreshRate: 'num0', maxActive: 'count0' },
+        discover: { everyHours: 'num0', newPerDay: 'count0', ai: 'seat', windowDays: 'count1', minSupport: 'count1', minClueDocs: 'count1', candidatesPerCall: 'count1', rejectCooldownDays: 'num0' },
+        ai: { timeoutMs: 'timer', providerTimeouts: 'timers', extraProviders: 'objs' },
+    })
+    if (validates) readSettings('stageAreas', settings, VALIDATE_USES)
+    return own
 }
 
 /**
@@ -281,19 +313,18 @@ export function stageAreas(opt = {}) {
  * AI 席位取 settings.capture.discover.ai({ use, fallback, timeoutMs? })。
  *
  * @param {Object} ctx 輸入管道脈絡
- * @param {Object} o 輸入 { opt, areas, nowMs, nowIso, gate(stageReserveGateOf 之守門閘), room }
+ * @param {Object} o 輸入 { opt, dc(驗過之 settings.capture.discover), areas, nowMs, nowIso, gate(stageReserveGateOf 之守門閘), room }
  * @returns {Promise} 回傳 Promise，resolve 回傳 { candidates, proposed, added, rejected, aiCalls }
  */
 async function discover(ctx, o) {
-    const { stores, settings, ai } = ctx.deps
-    const cap = settings.capture
+    const { stores, ai } = ctx.deps
     const out = { candidates: 0, proposed: 0, added: 0, rejected: 0, aiCalls: 0 }
     // 筆記為選配集合:有才讀其主概念(連同文件之來源,供扣除既有領域 grid 文件之貢獻);沒有則候選只取線索
     const hasNotes = isfun(stores.notes?.select)
     const notes = hasNotes ? await stores.notes.select() : []
     const docSrc = hasNotes ? new Map((await stores.docs.select({ status: 'noted' })).map((d) => [d.id, d.sourceId])) : new Map()
     const clues = await stores.frontier.select()
-    const dc = cap.discover
+    const dc = o.dc
     const cands = pickAreaCandidates({ notes, docSourceOf: (id) => docSrc.get(id) || '', clues, areas: o.areas }, {
         nowMs: o.nowMs, windowDays: dc.windowDays, minSupport: dc.minSupport, minClueDocs: dc.minClueDocs, limit: dc.candidatesPerCall,
     })
@@ -303,7 +334,8 @@ async function discover(ctx, o) {
         return out
     }
     const domain = o.opt.domain || ctx.deps.domains?.area || createAreaDomain({ vocab: ctx.deps.data?.vocab })
-    const prompt = domain.buildPrompt(cands, o.areas.filter((a) => a.status === 'active' || a.status === 'paused'))
+    // 提示詞可為非同步組出(置換之 domain 可先查資料):等待其結果,否則送給 AI 的是 Promise
+    const prompt = await domain.buildPrompt(cands, o.areas.filter((a) => a.status === 'active' || a.status === 'paused'))
     const check = (d) => isarr(d) && d.some((it) => domain.isValidItem(it, cands.length))
     // 預算須容得下一次遞補:若上限只等於首家逾時,首家逾時即預算用盡、遞補鏈開不了工(當日窗口作廢);
     //   故上限取 2×AREA_AI_BUDGET_MS;本段下限之界線不變(至多吃進下限 AREA_MIN_REMAINING_MS 之 AREA_AI_BUDGET_MS)。
@@ -353,7 +385,7 @@ async function discover(ctx, o) {
         }
         const again = cooled.delete(id) // 本輪只重驗一次(同查詢再被提出即視為已存在)
         // 驗證器可注入(opt.validate;預設 OpenAlex 計數與首頁摘要):非學術目錄之領域由使用端自驗
-        const validate = typeof o.opt.validate === 'function' ? o.opt.validate : validateAreaQuery
+        const validate = o.opt.validate || validateAreaQuery
         const v = await validate(query, ctx, o.opt)
         if (!v.ok) {
             // 暫時性失敗(網路、回應異常)不入冷卻,下一窗口再試;驗證不過才冷卻

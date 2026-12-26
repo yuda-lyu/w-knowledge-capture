@@ -12,12 +12,12 @@
 
 import fs from 'fs'
 import path from 'path'
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 // 詞彙檔之讀取(準備期之檢核;內容之規格交角色之 domainOf 驗)與單角色之命令列同一份
 import { defineBenchRole, parseBenchArgs, loadBenchCases, planBench, runBench, runBenchCli, benchUsageOf, readBenchVocabFile as readVocabFile } from './benchKit.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /** 子集檔名主幹之形式 */
 const PREFIX_RE = /^[a-z][a-z0-9-]*$/
@@ -49,14 +49,15 @@ function withArg(rest, flag, value) {
  * @param {Object} role 輸入角色
  * @param {Array} rest 輸入其餘參數
  * @param {Object|null} [picked=null] 輸入 --vocab-pick 所取之詞彙子集(給了即以之代 --vocab 之詞彙檔)
+ * @returns {Promise} 回傳 Promise，resolve 時代表皆組得出
  * @throws {Error} 任一不合時拋出
  */
-function preflight(role, rest, picked = null) {
+async function preflight(role, rest, picked = null) {
     const a = parseBenchArgs(rest, role)
     const cases = loadBenchCases(role, a.cases || undefined)
     const vocab = picked || (a.vocab ? readVocabFile(a.vocab) : null)
     const roleOpt = Object.fromEntries(role.cli.options.filter((o) => a[o.key] !== undefined).map((o) => [o.key, a[o.key]]))
-    planBench(role, { cases, ...(vocab ? { vocab } : {}), ...(Object.keys(roleOpt).length ? { roleOpt } : {}) })
+    await planBench(role, { cases, ...(vocab ? { vocab } : {}), ...(Object.keys(roleOpt).length ? { roleOpt } : {}) })
 }
 
 /**
@@ -81,7 +82,7 @@ function preflight(role, rest, picked = null) {
 export function defineBenchRoles(def) {
 
     //check
-    if (!isobj(def)) {
+    if (!isParamObj(def)) {
         throw new Error('defineBenchRoles 需要定義物件 { roles, pickVocab, pickName, vocabPrefix }')
     }
     const problems = []
@@ -127,7 +128,7 @@ export function defineBenchRoles(def) {
      *
      * @param {String} roleId 輸入角色 id
      * @param {Object} [opt={}] 輸入核心 planBench 之設定物件
-     * @returns {Object} 回傳核心 planBench 之結果
+     * @returns {Object|Promise} 回傳核心 planBench 之結果(角色之 promptOf 回傳 Promise 者為 Promise)
      * @throws {Error} 角色 id 不認得,或題組、詞彙、分頁、提示詞不合時拋出
      */
     const plan = (roleId, opt = {}) => planBench(roleOf(roleId), opt)
@@ -198,8 +199,8 @@ export function defineBenchRoles(def) {
      * @throws {Error} 參數不合、題組不合、詞彙檔不存在或不合、提示詞組不出,或核心之評分前檢核失敗時拋出(--role all 時皆在任何呼叫之前)
      */
     const runCli = async (argv, inject = {}) => {
-        if (!isobj(inject)) inject = {}
-        const log = isobj(inject.log) && isfun(inject.log.info) ? inject.log : { info: (m) => console.log(m), error: (m) => console.error(m) }
+        if (!isParamObj(inject)) inject = {}
+        const log = isParamObj(inject.log) && isfun(inject.log.info) ? inject.log : { info: (m) => console.log(m), error: (m) => console.error(m) }
         const args = parseArgs(argv)
         if (args.help) {
             log.info(usage)
@@ -208,7 +209,7 @@ export function defineBenchRoles(def) {
         // --vocab-pick:多段共用之詞彙表取本套件之鍵(準備期以子集驗;通過後才寫子集檔——準備期不寫檔)
         const shared = args.pick ? parseBenchArgs(args.rest, args.roles[0]) : null
         const picked = shared ? pickVocab(readVocabFile(shared.vocab)) : null
-        for (const role of args.roles) preflight(role, args.rest, picked)
+        for (const role of args.roles) await preflight(role, args.rest, picked)
         let base = args.rest
         if (picked) {
             fs.mkdirSync(shared.out, { recursive: true })
@@ -232,7 +233,7 @@ export function defineBenchRoles(def) {
                 rest = withArg(base, '--models', left.join(','))
             }
             if (args.roles.length > 1) log.info(`── 角色 ${k + 1}/${args.roles.length}：${role.name}${stopped.size ? `（已停測不再受測：${[...stopped].join('、')}）` : ''} ──`)
-            const r = await runBenchCli(role, rest, { ...(isobj(inject.aiAdapter) ? { aiAdapter: inject.aiAdapter } : {}), log })
+            const r = await runBenchCli(role, rest, { ...(isParamObj(inject.aiAdapter) ? { aiAdapter: inject.aiAdapter } : {}), log })
             runs.push({ role: role.id, ...r })
             for (const m of r.result.models) if (m.stopped) stopped.add(m.model)
         }

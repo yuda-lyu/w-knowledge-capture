@@ -14,6 +14,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import istimeTZ from 'wsemi/src/istimeTZ.mjs'
 import istimemsTZ from 'wsemi/src/istimemsTZ.mjs'
+import { isParamObj } from './paramObj.mjs'
 
 /** 帶時差之時刻字串之種類描述(msOfTimeTZParam 之錯誤訊息) */
 const TIME_TZ_KIND = 'a time string with timezone: YYYY-MM-DDTHH:mm:ss[.sss] followed by Z or ±hh:mm'
@@ -182,7 +183,7 @@ export function cmp(a, b) {
  * // => 含不認得之鍵：timeout（可用：use、fallback）
  */
 export function unknownKeysProblem(obj, keys, name) {
-    if (!isobj(obj)) return ''
+    if (!isParamObj(obj)) return ''
     const known = isarr(keys) ? keys : []
     const unknown = Object.keys(obj).filter((k) => !known.includes(k))
     if (!unknown.length) return ''

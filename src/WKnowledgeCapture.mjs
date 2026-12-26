@@ -8,7 +8,8 @@
 //   兩者必然同一組模組(不另手寫名稱清單——各寫一份必然漂移)。
 // 【名稱衝突即拋】兩模組匯出同名而不同實體時,export * 會靜默剔除該名(以具名匯入取用時才爆),故載入時即檢查並拋錯(檢查之規則一份:
 //   core/util/entry 之 composeNamespaces;下游套件之主入口經其埠取用同一件)。
-// 【不列入者】fetchers/fetch_web_cli.mjs 為瀏覽器階梯之子行程執行檔(載入即執行),不是函式庫模組。
+// 【不列入者】①fetchers/fetch_web_cli.mjs 為瀏覽器階梯之子行程執行檔(載入即執行),不是函式庫模組;②內部小件,不是積木:各入口讀其選項與設定者
+//   (core/captureOptions、core/settingsUse、core/util/paramObj;規則在各入口之 JSDoc)、core/util/errText、存量處置所用之 core/stores/stockRun 與 standards/sameContent。
 
 import * as createKnowledgeCaptureNs from './createKnowledgeCapture.mjs'
 import * as captureObjectNs from './captureObject.mjs'

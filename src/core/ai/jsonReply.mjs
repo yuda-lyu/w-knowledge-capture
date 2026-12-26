@@ -28,6 +28,8 @@
 
 import { stripVTControlCharacters } from 'util'
 import salvageTruncatedArray from 'w-dispatch-ai/src/wkf/salvageTruncatedArray.mjs'
+import { cutAtChar } from '../util/text.mjs'
+import { errText } from '../util/errText.mjs'
 
 /**
  * 去終端控制序列與頭尾空白(圍欄標記不在此去:此處分不出字串之內外,見 dropOuterFences)
@@ -148,7 +150,7 @@ function lastPassing(values, judge) {
             c = judge(values[k])
         }
         catch (e) {
-            c = `check 拋錯：${String(e?.message || e).slice(0, 120)}`
+            c = `check 拋錯：${cutAtChar(errText(e), 120)}`
         }
         if (c === true) return { index: k, last }
         if (k === values.length - 1) last = c

@@ -7,10 +7,10 @@
 // 【領域中立】arXiv 類別過濾由呼叫端給(線索探測用 settings.capture.expand.arxivCategories、網格遞補用 settings.capture.areas.arxivCategories);未給即不限類別。
 
 import isarr from 'wsemi/src/isarr.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { sourceId } from '../core/util/records.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /**
  * 主題網格的穩定識別 URL(僅作為來源 id 的錨,實際請求 URL 由 query+cursor 組出)
@@ -71,7 +71,7 @@ export function bingNewsSearchUrl(keyword, base = 'https://www.bing.com') {
 export function arxivSearchUrl(keyword, opt = {}) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
     let categories = opt.categories
@@ -124,7 +124,7 @@ export function checkGridTopics(gridTopics) {
 export function checkSeedSources(seedSources) {
     const list = isarr(seedSources) ? seedSources : []
     list.forEach((s, i) => {
-        if (!isobj(s) || !isestr(s.kind) || (!isestr(s.url) && !isestr(s.name))) {
+        if (!isParamObj(s) || !isestr(s.kind) || (!isestr(s.url) && !isestr(s.name))) {
             throw new Error(`cfg.data.seedSources[${i}] 須為含 kind 之物件 { kind, url, tier?, name?, lang? }（url 可省，省時 name 必給——以名稱為來源身分），收到：${JSON.stringify(s)}`)
         }
     })
@@ -152,10 +152,10 @@ export function checkSeedSources(seedSources) {
 export function expandSeeds(data = {}, opt = {}) {
 
     //check
-    if (!isobj(data)) {
+    if (!isParamObj(data)) {
         data = {}
     }
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
 

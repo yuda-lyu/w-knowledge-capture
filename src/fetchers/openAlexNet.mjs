@@ -37,6 +37,8 @@ import getDiagSecrets from 'wsemi/src/getDiagSecrets.mjs'
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
 import readEnvFile from 'w-dispatch-ai/src/readEnvFile.mjs'
 import { httpCodeOf } from '../stores/fetchPolicy.mjs'
+import { errText } from '../core/util/errText.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /** 金鑰變數名之預設(OpenAlex 官方文件建議之名;settings.capture.services.openAlex.apiKeyEnv 之預設) */
 export const OPENALEX_KEY_ENV_DEFAULT = 'OPENALEX_API_KEY'
@@ -140,8 +142,8 @@ export function createOpenAlexAuth(keys, opt = {}) {
     }
     const n = list.length
     const secrets = getDiagSecrets({ values: list }).detail
-    const retryWaitMs = isobj(opt) && Number.isFinite(opt.retryWaitMs) && opt.retryWaitMs >= 0 ? opt.retryWaitMs : RETRY_WAIT_MS
-    const envName = isobj(opt) && isestr(opt.envName) ? opt.envName : ''
+    const retryWaitMs = isParamObj(opt) && Number.isFinite(opt.retryWaitMs) && opt.retryWaitMs >= 0 ? opt.retryWaitMs : RETRY_WAIT_MS
+    const envName = isParamObj(opt) && isestr(opt.envName) ? opt.envName : ''
     const where = envName ? `${envName} 之` : ''
     // 狀態:bad[i] 為使第 i 把無效之 HTTP 狀態碼(0＝可用);warned[i] 為該把是否已 WARN;cur 為當前把序(全部無效 -1)
     const bad = new Array(n).fill(0)
@@ -206,7 +208,7 @@ export const NO_OPENALEX_AUTH = createOpenAlexAuth([])
  * // => false true
  */
 export function openAlexAuthOf(auth) {
-    if (!isobj(auth) || typeof auth.enabled !== 'boolean' || !isfun(auth.sign) || !isfun(auth.mask)) return NO_OPENALEX_AUTH
+    if (!isParamObj(auth) || typeof auth.enabled !== 'boolean' || !isfun(auth.sign) || !isfun(auth.mask)) return NO_OPENALEX_AUTH
     // 有金鑰者須為 createOpenAlexAuth 之新形狀(換把與無效標記之方法);只有 enabled／sign／mask 之舊形狀拋錯,不靜默降級為不帶金鑰(同 createOpenAlexAuth 對字串之處置)
     if (auth.enabled && !(isfun(auth.cursor) && isfun(auth.advance) && isfun(auth.reject) && isfun(auth.invalid))) {
         throw new TypeError('OpenAlex 金鑰載體形狀不符：須為 createOpenAlexAuth 之產物（不再接受只有 enabled／sign／mask 之舊形狀）')
@@ -332,7 +334,7 @@ async function keyedRound(fetchByCurl, url, auth, opt) {
  * // => 2 https://api.openalex.org/works?search=x&api_key=SECRETKEY 0 true true
  */
 export async function openAlexGet(fetchByCurl, url, o = {}) {
-    const opt = isobj(o) ? o : {}
+    const opt = isParamObj(o) ? o : {}
     const auth = openAlexAuthOf(opt.auth)
     const maxRetries = Number.isInteger(opt.maxRetries) && opt.maxRetries >= 0 ? opt.maxRetries : 0
     let r
@@ -349,7 +351,7 @@ export async function openAlexGet(fetchByCurl, url, o = {}) {
             }
         }
         catch (e) {
-            throw new Error(auth.mask(String(e?.message ?? e)))
+            throw new Error(auth.mask(errText(e)))
         }
     }
     return tidy(r, auth)

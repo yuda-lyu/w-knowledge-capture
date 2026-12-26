@@ -10,8 +10,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
-import ispint from 'wsemi/src/ispint.mjs'
-import cint from 'wsemi/src/cint.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import fetchWebByCurl from 'w-fetch-web/src/fetchWebByCurl.mjs'
 import decodeEntities from 'w-dwdata-hub/src/decodeEntities.mjs'
 import fetchRSS from 'w-dwdata-hub/src/fetchRSS.mjs'
@@ -22,6 +21,8 @@ import { openAlexGet, openAlexAuthOf, isOpenAlexQuota, OPENALEX_QUOTA_MESSAGE } 
 import { gridAbstractCheck } from '../stores/contentGate.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
+import { strictReader, funOf } from '../core/captureOptions.mjs'
 const { defineFetcher } = W
 
 
@@ -29,6 +30,8 @@ const { defineFetcher } = W
 const GRID_PER_PAGE = 8
 /** OpenAlex 頁碼分頁之上限筆數(官方:basic paging 僅前 10,000 筆,其後須 cursor 分頁) */
 const OPENALEX_PAGING_MAX = 10_000
+/** 計時器可用之最大毫秒數(逾此者 setTimeout 改以 1 毫秒觸發) */
+const TIMER_MAX_MS = 2_147_483_647
 
 /**
  * OpenAlex 摘要 inverted index 還原為文字(grid 入庫與原文回溯 ops/refetchSources 共用)
@@ -77,7 +80,7 @@ function noteGridDrops(src, drops, log, via) {
  * @returns {Promise} 回傳 Promise，resolve 回傳原始項目陣列 [{ url, time, title, summary, text }]，雙供應商皆失敗時 reject
  */
 async function readGrid(src, opt, ctx) {
-    const fetchByCurl = typeof opt.fetchWebByCurl === 'function' ? opt.fetchWebByCurl : fetchWebByCurl
+    const fetchByCurl = opt.fetchWebByCurl || fetchWebByCurl // 型別於 createDefaultFetchers 驗
     const fields = String(opt.openAlexFields || '').trim()
     // 遞補 arXiv 之類別:arxivCategories(capture.areas.arxivCategories;網格專用——線索探測另有 capture.expand.arxivCategories,見 stages/expandStage)
     const catList = isarr(opt.arxivCategories) ? opt.arxivCategories : []
@@ -118,8 +121,9 @@ async function readGrid(src, opt, ctx) {
             // 耗盡:回補模式遇空頁,或頁碼已達 OpenAlex 頁碼分頁之上限(前 10,000 筆)或其回報之總數 → 標記交 extraPatchOf 轉 fresh 模式。
             //   耗盡須明確標記:否則空結果仍標 openalex 而 cursor 照加,翻到上限後每輪改落 arXiv 遞補、恆拿同 8 筆
             const results = j.results
-            const total = Number(j.meta?.count)
-            const cap = Number.isFinite(total) && total >= 0 ? Math.min(total, OPENALEX_PAGING_MAX) : OPENALEX_PAGING_MAX
+            //   總數非個數(缺、null、空字串等)者視為未回報:以之為 0 即把未翻完之來源標為耗盡
+            const total = j.meta?.count
+            const cap = iseint(total, { use: 'count' }) ? Math.min(Number(total), OPENALEX_PAGING_MAX) : OPENALEX_PAGING_MAX
             if (!fresh && isobj(src) && ((results.length === 0 && page > 1) || page * GRID_PER_PAGE >= cap)) src._exhausted = true
             const items = []
             const drops = { short: 0, mojibake: 0, noUrl: 0 }
@@ -196,6 +200,7 @@ async function readGrid(src, opt, ctx) {
  * @param {String} [opt.openAlexBase='https://api.openalex.org'] 輸入 OpenAlex API 基底(總組裝傳 capture.services.openAlex.base;測試指向本機假站台)
  * @param {String} [opt.arxivApiBase='https://export.arxiv.org'] 輸入 arXiv API 基底(總組裝傳 capture.services.arxiv.base)
  * @returns {Array} 回傳抓取器陣列，依序為 rss、grid、article、links、browser
+ * @throws {Error} opt.fetchWebByCurl 給了而非函數時拋出(不改用內建之抓取函數)
  * @example
  * need test in nodejs.
  *
@@ -206,16 +211,15 @@ async function readGrid(src, opt, ctx) {
 export function createDefaultFetchers(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
 
+    //fetchWebByCurl:給了而非函數者不得改用內建(即對外抓取)
+    funOf(strictReader('createDefaultFetchers', { fetchWebByCurl: opt.fetchWebByCurl }), 'fetchWebByCurl')
+
     //articleTimeoutMs
-    let articleTimeoutMs = opt.articleTimeoutMs
-    if (!ispint(articleTimeoutMs)) {
-        articleTimeoutMs = 30_000
-    }
-    articleTimeoutMs = cint(articleTimeoutMs)
+    const articleTimeoutMs = iseint(opt.articleTimeoutMs, { use: 'timer', min: 1 }) ? Number(opt.articleTimeoutMs) : 30_000
 
     return [
     // method:'curl' 不用 auto:TLS 指紋站台 curl 過不了 fetch 更不可能過,auto 只讓最壞耗時翻倍
@@ -226,7 +230,7 @@ export function createDefaultFetchers(opt = {}) {
             id: 'article',
             role: 'detail',
             match: () => true,
-            timeoutMs: articleTimeoutMs + 60_000,
+            timeoutMs: Math.min(articleTimeoutMs + 60_000, TIMER_MAX_MS),
             fetch: async (d) => {
                 const a = await fetchArticle(d.url, { timeoutMs: articleTimeoutMs, adapters: opt.siteAdapters })
                 // extra 經 normalizeContent 原樣帶到 doc._fetched.extra(成敗皆保留):成功時供落庫標記內容來源(textFrom)與 finalUrl;
@@ -240,7 +244,7 @@ export function createDefaultFetchers(opt = {}) {
             id: 'links',
             role: 'detail',
             kinds: ['__named-only__'],
-            timeoutMs: articleTimeoutMs + 60_000,
+            timeoutMs: Math.min(articleTimeoutMs + 60_000, TIMER_MAX_MS),
             fetch: async (d) => {
                 const a = await fetchArticleLinks(d.url, { timeoutMs: articleTimeoutMs })
                 // 濾除之連結逐因計數經 extra 帶到 doc._fetched.extra(normalizeContent 原樣保留),轉錄環計入 report detail
@@ -277,7 +281,7 @@ export function mergeFetchers(defaults, injected = []) {
         throw new Error('cfg.fetchers 須為抓取器陣列（單一抓取器亦須包成陣列）')
     }
     injected.forEach((f, i) => {
-        if (!isobj(f)) throw new Error(`cfg.fetchers[${i}] 須為抓取器物件（defineFetcher 規格）`)
+        if (!isParamObj(f)) throw new Error(`cfg.fetchers[${i}] 須為抓取器物件（defineFetcher 規格）`)
     })
 
     const out = [...defaults]

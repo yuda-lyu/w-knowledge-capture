@@ -103,7 +103,8 @@ describe('unit-capture-policies', function() {
             assert.equal(sourceStopReasonOf({ emptyCount: 5, origin: 'seed' }, { maxConsecEmpty: 5, isAutoSource: auto }), '', '種子來源不因連空停用')
             assert.equal(sourceStopReasonOf({ emptyCount: 5, origin: 'auto' }, { maxConsecEmpty: 5 }), '', '未給 isAutoSource 即不判連空')
             assert.equal(sourceStopReasonOf({ failCount: 8, emptyCount: 5, origin: 'auto' }, { isAutoSource: auto }), '連續失敗 8 次', '兩者皆達以連敗為原因')
-            assert.equal(sourceStopReasonOf(null, 'x'), '')
+            assert.equal(sourceStopReasonOf(null), '')
+            assert.throws(() => sourceStopReasonOf(null, 'x'), /^Error: invalid cfg: must be a readable object$/, 'cfg 給了而非物件:門檻不得默默退回預設')
             // 與 recordSourceOutcome 同一判定:失敗分支以本輪 failCount 判;成功分支 failCount 歸零後以 emptyCount 判
             const s = memStore([{ id: 'a', name: 'A', origin: 'auto', failCount: 7, emptyCount: 4 }])
             const r1 = await recordSourceOutcome(s, await s.get('a'), { ok: false, error: 'x' }, { nowIso: NOW, maxConsecFails: 8, maxConsecEmpty: 5, isAutoSource: auto })
@@ -248,20 +249,20 @@ describe('unit-capture-policies', function() {
             await assert.rejects(() => pickDueSources({}), /pickDueSources 需要 sources 集合/)
             const s = memStore([{ id: 'a', tier: 1, lastFetchAt: '' }, { id: 'b', tier: 2, lastFetchAt: '' }])
             const due = await pickDueSources(s, null)
-            assert.equal(due.length, 2, 'opt 非物件回退為 {}，limit 未給維持全取語意')
+            assert.equal(due.length, 2, 'opt 未給：limit 未給維持全取語意')
             const due2 = await pickDueSources(s, { limit: 1 })
             assert.equal(due2.length, 1, '有效輸入 limit 行為不變')
         })
 
-        it('pickDueSources：limit 非非負整數即不限(與 pickClues 同一規則)；minIntervalMs 未給視為 0(已抓過者亦到期)', async () => {
+        it('pickDueSources：limit 未給即不限、給了而非非負整數即拋(與 pickClues 同一規則)；minIntervalMs 未給視為 0(已抓過者亦到期)', async () => {
             const past = new Date(Date.now() - 60_000).toISOString()
             const s = memStore([
                 { id: 'a', tier: 1, lastFetchAt: '' },
                 { id: 'b', tier: 1, lastFetchAt: past },
                 { id: 'c', tier: 2, lastFetchAt: past },
             ])
-            assert.equal((await pickDueSources(s, { limit: -1 })).length, 3, '負數 limit 不是 slice(0,-1) 之「去掉最後一筆」')
-            assert.equal((await pickDueSources(s, { limit: 1.5 })).length, 3, '非整數 limit 視同未給')
+            for (const limit of [-1, 1.5, 'x']) await assert.rejects(() => pickDueSources(s, { limit }), /^Error: invalid opt\.limit: must be a non-negative integer$/, '不得當成不限而取全部')
+            for (const limit of [undefined, null]) assert.equal((await pickDueSources(s, { limit })).length, 3, '未給即不限')
             assert.equal((await pickDueSources(s, { limit: 0 })).length, 0, 'limit 0 仍為取 0 筆')
             assert.deepEqual((await pickDueSources(s, {})).map((x) => x.id), ['a', 'b', 'c'], '未給 minIntervalMs：已抓過者亦到期')
             assert.deepEqual((await pickDueSources(s, { minIntervalMs: 3600_000 })).map((x) => x.id), ['a'], '有效間隔行為不變：1 分鐘前抓過者未到期')
@@ -285,14 +286,16 @@ describe('unit-capture-policies', function() {
             assert.equal((await docs.get('3')).status, 'new', '新舊與抓過幾次都不是丟棄理由；記錄永不刪除')
         })
 
-        it('slimTerminalDocs：docs 缺方法拋錯；cfg.terminalStatuses 非陣列拋錯；cfg.textFields 非陣列回退預設', async () => {
+        it('slimTerminalDocs：docs 缺方法拋錯；cfg.terminalStatuses 非陣列拋錯；cfg.textFields 未給用預設、給了而非陣列拋錯(先於讀寫)', async () => {
             const docs = memStore([{ id: '1', status: 'noted', text: 'AAAA', feedText: 'BB' }])
             await assert.rejects(() => slimTerminalDocs({}, { terminalStatuses: ['noted'] }), /slimTerminalDocs 需要 docs 集合/)
             await assert.rejects(() => slimTerminalDocs(docs, {}), /slimTerminalDocs 需要 cfg\.terminalStatuses（狀態陣列）/)
             await assert.rejects(() => slimTerminalDocs(docs), /slimTerminalDocs 需要 cfg\.terminalStatuses（狀態陣列）/, 'cfg 全未給時亦回退為 {} 後同樣視為缺 terminalStatuses')
 
-            const r = await slimTerminalDocs(docs, { terminalStatuses: ['noted'], textFields: 'not-array' })
-            assert.equal(r.slimmed, 1, 'textFields 非陣列回退為預設 [text,feedText]，瘦身仍生效')
+            await assert.rejects(() => slimTerminalDocs(docs, { terminalStatuses: ['noted'], textFields: 'not-array' }), /^Error: invalid cfg\.textFields: must be an array$/)
+            assert.equal((await docs.get('1')).text, 'AAAA', '拋錯者未清任何原文')
+            const r = await slimTerminalDocs(docs, { terminalStatuses: ['noted'], textFields: null })
+            assert.equal(r.slimmed, 1, 'textFields 未給用預設 [text,feedText]')
             assert.equal((await docs.get('1')).text, '')
         })
 
@@ -334,7 +337,9 @@ describe('unit-capture-policies', function() {
             assert.deepEqual(ids(docQueuesOf(docs, { nowMs: NOW_MS, browserOn: false })), { news: ['u', 'r', 'k', 'b'], main: ['u', 'r', 'k', 'b'], ready: ['u', 'r', 'b'], backoff: ['k'], untried: ['u', 'b'], retry: ['r'], browser: [] }, '瀏覽器停用:併回補全文佇列')
             const s = docQueueStatsOf(docs, { nowMs: NOW_MS })
             assert.deepEqual(s, { total: 4, news: { count: 4, oldestDays: 35 }, main: { count: 3, oldestDays: 6 }, backoff: { count: 1, oldestDays: 6 }, untried: { count: 1, oldestDays: 5 }, retry: { count: 1, oldestDays: 4 }, browser: { count: 1, oldestDays: 2 } }, '瀏覽器佇列以進佇列時刻計等待')
-            assert.deepEqual(docQueuesOf(null, 'bad').news, [], '非陣列與 opt 非物件之穩健處理')
+            assert.deepEqual(docQueuesOf(null).news, [], '非陣列之穩健處理')
+            assert.throws(() => docQueuesOf(docs, 'bad'), /^Error: invalid opt: must be a readable object$/)
+            assert.throws(() => docQueuesOf(docs, { browserOn: 'false' }), /^Error: invalid opt\.browserOn: must be a boolean$/)
         })
     })
 
@@ -476,14 +481,15 @@ describe('unit-capture-policies', function() {
             assert.equal(clueRulesOf({ types: ['keyword'], maxValueLen: 3 }).maxLen, 3)
         })
 
-        it('pickClues：frontier 缺 select 拋錯；limit 非非負整數即不限', async () => {
+        it('pickClues：frontier 缺 select 拋錯；limit 未給即不限、給了而非非負整數即拋', async () => {
             await assert.rejects(() => pickClues({}), /pickClues 需要 frontier 集合/)
             const f = memStore([
                 { id: 'a', type: 'keyword', value: 'a', status: 'pending', hits: 1, addedAt: 'x' },
                 { id: 'b', type: 'keyword', value: 'b', status: 'pending', hits: 2, addedAt: 'y' },
             ])
-            const unlimited = await pickClues(f, 'not-a-number')
-            assert.equal(unlimited.length, 2, 'limit 非非負整數即不限，回傳全部待消化線索')
+            for (const none of [undefined, null]) assert.equal((await pickClues(f, none)).length, 2, '未給即不限，回傳全部待消化線索')
+            for (const bad of ['not-a-number', -1, 1.5]) await assert.rejects(() => pickClues(f, bad), /^Error: invalid limit: must be a non-negative integer$/)
+            assert.equal((await pickClues(f, 0)).length, 0, '0 即一條都不取')
             const limited = await pickClues(f, 1)
             assert.equal(limited.length, 1, '有效 limit 行為不變')
         })

@@ -3,9 +3,9 @@
 // 【為何在 core】健全閘(stores/contentGate)等處皆收安裝方追加之樣式,樣式設定之驗證是共用規則,
 //   不內嵌於單一模組。
 
-import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import { isParamObj } from './paramObj.mjs'
 
 /**
  * 樣式設定正規化:接受 RegExp 或 { p, f }(JSON 可寫);其餘形狀拋錯(錯誤樣式會靜默放行或誤殺)
@@ -22,7 +22,7 @@ export function toPatterns(list, name = 'patterns') {
     if (!isarr(list)) return []
     return list.map((x, i) => {
         if (x instanceof RegExp) return x
-        if (isobj(x) && isestr(x.p) && (x.f === undefined || typeof x.f === 'string')) {
+        if (isParamObj(x) && isestr(x.p) && (x.f === undefined || typeof x.f === 'string')) {
             try {
                 return new RegExp(x.p, x.f || '')
             }

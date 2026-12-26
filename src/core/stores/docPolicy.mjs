@@ -13,11 +13,13 @@
 //   （w-data-pipeline seen store 的設計前提），刪了同一 url 會被重新收錄。
 
 import isarr from 'wsemi/src/isarr.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { queueAge } from '../util/queueAge.mjs'
+import { cmp } from '../util/values.mjs'
+import { strictReader, numOf, boolOf, valueOf, strListOf } from '../captureOptions.mjs'
 import { DOC_TEXT_STATUSES, archiveDocText } from './docTexts.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /**
  * 文件狀態之值(單一宣告;跨套件之資料契約:下游讀寫文件狀態一律取此常數,不另寫字面):new 待補全文、raw 有素材待下游處理、
@@ -58,13 +60,13 @@ export const DOC_STATUSES = Object.freeze([...DOC_PENDING_STATUSES, ...DOC_TERMI
  * @param {Object} docs 輸入文件集合，需具 select／patch 方法
  * @param {Object} [cfg={}] 輸入設定物件，非物件則回退為 {}
  * @param {Array} cfg.terminalStatuses 輸入終態狀態字串陣列（必填；非陣列即拋錯）
- * @param {Array} [cfg.textFields=['text','feedText']] 輸入要清空的素材欄位字串陣列，非陣列則用預設
- * @param {Object} [cfg.archive] 輸入原文另存集合(docTexts;需 get／replace);未給則不另存(只清)
- * @param {Array} [cfg.archiveStatuses=DOC_TEXT_STATUSES] 輸入須另存原文之終態
+ * @param {Array} [cfg.textFields=['text','feedText']] 輸入要清空的素材欄位(非空字串之陣列;未給用預設,空陣列＝不清任何欄)
+ * @param {Object} [cfg.archive] 輸入原文另存集合(docTexts;需 get／replace);未給則不另存(只清);給了而非物件即拋——當成未給會未另存即清掉原文
+ * @param {Array} [cfg.archiveStatuses=DOC_TEXT_STATUSES] 輸入須另存原文之終態(非空字串之陣列)
  * @param {String} [cfg.nowIso=''] 輸入另存時刻
  * @returns {Promise} 回傳 Promise，resolve 回傳 { slimmed:Integer(已清空素材之文件數), freedBytes:Integer(釋放之字元數), archived:Integer(本輪新寫入另存者),
  *   archiveFailed:Integer(另存失敗而本輪未清者) }
- * @throws {Error} docs 缺 select／patch 方法，或 cfg.terminalStatuses 非陣列時拋出
+ * @throws {Error} docs 缺 select／patch 方法，cfg.terminalStatuses 非陣列，或 cfg 非物件、其餘各鍵給了而無效(invalid cfg.<鍵>: must be …)時拋出(先於讀集合)
  * @example
  * let rows = [{ id: 'd1', status: 'noted', text: '黑洞光譜', feedText: '' }, { id: 'd2', status: 'new', text: '待補全文' }]
  * let docs = {
@@ -83,21 +85,15 @@ export async function slimTerminalDocs(docs, cfg = {}) {
     if (!isfun(docs?.select) || !isfun(docs?.patch)) {
         throw new Error('slimTerminalDocs 需要 docs 集合（具 select/patch 方法）')
     }
-    if (!isobj(cfg)) {
-        cfg = {}
-    }
-    if (!isarr(cfg.terminalStatuses)) {
+    const rd = strictReader('slimTerminalDocs', cfg, 'cfg')
+    if (!isarr(valueOf(rd, 'terminalStatuses'))) {
         throw new Error('slimTerminalDocs 需要 cfg.terminalStatuses（狀態陣列）')
     }
-    let textFields = cfg.textFields
-    if (!isarr(textFields)) {
-        textFields = ['text', 'feedText']
-    }
 
-    const terminal = cfg.terminalStatuses
-    const fields = textFields
-    const archive = isobj(cfg.archive) ? cfg.archive : null
-    const archiveStatuses = isarr(cfg.archiveStatuses) ? cfg.archiveStatuses : DOC_TEXT_STATUSES
+    const terminal = strListOf(rd, 'terminalStatuses', 'cfg')
+    const fields = strListOf(rd, 'textFields', 'cfg') ?? ['text', 'feedText']
+    const archive = rd.strict('archive', null, isParamObj, 'a collection object')
+    const archiveStatuses = strListOf(rd, 'archiveStatuses', 'cfg') ?? DOC_TEXT_STATUSES
     let slimmed = 0
     let freed = 0
     let archived = 0
@@ -157,7 +153,7 @@ export function byRetryTierFifo(triesField = 'fetchTries', opt = {}) {
     const n = (r) => (r[triesField] || 0) + (plus ? (r[plus] || 0) : 0)
     return (a, b) => n(a) - n(b) ||
     (a.sourceTier || 2) - (b.sourceTier || 2) ||
-    String(a.collectedAt || '').localeCompare(String(b.collectedAt || ''))
+    cmp(String(a.collectedAt || ''), String(b.collectedAt || ''))
 }
 
 /**
@@ -201,8 +197,8 @@ export function inBackoff(row, nowMs) {
  *
  * @param {Array} docs 輸入文件陣列(只取 status new 者;非陣列視為空)
  * @param {Object} [opt={}] 輸入設定物件
- * @param {Number} [opt.nowMs=Date.now()] 輸入現在時刻毫秒(退避判斷)
- * @param {Boolean} [opt.browserOn=true] 輸入瀏覽器佇列是否開啟
+ * @param {Number} [opt.nowMs=Date.now()] 輸入現在時刻毫秒(非負有限數;退避判斷;給了而無效即拋)
+ * @param {Boolean} [opt.browserOn=true] 輸入瀏覽器佇列是否開啟(給了而非布林即拋)
  * @returns {Object} 回傳 { news, main, ready, backoff, untried, retry, browser }(各為文件陣列;main＝ready＋backoff,ready＝untried＋retry)
  * @example
  * const q = docQueuesOf([{ status: 'new' }, { status: 'new', fetcher: 'browser' }, { status: 'new', fetchTries: 1 }, { status: 'raw' }])
@@ -210,9 +206,9 @@ export function inBackoff(row, nowMs) {
  * // => 3 1 1 1
  */
 export function docQueuesOf(docs, opt = {}) {
-    if (!isobj(opt)) opt = {}
-    const nowMs = Number.isFinite(opt.nowMs) ? opt.nowMs : Date.now()
-    const browserOn = opt.browserOn !== false
+    const rd = strictReader('docQueuesOf', opt)
+    const nowMs = numOf(rd, 'nowMs', undefined) ?? Date.now()
+    const browserOn = boolOf(rd, 'browserOn', true)
     const news = (isarr(docs) ? docs : []).filter((d) => d?.status === 'new')
     const browser = browserOn ? news.filter((d) => d.fetcher === 'browser') : []
     const main = browserOn ? news.filter((d) => d.fetcher !== 'browser') : news
@@ -236,9 +232,9 @@ export function docQueuesOf(docs, opt = {}) {
  * // => { count: 1, oldestDays: 5 }
  */
 export function docQueueStatsOf(docs, opt = {}) {
-    if (!isobj(opt)) opt = {}
-    const nowMs = Number.isFinite(opt.nowMs) ? opt.nowMs : Date.now()
-    const q = docQueuesOf(docs, { ...opt, nowMs })
+    const rd = strictReader('docQueueStatsOf', opt)
+    const nowMs = numOf(rd, 'nowMs', undefined) ?? Date.now()
+    const q = docQueuesOf(docs, { browserOn: boolOf(rd, 'browserOn', true), nowMs })
     const age = (rows) => queueAge(rows, 'collectedAt', nowMs)
     return {
         total: q.news.length,

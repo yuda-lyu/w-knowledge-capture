@@ -21,6 +21,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 // 另存之雜湊判「內容是否變了」:取內容雜湊(不取身分雜湊 sha1——語意與空輸入之處置不同,見 util/text 檔頭)
 import { contentSha1 as sha1 } from '../util/text.mjs'
+import { isParamObj } from '../util/paramObj.mjs'
 
 /**
  * 預設另存原文之終態(瘦身另存的範圍:noted、skip、summarize-failed)
@@ -113,7 +114,7 @@ export function archiveIntact(a) {
 export async function archiveDocText(archive, doc, nowIso, o = {}) {
     if (!isfun(archive?.get) || !isfun(archive?.replace)) throw new Error('archiveDocText 需要 docTexts 集合(具 get／replace 方法)')
     if (!isobj(doc) || !doc.id) return { ok: false, reason: '缺文件 id' }
-    if (!isobj(o)) o = {}
+    if (!isParamObj(o)) o = {}
     const text = String(doc.text ?? '')
     const feed = String(doc.feedText ?? '')
     if (!text && !feed) return { ok: false, reason: '無原文' }

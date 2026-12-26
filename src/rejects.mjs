@@ -9,6 +9,8 @@
 //   計全部符合篩選者(不受 limit 影響,limit 只截斷 rows);待辦總表(pending)不受篩選影響,只依所選物件決定要算哪些。
 //   列依決定時刻(at)新到舊排序,無 at 者排後;同時刻依物件順序、id 定序(輸出可重現)。
 // 【純讀】只呼叫集合之 select 與讀回溯帳檔;不呼叫 patch／insertNew／replace／del,不寫任何檔案(含不建立回溯帳)。
+// 【篩選從嚴】(core/captureOptions)物件、狀態、類別、主機、時刻、上限、帳檔給了而無效、或鍵名打錯者一律拋,先於讀任何集合——當成未給即不篩而範圍放寬。
+//   空陣列＝一項都不選(未給才是全部):objects 為空陣列者不讀集合,status 或 class 為空陣列者 rows 與 counts 為空(待辦總表不受篩選影響,照列)。
 // 【能證明／不能證明】
 //   能證明:各物件「此刻」落地之剔除狀態,與當時記下之原因及決定時刻;待辦之積壓量與最舊天數(以 nowMs 為基準)。
 //   不能證明:原因之真偽(原因為當時之管線所記,缺欄之記錄無從得知);無決定時刻(at 空)之記錄(彙整貼文、摘要失敗、暫停之來源等)
@@ -22,12 +24,14 @@ import isfun from 'wsemi/src/isfun.mjs'
 import strOneline from 'wsemi/src/strOneline.mjs'
 import { queueAge } from './core/util/queueAge.mjs'
 import { strOf as str, cmp, msOfTimeTZ, msOfTimeTZParam } from './core/util/values.mjs'
+import { strictReader, countOf, numOf, valueOf, namesOf, oneOfEach, ledgerFileOf } from './core/captureOptions.mjs'
 import { readJsonlRows } from './core/util/jsonl.mjs'
 import { toCsv, mdCell } from './core/util/table.mjs'
 import { inBackoff, docQueueStatsOf } from './core/stores/docPolicy.mjs'
 import { browserQueueOn } from './stores/fetchPolicy.mjs'
 import { deadMatcher } from './ops/reviveDocs.mjs'
 import { AREA_META_ID } from './stores/areaPolicy.mjs'
+import { isParamObj } from './core/util/paramObj.mjs'
 
 /** 可匯出之物件:docs(文件)、sources(來源)、clues(待探索線索;集合名 frontier)、areas(領域)、refetch(原文回溯帳之未成功者) */
 export const REJECT_OBJECTS = Object.freeze(['docs', 'sources', 'clues', 'areas', 'refetch'])
@@ -37,18 +41,6 @@ const CLUE_STATUSES = ['pending', 'done', 'failed', 'evicted']
 
 /** 逐列欄位(CSV 欄序) */
 const COLS = ['object', 'id', 'url', 'label', 'status', 'class', 'reason', 'detail', 'at', 'extra']
-
-/**
- * 逗號字串或陣列 → 去空白、去空項之字串陣列(無有效項回 null,即「不篩選」)
- *
- * @param {*} v 輸入陣列或逗號分隔字串
- * @returns {Array|null} 回傳字串陣列或 null
- */
-function listOf(v) {
-    const a = isarr(v) ? v : (isestr(v) ? v.split(',') : [])
-    const out = a.map((x) => str(x).trim()).filter(Boolean)
-    return out.length ? out : null
-}
 
 /**
  * 取來源物件之指定欄(略過 undefined、null、空字串;0 與 false 是有意義之值,保留)
@@ -341,20 +333,21 @@ const countKeyOf = (row) => `${row.object}:${row.status}:${row.class}`
  *
  * @param {Object} stores 輸入集合 { docs, sources, frontier, areas }(各具 select(find?);只依 opt.objects 所需者必備)
  * @param {Object} [opt={}] 輸入設定
- * @param {Array} [opt.objects] 輸入要列之物件(REJECT_OBJECTS 之子集;預設全部;空陣列視同未給)
- * @param {Array} [opt.status] 輸入只列這些狀態(列之 status:文件之 status、來源 disabled／paused、線索與領域之 status、回溯之 outcome;空陣列視同未給)
- * @param {Array} [opt.class] 輸入只列這些類別(rejectClassOf 之值;空陣列視同未給)
- * @param {String} [opt.host] 輸入主機名,含子網域(example.com 亦配 a.example.com;無網址之列不符)
+ * @param {Array|String} [opt.objects] 輸入要列之物件(REJECT_OBJECTS 之子集;陣列或逗號分隔字串;未給＝全部,空陣列＝一種都不列、不讀集合)
+ * @param {Array|String} [opt.status] 輸入只列這些狀態(列之 status:文件之 status、來源 disabled／paused、線索與領域之 status、回溯之 outcome;陣列或逗號分隔字串;
+ *   未給＝不篩,空陣列＝一列都不選)
+ * @param {Array|String} [opt.class] 輸入只列這些類別(rejectClassOf 之值;陣列或逗號分隔字串;未給＝不篩,空陣列＝一列都不選)
+ * @param {String} [opt.host] 輸入主機名,含子網域(example.com 亦配 a.example.com;無網址之列不符;給了而非主機名〔含空字串〕即拋)
  * @param {String} [opt.since] 輸入帶時差之時刻字串(YYYY-MM-DDTHH:mm:ss[.sss] 加 Z 或 ±hh:mm),只列決定時刻(at)不早於此者(無 at 或 at 非帶時差者排除;
  *   未給〔undefined、null、空字串、空白〕不篩;省略偏移、只給日期、非字串等拋錯,不靜默放寬)
- * @param {Integer} [opt.limit] 輸入 rows 上限(正整數;counts 與 pending 不受影響)
- * @param {Number} [opt.nowMs=Date.now()] 輸入現在時刻毫秒(待辦之退避判斷與最舊天數)
+ * @param {Integer} [opt.limit] 輸入 rows 上限(正整數或其數字字串;未給不限;counts 與 pending 不受影響)
+ * @param {Number} [opt.nowMs=Date.now()] 輸入現在時刻毫秒(非負有限數;待辦之退避判斷與最舊天數)
  * @param {Object} [opt.capture] 輸入抓取設定(settings.capture;待辦之佇列分法依其瀏覽器佇列開關——停用時指名瀏覽器之件併回補全文佇列,
  *   與補全文段同一分法;未給視同開啟)
- * @param {String} [opt.ledgerFile] 輸入回溯帳(JSONL)絕對路徑;不存在即略過(refetch 無資料)
+ * @param {String} [opt.ledgerFile] 輸入回溯帳(JSONL)絕對路徑(非空白字串);未給或檔案不存在即略過(refetch 無資料)
  * @returns {Promise} 回傳 Promise，resolve 回傳 { rows:Array(剔除列,新到舊), counts:{ '物件:狀態:類別': 筆數 }(全部符合篩選者),
  *   pending:{ docs?, clues?, sources?, areas?, refetch? }(待辦總表,不受篩選影響) }
- * @throws {Error} 未知物件、所需集合缺 select、since 非帶時差之時刻字串(invalid opt.since: …)、host 無效時拋出
+ * @throws {Error} opt 非物件或含不認得之鍵、opt 之鍵給了而無效(invalid opt.<鍵>: must be …;objects 含不認得之物件、capture 之 browser.perRun 不合者亦同)時拋出(先於讀任何集合);所需集合缺 select 時拋出
  * @example
  * need test in nodejs.
  *
@@ -364,36 +357,35 @@ const countKeyOf = (row) => `${row.object}:${row.status}:${row.class}`
 export async function rejectListOf(stores, opt = {}) {
 
     //check
-    if (!isobj(stores)) {
+    if (!isParamObj(stores)) {
         throw new Error('rejectListOf 需要 stores 物件（docs、sources、frontier、areas）')
     }
-    if (!isobj(opt)) {
-        opt = {}
-    }
-    const objs = [...new Set(listOf(opt.objects) || REJECT_OBJECTS)]
-    for (const o of objs) {
-        if (!REJECT_OBJECTS.includes(o)) throw new Error(`rejectListOf 未知物件「${o}」（可用：${REJECT_OBJECTS.join('、')}）`)
-    }
+    const rd = strictReader('rejectListOf', opt, 'opt', ['objects', 'status', 'class', 'host', 'since', 'limit', 'nowMs', 'capture', 'ledgerFile'])
+    const objs = [...new Set(oneOfEach(namesOf(rd, 'objects'), REJECT_OBJECTS, 'opt.objects') || REJECT_OBJECTS)]
     const need = (name, why) => {
         if (!isfun(stores[name]?.select)) throw new Error(`rejectListOf 需要 stores.${name}（具 select 方法；${why}）`)
         return stores[name]
     }
-    const statusList = listOf(opt.status)
-    const classList = listOf(opt.class)
+    const statusList = namesOf(rd, 'status')
+    const classList = namesOf(rd, 'class')
     const statusSet = statusList ? new Set(statusList) : null
     const classSet = classList ? new Set(classList) : null
     // 字串去頭尾空白後判定;空白視同未給。給了而非帶時差之時刻字串即拋(不靜默放寬,亦不依主機時區解讀)
-    const sinceGiven = msOfTimeTZParam(typeof opt.since === 'string' ? opt.since.trim() : opt.since, 'opt.since')
+    const since = valueOf(rd, 'since')
+    const sinceGiven = msOfTimeTZParam(typeof since === 'string' ? since.trim() : since, 'opt.since')
     const sinceMs = Number.isFinite(sinceGiven) ? sinceGiven : null
     let hostMatch = null
-    if (str(opt.host).trim()) {
-        const host = hostOf(opt.host)
-        if (!host) throw new Error(`rejectListOf 之 host 須為主機名，收到「${str(opt.host)}」`)
-        const m = deadMatcher({ host })
+    const hostGiven = rd.strict('host', '', (v) => isestr(v) && !!hostOf(v), 'a host name')
+    if (hostGiven) {
+        const m = deadMatcher({ host: hostOf(hostGiven) })
         hostMatch = (url) => m({ url })
     }
-    const limit = Number.isInteger(opt.limit) && opt.limit > 0 ? opt.limit : Infinity
-    const nowMs = Number.isFinite(opt.nowMs) ? opt.nowMs : Date.now()
+    const limit = countOf(rd, 'limit', Infinity)
+    const nowMs = numOf(rd, 'nowMs', undefined) ?? Date.now()
+    const capture = rd.strict('capture', null, isParamObj, 'an object')
+    const browser = capture ? valueOf(strictReader('rejectListOf', capture, 'opt.capture'), 'browser') : null
+    countOf(strictReader('rejectListOf', browser, 'opt.capture.browser'), 'perRun', 0, 0) // 由 browserQueueOn 讀
+    const ledgerFile = ledgerFileOf(rd)
 
     // ── 讀(只 select;全部讀完才算,中途不寫任何東西)──
     const wantDocs = objs.includes('docs')
@@ -402,7 +394,7 @@ export async function rejectListOf(stores, opt = {}) {
     const sources = objs.includes('sources') ? await need('sources', '物件 sources').select() : []
     const clues = objs.includes('clues') ? await need('frontier', '物件 clues').select() : []
     const areas = objs.includes('areas') ? (await need('areas', '物件 areas').select()).filter((a) => !str(a?.id).startsWith(AREA_META_ID)) : []
-    const ledger = objs.includes('refetch') ? readLedgerLast(opt.ledgerFile) : new Map()
+    const ledger = objs.includes('refetch') ? readLedgerLast(ledgerFile) : new Map()
     const docById = new Map(docs.map((d) => [str(d.id), d]))
     // 重複件之錨:查無回 'missing'(錨已被刪或尚未入庫)
     const statusOfDoc = (id) => (docById.has(id) ? (str(docById.get(id).status) || '(空)') : 'missing')
@@ -434,7 +426,7 @@ export async function rejectListOf(stores, opt = {}) {
 
     // ── 待辦總表(不受篩選影響)──
     const pending = {}
-    if (wantDocs) pending.docs = pendingDocsOf(docs, nowMs, isobj(opt.capture) ? browserQueueOn(opt.capture) : true)
+    if (wantDocs) pending.docs = pendingDocsOf(docs, nowMs, capture ? browserQueueOn(capture) : true)
     if (objs.includes('clues')) pending.clues = pendingCluesOf(clues, nowMs)
     if (objs.includes('sources')) pending.sources = pendingSourcesOf(sources)
     if (objs.includes('areas')) pending.areas = { total: areas.length, byStatus: countBy(areas, (a) => str(a.status) || '(空)') }
@@ -529,7 +521,7 @@ function pendingLinesOf(p) {
  * @param {Object} [opt.counts] 輸入 rejectListOf 之 counts(未給則由 rows 計——此時為 rows 內之計數,非全部符合者)
  * @param {Object} [opt.pending] 輸入 rejectListOf 之 pending(未給則不列待辦總表)
  * @param {String} [opt.title] 輸入標題(預設「剔除清單與待辦總表」;含換行者壓成單行)
- * @param {String} [opt.note] 輸入標題下之說明文字(如產出時刻與篩選條件)
+ * @param {String} [opt.note] 輸入標題下之說明文字(如產出時刻與篩選條件;含換行者壓成單行,不得在報告中另起段落或標題)
  * @param {Boolean} [opt.list=true] 輸入是否列逐列表;false 只出待辦總表與計數表
  * @returns {String} 回傳 Markdown 字串
  * @example
@@ -540,15 +532,16 @@ function pendingLinesOf(p) {
 export function rowsToMd(rows, opt = {}) {
 
     //check
-    if (!isobj(opt)) {
+    if (!isParamObj(opt)) {
         opt = {}
     }
 
     const list = isarr(rows) ? rows : []
-    const counts = isobj(opt.counts) ? opt.counts : countBy(list, countKeyOf)
+    const counts = isParamObj(opt.counts) ? opt.counts : countBy(list, countKeyOf)
     const out = [`# ${strOneline(str(opt.title)) || '剔除清單與待辦總表'}`]
-    if (isestr(opt.note)) out.push(opt.note)
-    if (isobj(opt.pending)) {
+    const note = strOneline(str(opt.note))
+    if (note) out.push(note)
+    if (isParamObj(opt.pending)) {
         out.push('## 待辦總表', mdTable(['物件', '項目', '數量', '最舊（天）'], ['l', 'l', 'r', 'r'], pendingLinesOf(opt.pending)))
     }
     // 計數鍵為 `物件:狀態:類別`(類別可含冒號,故只切前兩個)

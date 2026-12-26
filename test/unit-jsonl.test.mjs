@@ -2,6 +2,7 @@
 // 規則(出自 core/util/jsonl 檔頭與 JSDoc;2026-10-12 關聯套件審計終審 D15):
 //   ①缺檔＝空帳([]);②壞行(無法解析或非物件之列,含檔尾截斷之半行)略過並逐行回報 { line, error }(未給 onBad 即靜默略過),不整檔作廢;
 //   ③讀取本身失敗(路徑為目錄等)即拋「JSONL 帳讀取失敗」,不假裝成空帳;④append 先補尾換行:檔尾非換行時先補一個換行,前次被砍之半行不與本列黏成一行;
+//   ⑦任一列無法表示為 JSON(大整數、循環參照、toJSON 拋錯、undefined、函數)→ 整批不寫、不建目錄,拋「JSONL 帳寫入失敗（檔名）」之 Error,訊息不含列之內容;
 //   ⑤目錄於首次寫入時建立;空陣列不寫、不建目錄;⑥appendJsonlRow 為單列形,寫入之列與讀回逐欄相同
 // 執行:自套件根 node <mocha> test/unit-jsonl.test.mjs(暫存 test/_tmp/jsonl-<pid>,測完即刪)
 
@@ -50,6 +51,53 @@ describe('unit-jsonl', function() {
         const f = fileOf()
         fs.mkdirSync(f, { recursive: true })
         assert.throws(() => readJsonlRows(f), /^Error: JSONL 帳讀取失敗（x\.jsonl）：/)
+    })
+
+    it('⑦無法表示為 JSON 之列:整批不寫(同批之其他列亦不寫)、不建目錄;拋錯為同一形狀之 Error,含檔名與第幾列、不含列之內容', () => {
+        const loop = { id: '機密甲' }
+        loop.self = loop
+        const cases = {
+            '大整數': { id: '機密甲', n: 10n },
+            '循環參照': loop,
+            'toJSON 拋字串': {
+                id: '機密甲',
+                toJSON() {
+                    throw '機密甲' // eslint-disable-line no-throw-literal
+                }
+            },
+            'toJSON 拋 null': {
+                toJSON() {
+                    throw null // eslint-disable-line no-throw-literal
+                }
+            },
+            '讀取即拋': Object.defineProperty({}, 'k', {
+                enumerable: true,
+                get() {
+                    throw new Error('機密甲')
+                }
+            }),
+            undefined,
+            '函數': () => {},
+            'toJSON 回 undefined': { toJSON: () => undefined },
+        }
+        for (const [name, bad] of Object.entries(cases)) {
+            const f = fileOf()
+            let err = null
+            try {
+                appendJsonlRows(f, [{ a: 1 }, bad])
+            }
+            catch (e) {
+                err = e
+            }
+            assert.ok(err instanceof Error, name)
+            assert.match(err.message, /^JSONL 帳寫入失敗（x\.jsonl）：第 2 列無法表示為 JSON$/, name)
+            assert.equal(fs.existsSync(path.dirname(f)), false, `${name}：整批不寫、不建目錄`)
+        }
+        // 帳已存在者一字不改
+        const g = fileOf()
+        appendJsonlRow(g, { a: 1 })
+        assert.throws(() => appendJsonlRow(g, loop), /第 1 列無法表示為 JSON/)
+        assert.deepEqual(readJsonlRows(g), [{ a: 1 }])
     })
 
     it('④尾端半行之續寫:檔尾非換行時先補換行,壞的只有那半行、新列完好;檔尾已有換行者不多補', () => {

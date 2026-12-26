@@ -40,8 +40,11 @@ import { archiveDocText } from '../core/stores/docTexts.mjs'
 import { defaultToLinkedRecord } from '../core/util/records.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
+import { errText } from '../core/util/errText.mjs'
 import { toPatterns } from '../core/util/patterns.mjs'
 import { netDownAtStart, netDownNow } from '../core/util/netGuard.mjs'
+import { strictReader, countOf, boolOf, funOf, chainOf } from '../core/captureOptions.mjs'
+import { GATE_USES, BROWSER_USES, readSettings, usingSettings, checkChainSettings } from '../core/settingsUse.mjs'
 import { createContentGate, dedupeText, gateVersionOf } from '../stores/contentGate.mjs'
 import { checkTitleBody } from '../standards/docStandards.mjs'
 import { contentIndexOf, isContentAnchor, matchSameContent, sameContentPatch } from '../stores/contentIndex.mjs'
@@ -102,7 +105,7 @@ async function archiveNow(ctx, msg, rec, o = {}) {
     }
     catch (e) {
         count(msg, 'archiveFailed')
-        ctx.log.warn(`內文[${oneline(rec.title || rec.url, 40)}] 原文另存失敗（${oneline(e?.message, 120)}；落庫照常，瘦身時補存）`)
+        ctx.log.warn(`內文[${oneline(rec.title || rec.url, 40)}] 原文另存失敗（${oneline(errText(e), 120)}；落庫照常，瘦身時補存）`)
     }
     return false
 }
@@ -112,9 +115,10 @@ async function archiveNow(ctx, msg, rec, o = {}) {
  *
  * 讀 msg.data.title;寫 msg.data._titleSkip(Boolean)。不短路。
  *
- * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
- * @param {Array} [opt.patterns] 輸入標題比對之正則陣列,未給則以 toPatterns 編譯 ctx.deps.settings.capture.articles.skipTitlePatterns(RegExp 或 { p, f })
+ * @param {Object} [opt={}] 輸入子階段 opts
+ * @param {Array} [opt.patterns] 輸入標題比對之正則陣列(空陣列＝一篇都不預篩),未給則以 toPatterns 編譯 ctx.deps.settings.capture.articles.skipTitlePatterns(RegExp 或 { p, f })
  * @returns {Object} 回傳 defineMw 產物
+ * @throws {Error} opt 非物件、opt.patterns 給了而非 RegExp 之陣列時建構即拋出
  * @example
  * let run = composeChain([mwTitleSkip({ patterns: [/週報|彙整/] })])
  * let a = await run(makeMsg('doc', { title: '天文週報 第12期' }), { deps: {} })
@@ -125,18 +129,17 @@ async function archiveNow(ctx, msg, rec, o = {}) {
 export const mwTitleSkip = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const ownPatterns = strictReader('mwTitleSkip', opt).strict('patterns', null, (v) => Array.isArray(v) && v.every((x) => x instanceof RegExp), 'an array of RegExp')
+    const read = (settings) => readSettings('mwTitleSkip', settings, { articles: { skipTitlePatterns: !ownPatterns && 'patterns' } }).articles
 
-    return defineMw({
+    return usingSettings(defineMw({
         name: 'titleSkip',
         handle: async (msg, ctx, next) => {
-            const patterns = opt.patterns || toPatterns(ctx.deps.settings.capture.articles.skipTitlePatterns, 'capture.articles.skipTitlePatterns')
+            const patterns = ownPatterns || toPatterns(read(ctx.deps.settings).skipTitlePatterns, 'capture.articles.skipTitlePatterns')
             msg.data._titleSkip = patterns.some((re) => re.test(msg.data.title || ''))
             return next(msg)
         },
-    })
+    }), read)
 }
 
 /**
@@ -170,12 +173,12 @@ export const mwRouteFetcher = () => defineFirstMw({
  * 讀 msg.data._route／msg.data.fetcher／msg.data.kind／msg.data.title／msg.data.url／msg.data.fetchTries;
  * 寫 msg.data._tries、msg.data._fetched、msg.data._fetcherId(實際使用之抓取器 id,分流規則據此判)。不短路。
  *
- * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
+ * @param {Object} [opt={}] 輸入子階段 opts
  * @param {Function} [opt.timeoutMsOf] 輸入逐篇逾時 (doc, { remainingMs, left, index }) => 毫秒(回非正整數即用抓取器或設定之逾時):
  *   單輪流程依本段可用之剩餘時間逐篇分配逾時(remainingMs＝整輪剩餘扣掉保留給後段之時間,未給保留即整輪剩餘;left＝本輪排在本篇之後之篇數、
  *   index＝本篇序;皆以本輪取件時之序計)
  * @returns {Object} 回傳 defineMw 產物
- * @throws {Error} 無可用內文抓取器(kind 未指定或未註冊)時拋出
+ * @throws {Error} opt 非物件、opt.timeoutMsOf 給了而非函數時建構即拋出;無可用內文抓取器(kind 未指定或未註冊)時於鏈上執行時拋出
  * @example
  * // W 為 w-data-pipeline 之預設匯出(import W from 'w-data-pipeline/src/WDataPipeline.mjs')
  * let fetcher = W.defineFetcher({ id: 'article', role: 'detail', kinds: ['web'], fetch: async () => ({ ok: true, text: '黑洞光譜的全文內容。', title: '黑洞光譜' }) })
@@ -185,12 +188,23 @@ export const mwRouteFetcher = () => defineFirstMw({
  * console.log(out.data._fetcherId, out.data._tries, out.data._fetched.ok, out.data._fetched.contentLength)
  * // => article 1 true 10
  */
-export const mwFetchDetail = (opt = {}) => defineMw({
+export const mwFetchDetail = (opt = {}) => fetchDetailMw(funOf(strictReader('mwFetchDetail', opt), 'timeoutMsOf'))
+
+/**
+ * fetchDetail 環所用之設定(core/settingsUse)
+ *
+ * @param {*} settings 輸入設定
+ * @returns {Object} 回傳 { timeoutMs }
+ */
+const readFetchDetail = (settings) => readSettings('mwFetchDetail', settings, { articles: { timeoutMs: 'timer' } }).articles
+
+/** 內文抓取環之本體(見 mwFetchDetail);timeoutOf 為逐篇逾時函數或 null */
+const fetchDetailMw = (timeoutOf) => usingSettings(defineMw({
     name: 'fetchDetail',
     handle: async (msg, ctx, next) => {
         const doc = msg.data
         const { registry, settings } = ctx.deps
-        const timeoutOf = isobj(opt) && typeof opt.timeoutMsOf === 'function' ? opt.timeoutMsOf : null
+        const art = readFetchDetail(settings)
         const fetcher = registry.resolve('detail', { ...doc, fetcher: doc._route || undefined }, ctx)
         if (!fetcher) throw new Error(`無可用內文抓取器（kind=${doc.kind || '未指定'}）`)
         doc._tries = (doc.fetchTries || 0) + 1
@@ -206,7 +220,7 @@ export const mwFetchDetail = (opt = {}) => defineMw({
             return next(msg)
         }
         try {
-            let timeoutMs = fetchTimeoutMsOf(fetcher, settings.capture.articles.timeoutMs)
+            let timeoutMs = fetchTimeoutMsOf(fetcher, art.timeoutMs)
             if (timeoutOf) {
                 // 剩餘時間:本段(扣保留後;由 stageDetailFetch 以 _stageRemainingMs 注入);獨立呼叫本環而無注入者為整輪剩餘(保留 0 之閘,不扣)
                 const remainingMs = typeof doc._stageRemainingMs === 'function' ? doc._stageRemainingMs() : stageReserveGateOf(ctx, 0).remainingMs()
@@ -220,12 +234,12 @@ export const mwFetchDetail = (opt = {}) => defineMw({
             else ctx.log.warn(`內文[${label}] 失敗（${doc._fetched.reason}：${oneline(doc._fetched.message, 120)}${fetcher.id === 'browser' ? `；階梯 ${(doc._fetched.extra?.steps || []).join('→')}` : ''}）`)
         }
         catch (e) {
-            doc._fetched = { ok: false, reason: isTimeoutError(e) ? 'timeout' : 'fetch-error', message: oneline(e?.message, 300), text: '', title: '', links: [], extra: {} }
-            ctx.log.warn(`內文[${label}] 失敗（${doc._fetched.reason}）：${oneline(e?.message, 200)}`)
+            doc._fetched = { ok: false, reason: isTimeoutError(e) ? 'timeout' : 'fetch-error', message: oneline(errText(e), 300), text: '', title: '', links: [], extra: {} }
+            ctx.log.warn(`內文[${label}] 失敗（${doc._fetched.reason}）：${oneline(errText(e), 200)}`)
         }
         return next(msg)
     },
-})
+}), readFetchDetail)
 
 /**
  * 檢定標準 CS2:記錄標題(清單／feed 所給)之詞皆不見於正文 → 錯頁(與符合度掃描同一判定 docStandards.checkTitleBody);
@@ -310,12 +324,13 @@ function noteLinkFiltered(msg, counts) {
  * console.log(out.data._fetched.ok, out.data._fetched.reason, out.stats)
  * // => false paywall { gate_paywall: 1 }
  */
-export const mwContentGate = () => defineMw({
+export const mwContentGate = () => usingSettings(defineMw({
     name: 'contentGate',
     when: (m) => !m.data._titleSkip && m.data._fetched?.ok === true && !m.data._gateExempt,
     handle: async (msg, ctx, next) => {
         const doc = msg.data
         const f = doc._fetched
+        const { titleMismatch } = readContentGate(ctx.deps.settings)
         const gate = doc._gate || createContentGate(ctx.deps.settings.capture.standards)
         const g = gate.assess({ text: f.text, title: f.title || doc.title, adapterId: f.extra?.adapterId, url: doc.url, finalUrl: f.extra?.finalUrl || '' })
         if (!g.ok) {
@@ -326,7 +341,7 @@ export const mwContentGate = () => defineMw({
         }
         // 檢定標準 CS2:正文抓取器 → 轉瀏覽器重抓;瀏覽器亦不符 → 終態(dead,類別 title-mismatch,可 revive)——分流見 fetchPolicy.classifyFetch;
         //   capture.standards.titleMismatch:false 即不判(零件庫用法之選項;符合度掃描列停用)
-        const tm = ctx.deps.settings.capture.standards?.titleMismatch === false ? '' : titleMismatchOf(doc, f.text)
+        const tm = titleMismatch === false ? '' : titleMismatchOf(doc, f.text)
         if (tm) {
             doc._fetched = { ...f, ok: false, reason: 'title-mismatch', message: tm, gate: 'title-mismatch' }
             count(msg, 'gate_title-mismatch')
@@ -334,7 +349,17 @@ export const mwContentGate = () => defineMw({
         }
         return next(msg)
     },
-})
+}), readContentGate)
+
+/**
+ * contentGate 環所用之設定(core/settingsUse)
+ *
+ * @param {*} settings 輸入設定
+ * @returns {Object} 回傳 { 健全閘之參數, titleMismatch }
+ */
+function readContentGate(settings) {
+    return readSettings('mwContentGate', settings, { standards: { ...GATE_USES, titleMismatch: 'bool' } }).standards
+}
 
 /**
  * 延後至瀏覽器佇列(不計 tries):路由欄位經 browserQueueFields(已在佇列者保留原進佇列時刻——每次延後皆重設者,
@@ -367,9 +392,10 @@ async function deferToBrowser(ctx, msg, cls, why) {
  *   不可開工 → feed 足量者放行交 feed 退路,否則延後(短路);
  * - 瀏覽器抓取器之失敗:環境失敗 → 延後(短路);其餘依結果判 final 或 browser-failed(計 tries,仍留瀏覽器佇列)。
  *
- * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
+ * @param {Object} [opt={}] 輸入子階段 opts
  * @param {Function} [opt.runCli] 輸入子行程執行器(測試注入,傳給 runBrowserCli)
  * @returns {Object} 回傳 defineMw 產物
+ * @throws {Error} opt 非物件、opt.runCli 給了而非函數時建構即拋出(當成未給即啟動真實瀏覽器)
  * @example
  * // 瀏覽器佇列件(_fetcherId 為 browser)失敗且非環境失敗:標記 browser-failed 後續走，仍留瀏覽器佇列待下輪(不啟動瀏覽器)
  * let fetched = { ok: false, reason: 'timeout', message: '逾時', extra: {} }
@@ -382,16 +408,16 @@ async function deferToBrowser(ctx, msg, cls, why) {
 export const mwBrowserRetry = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const runCli = funOf(strictReader('mwBrowserRetry', opt), 'runCli')
+    const read = (settings) => readSettings('mwBrowserRetry', settings, { ...BROWSER_USES, standards: GATE_USES })
 
-    return defineMw({
+    return usingSettings(defineMw({
         name: 'browserRetry',
         when: (m) => !m.data._titleSkip && !!m.data._fetched && m.data._fetched.ok !== true,
         handle: async (msg, ctx, next) => {
             const doc = msg.data
             const f = doc._fetched
+            const use = read(ctx.deps.settings)
             const cap = ctx.deps.settings.capture
             // feed 可作退路(長度＋同一健全閘)才放棄延後;只看長度時 feed 未過閘即落庫計次
             let feedOk
@@ -422,14 +448,14 @@ export const mwBrowserRetry = (opt = {}) => {
                 doc._class = { action: 'retry', cls: c.cls, why: '瀏覽器分流停用' }
                 return next(msg)
             }
-            const steps = ladderFor(c.cls, { camofoxEnabled: cap.browser.camofox.enabled, crossRound: false })
+            const steps = ladderFor(c.cls, { camofoxEnabled: use['browser.camofox'].enabled, crossRound: false })
             if (!round.canStart(steps)) {
                 if (feedUsable()) return next(msg)
                 await deferToBrowser(ctx, msg, c.cls, '本輪瀏覽器配額／時間用盡或方法斷路')
                 return msg
             }
             round.take()
-            const r = await runBrowserCli(doc.url, steps, { capture: cap, tmpDir: ctx.deps.dirs?.tmp, tag: doc.id, skip: [...round.broken], adapterSpecs: ctx.deps.siteAdapterSpecs, runCli: opt.runCli })
+            const r = await runBrowserCli(doc.url, steps, { capture: cap, tmpDir: ctx.deps.dirs?.tmp, tag: doc.id, skip: [...round.broken], adapterSpecs: ctx.deps.siteAdapterSpecs, runCli })
             round.account(r)
             const trail = (r.steps || []).map((s) => `${s.step}:${s.ok ? 'ok' : (s.skipped || s.gate || s.reason || 'fail')}`).join('→')
             const label = oneline(doc.title || doc.url, 40)
@@ -467,7 +493,7 @@ export const mwBrowserRetry = (opt = {}) => {
             ctx.log.warn(`內文[${label}] 瀏覽器亦失敗（${r.reason}：${oneline(r.message, 100)}；${trail}）`)
             return next(msg)
         },
-    })
+    }), read)
 }
 
 /**
@@ -482,10 +508,11 @@ export const mwBrowserRetry = (opt = {}) => {
  * 濾除之連結(抓取器 extra.linkFiltered 逐因計數)與逾每篇上限而未轉錄者計入鏈統計(linkFiltered_<類別>)並見於日誌;
  * 去重層不收者(無自然鍵或主鍵無法入庫)計入 itemsInvalid(同輪抓與線索探測),見於子階段報告之 detail.invalid。
  *
- * @param {Object} [opt={}] 輸入子階段 opts,非物件則回退為 {}
+ * @param {Object} [opt={}] 輸入子階段 opts
  * @param {Function} [opt.toLinkedRecord] 輸入連結→doc 記錄轉換函數,未給用預設 toLinkedRecord
- * @param {Integer} [opt.linksPerDoc] 輸入單篇最多轉錄幾條連結,未給則用 settings.capture.articles.aggregatorLinksPerDoc
+ * @param {Integer} [opt.linksPerDoc] 輸入單篇最多轉錄幾條連結(非負整數;0＝不轉錄),未給則用 settings.capture.articles.aggregatorLinksPerDoc
  * @returns {Object} 回傳 defineMw 產物
+ * @throws {Error} opt 非物件、opt.toLinkedRecord 給了而非函數、opt.linksPerDoc 給了而非非負整數時建構即拋出
  * @example
  * // 彙整貼文(_titleSkip)抓取成功但無連結可轉錄:標記 skip(routine)並短路
  * let patches = []
@@ -502,21 +529,23 @@ export const mwBrowserRetry = (opt = {}) => {
 export const mwTranscodeLinks = (opt = {}) => {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const rd = strictReader('mwTranscodeLinks', opt)
+    const ownToLinked = funOf(rd, 'toLinkedRecord')
+    const ownLinksPerDoc = countOf(rd, 'linksPerDoc', null, 0)
+    const read = (settings) => readSettings('mwTranscodeLinks', settings, { articles: { aggregatorLinksPerDoc: ownLinksPerDoc === null && 'count0' }, standards: { sameContent: 'bool' } })
 
-    return defineMw({
+    return usingSettings(defineMw({
         name: 'transcodeLinks',
         when: (m) => !!m.data._titleSkip && !!m.data._fetched,
         handle: async (msg, ctx, next) => {
             const doc = msg.data
             const { stores, seen, clock, settings } = ctx.deps
+            const linksPerDoc = ownLinksPerDoc ?? read(settings).articles.aggregatorLinksPerDoc // 有無連結皆先驗
             const f = doc._fetched
             const links = (f.ok && f.links) || []
             if (links.length > 0) {
-                const toLinked = opt.toLinkedRecord || defaultToLinkedRecord(ctx.deps)
-                const take = links.slice(0, opt.linksPerDoc ?? settings.capture.articles.aggregatorLinksPerDoc)
+                const toLinked = ownToLinked || defaultToLinkedRecord(ctx.deps)
+                const take = links.slice(0, linksPerDoc)
                 const linked = take.map((l) => toLinked(l, doc, { nowIso: clock.iso8() }))
                 const ins = await seen.admit(linked)
                 const same = await markSameContent(ctx, ins.fresh || []) // 檢定標準 CS10:轉錄亦為入庫入口
@@ -541,7 +570,7 @@ export const mwTranscodeLinks = (opt = {}) => {
             doc._class = c.action === 'final' ? { action: 'final', cls: c.cls } : { action: 'retry', cls: c.cls || 'other' }
             return next(msg)
         },
-    })
+    }), read)
 }
 
 /**
@@ -568,12 +597,13 @@ export const mwTranscodeLinks = (opt = {}) => {
  * console.log(halted, out.stats, patches[0].status, patches[0].textFrom)
  * // => feedFallback { filled: 1 } raw feed
  */
-export const mwFeedFallback = () => defineMw({
+export const mwFeedFallback = () => usingSettings(defineMw({
     name: 'feedFallback',
     when: (m) => !!m.data._fetched && !m.data._fetched.ok && !m.data._titleSkip,
     handle: async (msg, ctx, next) => {
         const doc = msg.data
         const { stores, settings, clock } = ctx.deps
+        readFeedFallback(settings)
         // feed 內文同過健全閘(門檻＝minFallbackChars):feed 裡的付費預告／佔位／亂碼不可繞過正文之閘門;
         //   長度條件以入庫前之 feed 原長判(feedFullLength)——判定與瀏覽器升級之「放棄延後」同一函數 feedUsableOf
         const fu = feedUsableOf(doc, settings.capture.standards)
@@ -624,7 +654,17 @@ export const mwFeedFallback = () => defineMw({
         ctx.log.info(`全文[${oneline(doc.title, 40)}] 抓取失敗（${doc._fetched.reason}），改用 feed 內文`)
         return msg // 短路:已入彙整佇列
     },
-})
+}), readFeedFallback)
+
+/**
+ * feedFallback 環所用之設定(core/settingsUse)
+ *
+ * @param {*} settings 輸入設定
+ * @returns {Object} 回傳 { articles, standards }
+ */
+function readFeedFallback(settings) {
+    return readSettings('mwFeedFallback', settings, { articles: { archiveText: 'bool' }, standards: { ...GATE_USES, sameContent: 'bool' } })
+}
 
 /**
  * mw 錨點 capture.detailFetch.persistOutcome:落庫:成功→raw(素材就緒;轉址至既有文件者→skip 重複);失敗→依分流:
@@ -653,12 +693,12 @@ export const mwFeedFallback = () => defineMw({
  * console.log(patches[1].status, patches[1].fetchTries, patches[1].retryAt)
  * // => new 1 2026-08-31T22:00:00.000Z
  */
-export const mwPersistOutcome = () => defineMw({
+export const mwPersistOutcome = () => usingSettings(defineMw({
     name: 'persistOutcome',
     handle: async (msg, ctx, next) => {
         const doc = msg.data
         const { stores, settings, seen, clock } = ctx.deps
-        const art = settings.capture.articles // 補全文設定組(maxTextChars、maxTries、retryBackoffHours)
+        const art = readPersist(settings).articles // 補全文設定組(maxTextChars、maxTries、retryBackoffHours)
         const f = doc._fetched
         if (f?.ok) {
             // 轉址後之內容若已是另一篇既有文件(Google News 包裝頁、短網址、跨站轉載):不重複入庫——該文件須已取得內容
@@ -704,7 +744,7 @@ export const mwPersistOutcome = () => defineMw({
                 textLength: text.length, // 實際存入之長度(切點不切開字元時可能少於上限一個碼元)
                 fullLength: f.text.length, // 截斷前之原長(下游處理之截斷明示讀它)
                 dedupedChars: dd.removed, // 恆寫(0 亦寫;見 feed 退路處同理)
-                title: doc.title || f.title,
+                title: doc.title || (typeof f.title === 'string' ? f.title.toWellFormed() : f.title), // 頁面標題含孤立代理字元者儲存層整筆拒收
                 status: 'raw',
                 fetchTries: doc._tries,
                 fetcher: doc.fetcher === 'browser' ? '' : (doc.fetcher || ''),
@@ -763,7 +803,20 @@ export const mwPersistOutcome = () => defineMw({
         }
         return next(msg)
     },
-})
+}), readPersist)
+
+/**
+ * persistOutcome 環所用之設定(core/settingsUse)
+ *
+ * @param {*} settings 輸入設定
+ * @returns {Object} 回傳 { articles, standards }
+ */
+function readPersist(settings) {
+    return readSettings('mwPersistOutcome', settings, {
+        articles: { maxTextChars: 'count1', maxTries: 'count1', retryBackoffHours: 'num0', archiveText: 'bool' },
+        standards: { ...GATE_USES, sameContent: 'bool' },
+    })
+}
 
 /**
  * 逐篇補全文子階段工廠:逐 doc 一條 msg 依序流過 titleSkip → routeFetcher → fetchDetail → contentGate → browserRetry → transcodeLinks → feedFallback → persistOutcome 八環(可 tap／chain 掛載)
@@ -771,7 +824,7 @@ export const mwPersistOutcome = () => defineMw({
  * run(ctx) 先確認本機網路，再分補全文佇列(status new 且非指名瀏覽器)與瀏覽器佇列(doc.fetcher 為 browser)兩段依時間預算逐篇跑鏈，
  * 回傳統一 report(detail 含 filled、aggregated、titleSkipped、dead、finalDead、duplicate、sameContent、left、queued、browser* 等計數)。
  *
- * @param {Object} [opt={}] 輸入子階段設定,非物件則回退為 {};可含 chain, tap, patterns, toLinkedRecord, linksPerDoc, articlesPerRun(每輪補全文篇數,預設 capture.articles.perRun), runCli,
+ * @param {Object} [opt={}] 輸入子階段設定;可含 chain(非空陣列;內建各環即不執行,只由其讀取之選項不起作用而仍照檢), tap, patterns, toLinkedRecord, linksPerDoc, articlesPerRun(每輪補全文篇數,非負整數,0＝不抓;預設 capture.articles.perRun), runCli,
  *   pick(本輪取件 (candidates, { ctx, quota, queues }) => 文件陣列:候選為補全文佇列依現行排序之全部,回傳者截至 quota、須為候選之成員——零件庫用法之
  *   「選完才抓」,如使用端以標題 AI 選文),timeoutMsOf(逐篇逾時,見 mwFetchDetail);階段契約欄位 enabled／when 等(core/kernel stageFields)
  * @param {Number|Function} [opt.reserveMs] 輸入保留給後段之毫秒數(非負)，或 (ctx) => 毫秒數(每輪求值):> 0 時補全文佇列每次取件前須「整輪剩餘 − 保留 ≥ 一次抓取之估計
@@ -779,7 +832,9 @@ export const mwPersistOutcome = () => defineMw({
  *   timeoutMsOf 之 remainingMs 亦扣保留。由組裝者注入(如後段工作之最低時間),本段不讀他工作之設定。未給(或 null)則取每輪依賴之 ctx.deps.reserveMs,皆未給為 0
  *   (只守整輪逾期,行為不變);明給 0 優先於依賴
  * @returns {Object} 回傳階段物件 { name:'detailFetch', run(ctx) }
- * @throws {Error} run 時 opt.pick 回傳非陣列(須回傳候選之子集陣列)時拋出;opt.reserveMs 非非負毫秒數亦非函數時建構即拋出(deps.reserveMs 不合、函數回傳不合者於該輪開工時拋出)
+ * @throws {Error} opt 非物件,或 articlesPerRun、pick、patterns、toLinkedRecord、linksPerDoc、timeoutMsOf、runCli、enabled、chain 給了而無效(invalid opt.<鍵>: must be …)時建構即拋出;
+ *   run 時本段與各環會用到之設定給了而無效(invalid settings.<路徑>: must be …)即拋出,先於任何讀寫、本機網路探測與 AI 呼叫;
+ *   run 時 opt.pick 回傳非陣列(須回傳候選之子集陣列)時拋出;opt.reserveMs 非非負毫秒數亦非函數時建構即拋出(deps.reserveMs 不合、函數回傳不合者於該輪開工時拋出)
  * @example
  * // W 為 w-data-pipeline 之預設匯出(import W from 'w-data-pipeline/src/WDataPipeline.mjs')
  * let rows = [{ id: 'd1', status: 'new', kind: 'web', title: '黑洞光譜', url: 'https://example.com/post/1', fetchTries: 0 }]
@@ -807,22 +862,31 @@ export const mwPersistOutcome = () => defineMw({
 export function stageDetailFetch(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    //   篇數上限與取件函數給了而無效即拋(建構期,先於任何讀寫與抓取):當成未給即抓全部候選
+    const rd = strictReader('stageDetailFetch', opt)
+    opt = opt ?? {}
+    const ownPerRun = countOf(rd, 'articlesPerRun', null, 0)
+    const pick = funOf(rd, 'pick')
+    boolOf(rd, 'enabled', null) // 由子階段執行器讀(stageFields 原樣帶出);無效者不得視為啟用
 
     // 保留時間:opt 明給者優先(建構即檢核);未給者每輪取 ctx.deps.reserveMs(組裝者之依賴);取值規則各段同一份(core/util/stageReserve)
     const reserveFn = stageReserveFnOf(opt, 'stageDetailFetch')
-    const chain = opt.chain || applyTaps(
+    const chain = chainOf(rd, applyTaps(
         [mwTitleSkip(opt), mwRouteFetcher(opt), mwFetchDetail(opt), mwContentGate(opt), mwBrowserRetry(opt), mwTranscodeLinks(opt), mwFeedFallback(opt), mwPersistOutcome(opt)],
         opt.tap, { chainName: 'capture.detailFetch' },
-    )
+    ))
+    const read = (settings) => readSettings('stageDetailFetch', settings, { articles: { perRun: ownPerRun === null && 'count0', timeoutMs: 'timer' }, ...BROWSER_USES, standards: GATE_USES })
     return {
         ...stageFields(opt, { name: 'detailFetch' }),
         run: async (ctx) => {
             const keepMs = reserveFn(ctx) // 本輪之保留(不合法即於此拋出,不先動任何文件)
             const { stores, settings } = ctx.deps
             const cap = settings.capture
+            // 本段與各環所用之設定於此先驗(連結上限、閘之門檻於抓取之後才用,屆時才拋即已對外請求;core/settingsUse)
+            const use = read(settings)
+            checkChainSettings(chain, settings)
+            const timeoutMs = use.articles.timeoutMs
+            const quota = ownPerRun ?? use.articles.perRun
             // 扣保留(core/util/stageReserve):保留 > 0 時補全文佇列每次取件前須「整輪剩餘 − 保留 ≥ 一次抓取之估計」(估計見下 stepOfDocs);
             //   保留為 0 時只守整輪逾期(同現版)
             const reserveGate = stageReserveGateOf(ctx, keepMs)
@@ -840,7 +904,6 @@ export function stageDetailFetch(opt = {}) {
             const viaArticle = (d) => (d.fetcher === 'browser' ? { ...d, fetcher: '' } : d)
             const mainQ = browserOn ? q.ready : q.ready.map(viaArticle)
             const browserQ = q.browser
-            const quota = opt.articlesPerRun ?? cap.articles.perRun
             // 選取順序(core/stores/docPolicy byRetryTierFifo,下游各處理段共用同一份):tries＋鏈異常次數升冪(失敗件排隊末)→ tier → collectedAt(FIFO)。
             // 記錄一律保留,試滿 capture.articles.maxTries 才標 dead(終態,移出待抓清單);鏈異常另計 fetchChainFails(不入判死次數)
             const order = byRetryTierFifo('fetchTries', { plus: 'fetchChainFails' })
@@ -850,20 +913,20 @@ export function stageDetailFetch(opt = {}) {
             //   至少 capture.articles.timeoutMs;逐篇逾時 timeoutMsOf 另行分配者由呼叫端依傳入之扣保留後剩餘自控。保留為 0 時不解析抓取器(只守整輪逾期,同現版)
             const stepOfDoc = (d) => {
                 try {
-                    return fetchStepMsOf(ctx.deps.registry?.resolve?.('detail', { ...d, fetcher: d.fetcher || undefined }, ctx), cap.articles.timeoutMs)
+                    return fetchStepMsOf(ctx.deps.registry?.resolve?.('detail', { ...d, fetcher: d.fetcher || undefined }, ctx), timeoutMs)
                 }
                 catch {
                     return 0 // 解析不到抓取器者(逐篇鏈會拋並記鏈異常)不影響估計
                 }
             }
-            const stepOfDocs = (docs) => stageStepMsOf(cap.articles.timeoutMs, ...(reserveGate.keep > 0 ? docs.map(stepOfDoc) : []))
+            const stepOfDocs = (docs) => stageStepMsOf(timeoutMs, ...(reserveGate.keep > 0 ? docs.map(stepOfDoc) : []))
             // 自訂取件(opt.pick):使用端決定本輪抓哪些(回傳截至 quota、只認候選之成員;非陣列即呼叫端錯誤)。
             //   保留 > 0 且扣保留後之可用已不足一次抓取者,略過取件(pick 可能含 AI 呼叫,白耗額度與時間而一篇也抓不成);以預設排序之前 quota 件計其留下輪
-            if (typeof opt.pick === 'function' && reserveGate.cut(stepOfDocs(pending))) {
+            if (pick && reserveGate.cut(stepOfDocs(pending))) {
                 ctx.log.info(`補全文：${reserveNoteOf(reserveGate, stepOfDocs(pending))}，略過自訂取件`)
             }
-            else if (typeof opt.pick === 'function') {
-                const picked = await opt.pick(ordered, { ctx, quota, queues: q })
+            else if (pick) {
+                const picked = await pick(ordered, { ctx, quota, queues: q })
                 if (!Array.isArray(picked)) throw new Error('detailFetch 之 opt.pick 須回傳文件陣列（候選之子集）')
                 const byIdQ = new Map(ordered.map((d) => [d.id, d]))
                 pending = [...new Set(picked.map((d) => byIdQ.get(d?.id)).filter(Boolean))].slice(0, quota)
@@ -889,8 +952,8 @@ export function stageDetailFetch(opt = {}) {
             //   **不入判死次數、永不標 dead**——它是程式或環境問題,修好即可重抓;若記入 fetchTries,異常 k 次之件其後只剩 capture.articles.maxTries−k 次真抓取
             const onFail = async (m, e) => {
                 const n = (m.data.fetchChainFails || 0) + 1
-                await stores.docs.patch(m.data.id, { fetchChainFails: n, lastError: `逐篇鏈異常：${cutAtChar(oneline(e?.message, null), 180)}` })
-                ctx.log.warn(`內文[${oneline(m.data.title || m.data.url, 40)}] 逐篇鏈異常（第 ${n} 次；程式或環境問題，不計 tries、不標 dead，修復後重抓）：${oneline(e?.message, 160)}`)
+                await stores.docs.patch(m.data.id, { fetchChainFails: n, lastError: `逐篇鏈異常：${cutAtChar(oneline(errText(e), null), 180)}` })
+                ctx.log.warn(`內文[${oneline(m.data.title || m.data.url, 40)}] 逐篇鏈異常（第 ${n} 次；程式或環境問題，不計 tries、不標 dead，修復後重抓）：${oneline(errText(e), 160)}`)
             }
             // _index／_left:本篇序與其後篇數(逐篇逾時 timeoutMsOf 之依據;取件時之序)
             const msgs = pending.map((d, i) => makeMsg('doc', { ...d, ...shared, _index: i, _left: pending.length - i - 1 }, { stage: 'detailFetch' }))
@@ -911,7 +974,7 @@ export function stageDetailFetch(opt = {}) {
             let browserPicked = 0
             let browserCut = false // 瀏覽器佇列是否因保留而停(整輪剩餘本身足夠、扣保留後不足最長階梯逾時時才成立)
             let worstMs = 0 // 瀏覽器佇列之一次作業之估計(開了瀏覽器佇列才求值)
-            const allBroken = () => round && ['playwright', 'camofox'].filter((mth) => mth !== 'camofox' || cap.browser.camofox.enabled).every((mth) => round.broken.has(mth))
+            const allBroken = () => round && ['playwright', 'camofox'].filter((mth) => mth !== 'camofox' || use['browser.camofox'].enabled).every((mth) => round.broken.has(mth))
             if (round && browserQ.length && round.remainingQuota() > 0 && !round.timeUp() && !allBroken() && !netDown()) {
                 const picks = browserQ.sort(order).slice(0, round.remainingQuota())
                 browserPicked = picks.length

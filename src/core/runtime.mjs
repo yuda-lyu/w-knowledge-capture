@@ -12,12 +12,12 @@
 //   無條件進位至分);皆無為 null(外部監控用其預設)。外部監控據以分辨「進行中 vs 被砍」與「耗時逼近上限」。
 
 import path from 'path'
-import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import { deadlineMsOf, DEADLINE_MARGIN_MS } from './runnerPackage.mjs'
 // 設定值之顯示字串與設定合併之訊息同一份
 import { showSettingValue as show } from './settingsDefault.mjs'
+import { isParamObj } from './util/paramObj.mjs'
 
 const MIN = 60_000
 const DEADLINE_DEFAULT_MS = 3000_000
@@ -89,7 +89,7 @@ export const RUNTIME_CFG_KEYS = Object.freeze(['scheduleLimitMin', 'deadlineMs',
  * // => 7 65
  */
 export function runtimeCfgOf(cfg) {
-    const c = isobj(cfg) ? cfg : {}
+    const c = isParamObj(cfg) ? cfg : {}
     return Object.fromEntries(RUNTIME_CFG_KEYS.map((k) => [k, c[k]]))
 }
 
@@ -115,10 +115,10 @@ export function runtimeCfgOf(cfg) {
 export function resolveRuntime(cfg, ctx) {
 
     //check
-    if (!isobj(cfg)) {
+    if (!isParamObj(cfg)) {
         cfg = {}
     }
-    if (!isobj(ctx) || !isestr(ctx.workDir) || !isobj(ctx.dirs)) {
+    if (!isParamObj(ctx) || !isestr(ctx.workDir) || !isParamObj(ctx.dirs)) {
         throw new Error('resolveRuntime 需要 { workDir, dirs }')
     }
 

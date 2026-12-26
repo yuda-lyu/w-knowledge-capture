@@ -6,19 +6,23 @@
 // 【失敗只揭露不擋輪】行程清單或殺除失敗回 report.ok=false(物件層記 WARN、日誌可見),不中止本輪抓取。
 // 【無動作鏈】機制性子階段,無 hook 錨點:opt.tap／chain 給了即拋錯(不在 captureObject 之 CAPTURE_TAP_STAGE_KEYS)。
 
-import isobj from 'wsemi/src/isobj.mjs'
+import isarr from 'wsemi/src/isarr.mjs'
 import { stdReport, rejectChainOpts, stageFields } from '../core/kernel.mjs'
+import { strictReader, boolOf, funOf } from '../core/captureOptions.mjs'
+import { readSettings } from '../core/settingsUse.mjs'
 import { sweepOrphanBrowsers } from '../core/ops/browserHygiene.mjs'
 
 /**
  * 孤兒瀏覽器回收子階段
  *
- * @param {Object} [opt={}] 輸入子階段 opts，非物件則回退為 {}
+ * @param {Object} [opt={}] 輸入子階段 opts
  * @param {Boolean} [opt.enabled] 輸入是否啟用，未給則用 settings.capture.browser.hygiene===true
  * @param {Function} [opt.listProcesses] 輸入行程清單函數(測試注入；見 sweepOrphanBrowsers)
  * @param {Function} [opt.killTree] 輸入樹狀殺除函數(測試注入)
- * @param {Array} [opt.targets] 輸入回收目標定義(見 HYGIENE_TARGETS_DEFAULT)
+ * @param {Array} [opt.targets] 輸入回收目標定義(見 HYGIENE_TARGETS_DEFAULT)，空陣列＝一種都不回收
  * @returns {Object} 回傳階段物件 { name:'hygiene', run(ctx) }
+ * @throws {Error} opt 非物件,或 enabled、listProcesses、killTree、targets 給了而無效(invalid opt.<鍵>: must be …)時建構即拋出;
+ *   run 時 settings.capture.browser.hygiene 給了而非布林者拋出(先於列行程)
  * @throws {MwContractError} opt.tap／opt.chain 給了時拋出(本子階段無動作鏈)
  * @example
  * // 以替身注入行程清單與殺除函數，不列舉真實行程、不殺任何行程
@@ -39,18 +43,19 @@ import { sweepOrphanBrowsers } from '../core/ops/browserHygiene.mjs'
 export function stageHygiene(opt = {}) {
 
     //check
-    if (!isobj(opt)) {
-        opt = {}
-    }
+    const rd = strictReader('stageHygiene', opt)
+    opt = opt ?? {}
     rejectChainOpts('hygiene', opt)
+    const enabledOwn = boolOf(rd, 'enabled', null)
+    const sweep = { listProcesses: funOf(rd, 'listProcesses'), killTree: funOf(rd, 'killTree'), targets: rd.strict('targets', null, isarr, 'an array') }
 
     // enabled:false 於物件層即略過本子階段(runSubStages,不入 report);enabled:true 強制回收(不看設定);未給依 settings.capture.browser.hygiene
     return {
         ...stageFields(opt, { name: 'hygiene' }),
         run: async (ctx) => {
-            const enabled = opt.enabled ?? ctx.deps.settings?.capture?.browser?.hygiene === true
+            const enabled = enabledOwn ?? readSettings('stageHygiene', ctx.deps.settings, { browser: { hygiene: 'bool' } }).browser.hygiene ?? false
             if (!enabled) return stdReport({ detail: { disabled: true, orphans: 0, killed: 0, failed: 0 } })
-            const r = await sweepOrphanBrowsers({ listProcesses: opt.listProcesses, killTree: opt.killTree, targets: opt.targets })
+            const r = await sweepOrphanBrowsers(sweep)
             const byTarget = {}
             for (const o of r.killed) byTarget[o.target] = (byTarget[o.target] || 0) + 1
             const prof = r.profiles || { removed: [], failed: [] }

@@ -1,7 +1,7 @@
 // collectHelpers.mjs — 抓取回合共用小件(供各子階段使用)
 
 import isarr from 'wsemi/src/isarr.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
+import { isParamObj } from '../core/util/paramObj.mjs'
 
 /**
  * 下游(預篩／摘要)之 AI 判素材壞了而未能換法重抓者之 skipKind:由下游寫入、本套件讀之(來源產出統計不計為已判定)——
@@ -44,7 +44,7 @@ export function judgeFromDocs(docs, cfg = {}) {
     if (!isarr(docs)) {
         return {}
     }
-    if (!isobj(cfg)) {
+    if (!isParamObj(cfg)) {
         cfg = {}
     }
 
