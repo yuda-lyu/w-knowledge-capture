@@ -285,11 +285,7 @@ function pendingDocsOf(docs, nowMs, browserOn) {
  * @returns {Object} 回傳 { total, byStatus:{ pending, done, failed, evicted, …其他出現之狀態 }, backoff }
  */
 function pendingCluesOf(clues, nowMs) {
-    const byStatus = Object.fromEntries(CLUE_STATUSES.map((k) => [k, 0]))
-    for (const c of clues) {
-        const k = str(c.status) || '(空)'
-        byStatus[k] = (byStatus[k] || 0) + 1
-    }
+    const byStatus = countBy(clues, (c) => str(c.status) || '(空)', CLUE_STATUSES)
     const backoff = clues.filter((c) => c.status === 'pending' && inBackoff(c, nowMs)).length
     return { total: clues.length, byStatus, backoff }
 }
@@ -310,19 +306,20 @@ function pendingSourcesOf(sources) {
 }
 
 /**
- * 依 key 函數計數
+ * 依 key 函數計數(鍵為資料內之字串:以 Map 累計,與物件內建成員同名者照計)
  *
  * @param {Array} list 輸入陣列
  * @param {Function} keyOf 輸入 (x) => 鍵字串
+ * @param {Array} [keys=[]] 輸入恆列之鍵(沒有者為 0;排於前)
  * @returns {Object} 回傳 { 鍵: 數量 }
  */
-function countBy(list, keyOf) {
-    const out = {}
+function countBy(list, keyOf, keys = []) {
+    const out = new Map(keys.map((k) => [k, 0]))
     for (const x of list) {
         const k = keyOf(x)
-        out[k] = (out[k] || 0) + 1
+        out.set(k, (out.get(k) ?? 0) + 1)
     }
-    return out
+    return Object.fromEntries(out)
 }
 
 /** 剔除列之計數鍵 `物件:狀態:類別` */

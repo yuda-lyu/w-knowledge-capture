@@ -13,11 +13,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
     CAPTURE_DEFAULT, AI_DEFAULT, SKIP_TITLE_PATTERNS_DEFAULT,
-    SEAT_KEYS, seatProblem, SETTING_TYPES, CAPTURE_SCHEMA, AI_SCHEMA, resolveSettings, resolveCaptureSettings, captureSeatsOf,
+    SEAT_KEYS, seatProblem, SETTING_TYPES, CAPTURE_SCHEMA, AI_SCHEMA, resolveSettings, resolveCaptureSettings, captureSeatsOf, seatsFrom
 } from '../src/core/settingsDefault.mjs'
 import { VOCAB_DEFAULT, kbLabelOf } from '../src/core/vocab/vocabDefault.mjs'
 import { createAreaDomain } from '../src/domain/areaDomain.mjs'
 import { domainTermsIn } from './tools/domainTerms.mjs'
+import { SETTING_SAMPLES as SAMPLES } from './tools/settingSamples.mjs'
 import { msgOf } from './tools/testKit.mjs'
 
 // 套件根(以本檔位置定,不依 cwd)
@@ -94,47 +95,6 @@ const getAt = (obj, p) => p.reduce((o, k) => o?.[k], obj)
 
 // 特定產業領域之詞彙(中英)與命中函數取 test/tools/domainTerms(四套件同一份;測試檔不在中立掃描之列)
 const termsIn = domainTermsIn
-
-// 各型別之邊界樣本:valid 為合格值(逐鍵覆寫取與預設不同者)、invalid 為不合格值;新增型別未補樣本即失敗(迫使邊界被列舉)
-const SAMPLES = {
-    // 上限:個數類同 wsemi iseint 之 count(4294967295),計時類同 timer(2147483647;逾此者 setTimeout 立即觸發)
-    pint: { valid: [7, 8, 4294967295], invalid: [0, -1, 1.5, '5', NaN, null, Infinity, 4294967296, 1e21] },
-    p0int: { valid: [7, 8, 4294967295], invalid: [-1, 1.5, '5', NaN, null, Infinity, 4294967296] },
-    ptimer: { valid: [7, 8, 2147483647], invalid: [0, -1, 1.5, '5', NaN, null, Infinity, 2147483648] },
-    p0num: { valid: [0.5, 2.5], invalid: [-0.1, '1', NaN, Infinity, null] },
-    // 冷卻加長倍率(ai.cooldownGrowth;w-dispatch-ai 之 cooldownGrowth):≥ 1 之有限數(1＝不加長);小於 1、數字字串、非有限數不合
-    growth: { valid: [1.5, 4], invalid: [0.5, 0, -1, '4', NaN, Infinity, null] },
-    ratio: { valid: [0.5, 0.3], invalid: [1.5, -0.1, '0.5', NaN, null] },
-    bool: { valid: [true, false], invalid: ['true', 1, 0, null] },
-    str: { valid: ['custom', 'custom2'], invalid: [1, null, ['x']] },
-    // 環境變數名(金鑰檔之 KEY=value 之 KEY;只認英數與底線):空字串合格(＝不使用);非字串、含連字號／空白／點者不合
-    envName: { valid: ['CUSTOM_KEY', 'KEY2'], invalid: [1, null, ['x'], 'a-b', 'a b', 'a.b'] },
-    strArr: { valid: [['a'], ['b', 'c']], invalid: ['a', [1], [null], null, {}] },
-    strArrOrNull: { valid: [['a'], null], invalid: ['a', [1], {}, 0] },
-    // 健全閘偵測器陣列或 null:非空陣列、每項 { id 唯一, kind 為健全閘類別, test 函數 };空陣列不合(整組取代之語意)、kind 不在類別不合、缺 test 不合
-    detectorsOrNull: { valid: [null, [{ id: 'x', kind: 'paywall', test: () => null }]], invalid: ['a', [], [{ id: 'x', kind: 'paywall' }], [{ id: 'x', kind: 'wall', test: () => null }], [{ id: 'x', kind: 'paywall', test: () => null }, { id: 'x', kind: 'paywall', test: () => null }], {}, 0] },
-    objArr: { valid: [[{ id: 'x' }], [{ a: 1 }, { b: 2 }]], invalid: [{}, [1], ['x'], 'x', null] },
-    fn: { valid: [() => 'custom'], invalid: ['x', null, {}, 1] },
-    patterns: { valid: [[/custom/i], [{ p: 'custom', f: 'i' }], [{ p: 'custom' }]], invalid: [['x'], [{ f: 'i' }], [{ p: 'x', f: 1 }], [null], 'x', null] },
-    timeouts: { valid: [{ 'x:y': 1000 }, { 'x:y': 2147483647 }], invalid: [{ a: 0 }, { a: 1.5 }, { a: '5' }, { a: 2147483648 }, [], 'x', null] },
-    seat: {
-        valid: [{ use: 'x:y' }, { use: 'x:y', fallback: ['a:b'], timeoutMs: 1 }],
-        invalid: ['x', {}, { use: '' }, { use: 'a', typo: 1 }, { use: 'a', fallback: 'b' }, { use: 'a', fallback: [1] }, { use: 'a', timeoutMs: 0 }, { use: 'a', timeoutMs: 2147483648 }, { use: 'a', timeoutMs: '5' }, null],
-    },
-    // 領域發現席位 capture.discover.ai 用之(null＝無席位、不發現);下游套件之「沿用另一席位」亦用
-    seatOrNull: {
-        valid: [{ use: 'x:y' }, null, { use: 'x:y', fallback: ['a:b'], budgetMs: 1 }],
-        invalid: ['x', {}, { use: '' }, { use: 'a', typo: 1 }, { use: 'a', fallback: 'b' }, { use: 'a', timeoutMs: 0 }, { use: 'a', budgetMs: 2147483648 }, 0, false],
-    },
-    pools: {
-        valid: [{ oc: { log: 'x:/logs/opencode.log', resetUtcHour: 0 } }, { oc: { log: 'auto', resetUtcHour: 23 } }, { oc: {} }, {}],
-        invalid: [
-            'x', null, [], 1, { oc: 'auto' }, { oc: null }, { oc: [] }, { other: {} }, { oc: {}, other: {} }, { oc: { log: '' } }, { oc: { log: 1 } },
-            { oc: { resetUtcHour: 24 } }, { oc: { resetUtcHour: -1 } }, { oc: { resetUtcHour: 1.5 } }, { oc: { resetUtcHour: '0' } }, { oc: { typo: 1 } },
-        ],
-    },
-    limits: { valid: [{ 'x:y': 30000 }, { 'x:y': 0 }, {}], invalid: [{ a: -1 }, { a: 1.5 }, { a: '5' }, { a: null }, { a: 4294967296 }, [], 'x', null] },
-}
 
 // 全部葉與全部組(兩段合計;路徑含段名)
 const LEAVES = SECTIONS.flatMap(([name, schema, dflt]) => leavesOf(schema, dflt, [name]))
@@ -445,8 +405,14 @@ describe('unit-settings', function() {
             assert.deepEqual([...SEAT_KEYS], ['use', 'fallback', 'timeoutMs', 'minAttemptMs', 'budgetMs'])
         })
 
-        it('SAMPLES 涵蓋 SETTING_TYPES 之全部型別(新增型別須補邊界樣本)', () => {
+        it('共用之邊界樣本(test/tools/settingSamples)涵蓋 SETTING_TYPES 之全部型別(新增型別須補),各型別之判準與樣本相符,樣本不可就地改寫', () => {
             assert.deepEqual(Object.keys(SAMPLES).sort(), Object.keys(SETTING_TYPES).sort())
+            for (const [type, s] of Object.entries(SAMPLES)) {
+                assert.ok(s.valid.length >= 1 && s.invalid.length >= 1, type)
+                assert.deepEqual(s.valid.map((v) => SETTING_TYPES[type].test(v)), s.valid.map(() => true), `${type} 之合格值`)
+                assert.deepEqual(s.invalid.map((v) => SETTING_TYPES[type].test(v)), s.invalid.map(() => false), `${type} 之不合格值`)
+                assert.ok(Object.isFrozen(s) && Object.isFrozen(s.valid) && Object.isFrozen(s.invalid), type)
+            }
         })
 
         it('型別判準之邊界:整數 vs 非負整數 vs 非負數;比例含 0 與 1;null 僅 strArrOrNull 合格;空物件為合格之逾時對照', () => {
@@ -456,6 +422,33 @@ describe('unit-settings', function() {
             assert.deepEqual([T('strArr', []), T('strArrOrNull', null), T('strArr', null)], [true, true, false])
             assert.deepEqual([T('timeouts', {}), T('timeouts', { a: 1 }), T('objArr', []), T('patterns', [])], [true, true, true, true])
             assert.deepEqual([T('patterns', [{ p: 'x', f: undefined }]), T('patterns', [{ p: 'x', f: '' }]), T('patterns', [{ p: '' }])], [true, true, false], 'p 須為非空字串;f 可省略')
+        })
+
+        it('連接埠號:1～65535 可用;超出者於啟動期即拋,訊息含設定路徑與值域而不含所收到之值', () => {
+            const portOf = (port) => resolveSettings({ capture: { browser: { camofox: { port } } } }).capture.browser.camofox.port
+            assert.deepEqual([portOf(1), portOf(65535)], [1, 65535])
+            for (const v of [65536, 70000, 0, -19417, '19418', 1.5]) {
+                const msg = msgOf(() => portOf(v))
+                assert.match(msg, /capture\.browser\.camofox\.port 須為連接埠號（1～65535 之整數）/, String(v))
+                assert.equal(msg.includes(String(v)) && v !== 0, false, `訊息不含值:${msg}`)
+            }
+        })
+
+        it('ai 段之 schema 與預設之鍵序相同(下游依 schema 迭代,其輸出之次序即設定之次序)', () => {
+            assert.deepEqual(Object.keys(AI_SCHEMA), Object.keys(AI_DEFAULT))
+        })
+
+        it('席位表之已設席位(seatsFrom／captureSeatsOf):null 與未給不列;給了而不合格者拋錯並指出設定路徑,不略過', () => {
+            const rows = [{ path: 'a.ai', label: '甲', of: (s) => s?.ai }, { path: 'a.b.ai', label: '乙', of: (s) => s?.b?.ai }]
+            assert.deepEqual(seatsFrom(rows, { ai: { use: 'x:y' }, b: { ai: null } }), { 'a.ai': { use: 'x:y' } })
+            assert.deepEqual(seatsFrom(rows, null), {})
+            for (const [bad, why] of [['x:y', /席位須為物件/], [0, /席位須為物件/], [false, /席位須為物件/], [[], /席位須為物件/], [{ use: '' }, /use 須為非空字串/], [{ use: 'x:y', timeout: 1 }, /不認得之鍵：timeout/]]) {
+                const msg = msgOf(() => seatsFrom(rows, { ai: { use: 'x:y' }, b: { ai: bad } }))
+                assert.match(msg, /^settings\.a\.b\.ai 不是合格之席位：/, snap(bad))
+                assert.match(msg, why)
+            }
+            assert.deepEqual(captureSeatsOf({ capture: { discover: { ai: null } } }), {})
+            assert.throws(() => captureSeatsOf({ capture: { discover: { ai: 'oc:x' } } }), /^Error: settings\.capture\.discover\.ai 不是合格之席位/)
         })
 
         it('seatProblem:合格回空字串;非物件、未知鍵(列可用鍵)、use 非空字串、fallback 為字串陣列(undefined／null 可)、數值鍵為正有限數', () => {

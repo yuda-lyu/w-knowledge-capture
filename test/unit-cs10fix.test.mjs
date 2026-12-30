@@ -419,7 +419,7 @@ describe('unit-cs10fix', function() {
             const rows = readCs10Ledger(file)
             assert.deepEqual(rows, ap.ledger)
             const rb = await rollbackCs10Fix(st, rows, { at: '2026-10-06T13:00:00+08:00', ledgerFile: file })
-            assert.deepEqual(rb, { restored: 1, accepted: 0, conflicts: [], errors: [] })
+            assert.deepEqual(rb, { restored: 1, accepted: 0, conflicts: [], skipped: [], errors: [] })
             assert.deepEqual(await planCs10Fix(st), plan0, '回退後再預演與處置前相同(群、留存者、處置對象、計數)')
             assert.deepEqual(readCs10Ledger(file), [], '已回退者不再列')
             const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
@@ -427,7 +427,7 @@ describe('unit-cs10fix', function() {
             // 文件逐欄回到處置前:處置時新增之欄位刪除(不留 null 殘留鍵)
             assert.deepEqual(st.docs._dump(), JSON.parse(docsBefore))
             // 冪等:同一列再回退 → 已＝before,視為已完成
-            assert.deepEqual(await rollbackCs10Fix(st, rows, { at: 'T9' }), { restored: 1, accepted: 0, conflicts: [], errors: [] })
+            assert.deepEqual(await rollbackCs10Fix(st, rows, { at: 'T9' }), { restored: 1, accepted: 0, conflicts: [], skipped: [], errors: [] })
             assert.deepEqual(st.docs._dump(), JSON.parse(docsBefore))
         })
 
@@ -439,7 +439,7 @@ describe('unit-cs10fix', function() {
             await st.docs.patch('d2', { status: 'archived' }) // 其後他處改動(非處置前之值)
             await st.docs.del('d3')
             const rb = await rollbackCs10Fix(st, readCs10Ledger(file), { at: 'T9', ledgerFile: file })
-            assert.deepEqual(rb, { restored: 0, accepted: 0, conflicts: [{ id: 'd3', object: 'doc', units: ['（記錄不在）'] }, { id: 'd2', object: 'doc', units: ['status'] }], errors: [] })
+            assert.deepEqual(rb, { restored: 0, accepted: 0, conflicts: [{ id: 'd3', object: 'doc', units: ['（記錄不在）'] }, { id: 'd2', object: 'doc', units: ['status'] }], skipped: [], errors: [] })
             assert.deepEqual([(await st.docs.get('d2')).dupOf, await st.docs.get('d3')], ['d1', null], '不覆寫、不復活')
             assert.deepEqual(readCs10Ledger(file).map((r) => r.id), ['d2', 'd3'], '衝突之列仍列於帳')
             const ac = await rollbackCs10Fix(st, readCs10Ledger(file), { at: 'T10', ledgerFile: file, acceptCurrent: true })
@@ -519,7 +519,7 @@ describe('unit-cs10fix', function() {
 
         it('rows 非陣列視為空;輸入檢核:stores.docs 須具 get、patch 與 replace(刪處置前不存在之欄位)', async () => {
             const st = mk({ docs: urlPair() })
-            for (const rows of [undefined, null, 'x', {}]) assert.deepEqual(await rollbackCs10Fix(st, rows), { restored: 0, accepted: 0, conflicts: [], errors: [] })
+            for (const rows of [undefined, null, 'x', {}]) assert.deepEqual(await rollbackCs10Fix(st, rows), { restored: 0, accepted: 0, conflicts: [], skipped: [], errors: [] })
             await assert.rejects(() => rollbackCs10Fix({}, []), /rollbackCs10Fix 需要 stores\.docs（具 get／patch／replace 方法）/)
             await assert.rejects(() => rollbackCs10Fix({ docs: { patch: async () => {} } }, []), /需要 stores\.docs/)
         })

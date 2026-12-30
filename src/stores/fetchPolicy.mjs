@@ -126,27 +126,54 @@ export function browserQueueOn(capture) {
  * 抓取之每輪產能與 raw 進料上界(由抓取設定推導之唯一來源;下游之容量自洽檢核與巡檢待辦表取用,不另推導):
  *   補全文佇列每輪取 articles.perRun 篇(stages/detailFetchStage);瀏覽器名額 browser.perRun 為本輪瀏覽器之配額(同輪升級與瀏覽器佇列共用;
  *   分流停用時為 0,開關即 browserQueueOn);raw 進料上界＝補全文名額＋瀏覽器名額(兩佇列之成者皆入 raw)＋grid 摘要直入上界
- *   (areas.perRun×sources.itemsPerSource;記錄工廠只把 grid 摘要直入 raw)——方向取偏高,估低了會讓真實積壓通過容量檢核
+ *   (areas.perRun×sources.itemsPerSource;記錄工廠只把 grid 摘要直入 raw)——方向取偏高,估低了會讓真實積壓通過容量檢核。
+ *   itemsPerSource 為 0(每來源不截斷)時,一次取回幾筆由抓取器決定、設定無從得知上限:grid 直入上界與 raw 進料上界為 Infinity(不限;
+ *   每輪不取網格者仍為 0)。以 cfg.stageOpts 覆寫名額者,該子階段實際採用之數與設定不同,須一併傳入 o.stageOpts
  *
  * @param {Object} capture 輸入抓取設定(settings.capture;取 articles.perRun、browser.perRun、areas.perRun、sources.itemsPerSource)
- * @returns {Object} 回傳 { articles, browser(停用為 0), browserOn, gridInflowMax, rawInflowMax, rawInflowDesc(推導式之說明,供警告與巡檢訊息) }
+ * @param {Object} [o={}] 輸入選項
+ * @param {Object} [o.stageOpts] 輸入 cfg.stageOpts(取 listFetch.gridPerRun、listFetch.itemsPerSource、detailFetch.articlesPerRun;給了者優先於設定)
+ * @returns {Object} 回傳 { articles, browser(停用為 0), browserOn, gridInflowMax, rawInflowMax, rawInflowDesc(推導式之說明,供警告與巡檢訊息) };
+ *   gridInflowMax、rawInflowMax 為非負數或 Infinity(不限)
  * @example
  * let c = captureCapacityOf({ articles: { perRun: 90 }, browser: { perRun: 12 }, areas: { perRun: 4 }, sources: { itemsPerSource: 8 } })
  * console.log(c.rawInflowMax, c.browserOn, c.gridInflowMax)
  * // => 134 true 32
+ *
+ * console.log(captureCapacityOf({ areas: { perRun: 4 }, sources: { itemsPerSource: 0 } }).gridInflowMax)
+ * // => Infinity
  */
-export function captureCapacityOf(capture) {
+export function captureCapacityOf(capture, o = {}) {
+    const own = isParamObj(o) && isParamObj(o.stageOpts) ? o.stageOpts : {}
+    /**
+     * 名額之生效值:子階段之 opt 給了者優先,否則取設定
+     *
+     * @param {String} stage 輸入子階段名
+     * @param {String} key 輸入 opt 之鍵
+     * @param {*} val 輸入設定值
+     * @param {String} name 輸入設定之路徑(說明用)
+     * @returns {Array} 回傳 [值(未給或非數為 undefined), 說明用之名稱]
+     */
+    const pick = (stage, key, val, name) => {
+        const v = isParamObj(own[stage]) ? own[stage][key] : undefined
+        const [x, label] = v === undefined || v === null ? [val, name] : [v, `stageOpts.${stage}.${key}`]
+        return [x === undefined || x === null || Number.isNaN(Number(x)) ? undefined : Number(x), label]
+    }
     const browserOn = browserQueueOn(capture)
-    const articles = Number(capture?.articles?.perRun) || 0
+    const [articlesN, articlesFrom] = pick('detailFetch', 'articlesPerRun', capture?.articles?.perRun, 'capture.articles.perRun')
+    const articles = articlesN ?? 0
     const browser = browserOn ? Number(capture.browser.perRun) : 0
-    const gridInflowMax = (Number(capture?.areas?.perRun) || 0) * (Number(capture?.sources?.itemsPerSource) || 0)
+    const [grids, gridsFrom] = pick('listFetch', 'gridPerRun', capture?.areas?.perRun, 'capture.areas.perRun')
+    const [per, perFrom] = pick('listFetch', 'itemsPerSource', capture?.sources?.itemsPerSource, 'capture.sources.itemsPerSource')
+    // 0＝不截斷:上限不明,記為不限(當成 0 即少計網格之全部進料);未給設定者(per 為 undefined)仍以 0 計
+    const gridInflowMax = !grids ? 0 : per === 0 ? Infinity : grids * (per ?? 0)
     return {
         articles,
         browser,
         browserOn,
         gridInflowMax,
         rawInflowMax: articles + browser + gridInflowMax,
-        rawInflowDesc: `capture.articles.perRun ${articles}＋瀏覽器名額 capture.browser.perRun ${browser}＋grid 直入上界 ${gridInflowMax}＝capture.areas.perRun×capture.sources.itemsPerSource`,
+        rawInflowDesc: `${articlesFrom} ${articles}＋瀏覽器名額 capture.browser.perRun ${browser}＋grid 直入上界 ${gridInflowMax === Infinity ? `不限（${perFrom} 為 0）` : gridInflowMax}＝${gridsFrom}×${perFrom}`,
     }
 }
 

@@ -44,10 +44,12 @@ import { createAiAdapter, LIMIT_TEXT_RE } from '../core/ai/adapter.mjs'
 import { resolveSettings } from '../core/settingsDefault.mjs'
 import { genClockTZ, oneline } from '../core/runnerPackage.mjs'
 import { sha1 } from '../core/util/text.mjs'
+import { dropBom } from '../core/util/blankChars.mjs'
 import { unknownKeysProblem } from '../core/util/values.mjs'
 import { errText } from '../core/util/errText.mjs'
 import { isParamObj } from '../core/captureOptions.mjs'
 import { appendJsonlRow } from '../core/util/jsonl.mjs'
+import { entryExists } from '../core/util/pathEntry.mjs'
 import { writeBenchReport, mergeBenchBoard } from './report.mjs'
 
 export { benchModelsCsv, benchCasesCsv, benchMarkdown, writeBenchReport, mergeBenchBoard, boardWorkspaceOf, BENCH_BOARD_HEADER, BENCH_FAIL_COLUMNS } from './report.mjs'
@@ -603,7 +605,7 @@ export function loadBenchCases(role, file) {
     const f = path.resolve(isestr(file) ? file : role.casesFile)
     let j
     try {
-        j = JSON.parse(fs.readFileSync(f, 'utf8'))
+        j = JSON.parse(dropBom(fs.readFileSync(f, 'utf8')))
     }
     catch (e) {
         throw new Error(`題組檔讀取失敗（${f}）：${e.message}`)
@@ -1107,7 +1109,7 @@ function pintOpt(v, dflt, name, runner, use = 'count') {
  * need test in nodejs.
  *
  * let ai = createAiAdapter({ ai: resolveSettings({}).ai, workspace: './bench-out/ai-workspace' })
- * let r = await runBench(role, { models: ['oc:opencode/mimo-v2.6-flash-free'], aiAdapter: ai, cases: './my-cases.json' })
+ * let r = await runBench(role, { models: ['oc:opencode/mimo-v2.6-flash-free'], aiAdapter: ai, cases: loadBenchCases(role, './my-cases.json') })
  * console.log(r.models[0].score)
  */
 export async function runBench(role, opt = {}) {
@@ -1620,10 +1622,10 @@ export function parseBenchArgs(argv, role) {
  * // => { domain: '天文學' }
  */
 export function readBenchVocabFile(file) {
-    if (!fs.existsSync(file)) throw new Error(`--vocab 指定之詞彙檔不存在：${file}`)
+    if (!entryExists(file, '--vocab 指定之詞彙檔')) throw new Error(`--vocab 指定之詞彙檔不存在：${file}`)
     let v
     try {
-        v = JSON.parse(fs.readFileSync(file, 'utf8'))
+        v = JSON.parse(dropBom(fs.readFileSync(file, 'utf8')))
     }
     catch (e) {
         throw new Error(`--vocab 詞彙檔讀取失敗（${file}）：${e.message}`)
@@ -1683,10 +1685,10 @@ export async function runBenchCli(role, argv, inject = {}) {
     const vocab = args.vocab ? readVocabFile(role, args.vocab) : null
     let envFile = ''
     if (args.env) {
-        if (!fs.existsSync(args.env)) throw new Error(`--env 指定之金鑰檔不存在：${args.env}`)
+        if (!entryExists(args.env, '--env 指定之金鑰檔')) throw new Error(`--env 指定之金鑰檔不存在：${args.env}`)
         envFile = args.env
     }
-    else if (fs.existsSync(path.resolve('.env'))) envFile = path.resolve('.env')
+    else if (entryExists(path.resolve('.env'), '金鑰檔')) envFile = path.resolve('.env')
     fs.mkdirSync(args.out, { recursive: true })
     const own = !isParamObj(inject.aiAdapter)
     const workspace = path.join(args.out, 'ai-workspace')

@@ -9,7 +9,7 @@
 // 【名稱衝突即拋】兩模組匯出同名而不同實體時,export * 會靜默剔除該名(以具名匯入取用時才爆),故載入時即檢查並拋錯(檢查之規則一份:
 //   core/util/entry 之 composeNamespaces;下游套件之主入口經其埠取用同一件)。
 // 【不列入者】①fetchers/fetch_web_cli.mjs 為瀏覽器階梯之子行程執行檔(載入即執行),不是函式庫模組;②內部小件,不是積木:各入口讀其選項與設定者
-//   (core/captureOptions、core/settingsUse、core/util/paramObj;規則在各入口之 JSDoc)、core/util/errText、存量處置所用之 core/stores/stockRun 與 standards/sameContent。
+//   (core/captureOptions、core/settingsUse、core/util/paramObj;規則在各入口之 JSDoc)、core/util/errText、core/util/blankChars 與存量處置所用之 standards/sameContent。
 
 import * as createKnowledgeCaptureNs from './createKnowledgeCapture.mjs'
 import * as captureObjectNs from './captureObject.mjs'
@@ -90,8 +90,11 @@ import * as noteFieldsNs from './core/stores/noteFields.mjs'
 import * as frontierPolicyNs from './core/stores/frontierPolicy.mjs'
 import * as holdsNs from './core/stores/holds.mjs'
 import * as stockLedgerNs from './core/stores/stockLedger.mjs'
+import * as stockRunNs from './core/stores/stockRun.mjs'
+import * as resendTargetNs from './core/stores/resendTarget.mjs'
 import * as jsonlNs from './core/util/jsonl.mjs'
 import * as fileIoNs from './core/util/fileIo.mjs'
+import * as pathEntryNs from './core/util/pathEntry.mjs'
 import * as queueAgeNs from './core/util/queueAge.mjs'
 import * as httpCodeNs from './core/util/httpCode.mjs'
 import * as netGuardNs from './core/util/netGuard.mjs'
@@ -174,8 +177,11 @@ export * from './core/stores/noteFields.mjs'
 export * from './core/stores/frontierPolicy.mjs'
 export * from './core/stores/holds.mjs'
 export * from './core/stores/stockLedger.mjs'
+export * from './core/stores/stockRun.mjs'
+export * from './core/stores/resendTarget.mjs'
 export * from './core/util/jsonl.mjs'
 export * from './core/util/fileIo.mjs'
+export * from './core/util/pathEntry.mjs'
 export * from './core/util/queueAge.mjs'
 export * from './core/util/httpCode.mjs'
 export * from './core/util/netGuard.mjs'
@@ -205,8 +211,8 @@ const NAMESPACES = [
     docStandardsNs, registryNs, auditNs, cs10FixNs, cs12FixNs, verdictNs, textFormsNs, localeNs,
     benchKitNs, benchRolesNs, areaBenchNs, promptFpNs,
     reviveDocsNs, refetchSourcesNs, docStockFixNs, rejectsNs, logContractNs, browserHygieneNs, runSummaryNs, provenanceNs, runnerPackageNs,
-    kernelNs, assemblyKitNs, promptsNs, runtimeNs, dirsNs, vocabDefaultNs, vocabKitNs, docPolicyNs, docTextsNs, noteFieldsNs, frontierPolicyNs, holdsNs, stockLedgerNs, jsonlNs,
-    fileIoNs, queueAgeNs, httpCodeNs, netGuardNs, stageReserveNs, textNs, valuesNs, cliNs, tableNs, webNs, recordsNs, patternsNs, injectablesNs, entryNs,
+    kernelNs, assemblyKitNs, promptsNs, runtimeNs, dirsNs, vocabDefaultNs, vocabKitNs, docPolicyNs, docTextsNs, noteFieldsNs, frontierPolicyNs, holdsNs, stockLedgerNs, stockRunNs, resendTargetNs, jsonlNs,
+    fileIoNs, pathEntryNs, queueAgeNs, httpCodeNs, netGuardNs, stageReserveNs, textNs, valuesNs, cliNs, tableNs, webNs, recordsNs, patternsNs, injectablesNs, entryNs,
 ]
 
 /**

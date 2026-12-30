@@ -10,7 +10,7 @@
 import iseint from 'wsemi/src/iseint.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import { settingsReader, countOf, numOf, boolOf, valueOf, funOf } from './captureOptions.mjs'
-import { seatProblem } from './settingsDefault.mjs'
+import { seatProblem, SETTING_TYPES } from './settingsDefault.mjs'
 import { gateDetectorProblems } from './util/injectables.mjs'
 import { toPatterns } from './util/patterns.mjs'
 import { isParamObj } from './util/paramObj.mjs'
@@ -55,6 +55,7 @@ const KINDS = Object.freeze({
     int1: intOf(1, 'count'),
     int0: intOf(0, 'count'),
     msec0: intOf(0, 'timer'),
+    port: testOf((v) => SETTING_TYPES.port.test(v), 'a port number (an integer from 1 to 65535)'),
     bool: (rd, k) => boolOf(rd, k, undefined),
     fun: (rd, k) => funOf(rd, k) ?? undefined,
     str: testOf((v) => typeof v === 'string', 'a string'),
@@ -72,7 +73,7 @@ export const GATE_USES = Object.freeze({ minTextChars: 'int0', minFallbackChars:
 /** 瀏覽器分流所用之設定(capture.browser 與其 camofox) */
 export const BROWSER_USES = Object.freeze({
     'browser': Object.freeze({ perRun: 'int0', maxMs: 'int0', navTimeoutMs: 'msec0' }),
-    'browser.camofox': Object.freeze({ enabled: 'bool', port: 'int1' }),
+    'browser.camofox': Object.freeze({ enabled: 'bool', port: 'port' }),
 })
 
 /**

@@ -37,6 +37,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import istimeTZ from 'wsemi/src/istimeTZ.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
+import { dropBom } from '../util/blankChars.mjs'
 
 /**
  * produced 之結構版本(規格 §2.1 之 v)
@@ -332,7 +333,7 @@ function readPkgFile(file) {
     }
     let j
     try {
-        j = JSON.parse(text.replace(/^\uFEFF/, ''))
+        j = JSON.parse(dropBom(text))
     }
     catch {
         return { kind: 'bad' }
@@ -386,8 +387,8 @@ function pkgIdOfDir(start) {
  * @returns {String|null} 回傳 'name@version';取不到回 null(非 file: URL、祖先皆無 package.json、最近之 package.json 無法解析)
  * @throws {Error} importMetaUrl 非字串、空字串、非 URL 之字串或 Windows 路徑(誤給路徑)時拋出
  * @example
- * console.log(pkgIdOf(import.meta.url))
- * // => w-knowledge-capture@1.0.12
+ * console.log(/^w-knowledge-capture@\d+\.\d+\.\d+$/.test(pkgIdOf(import.meta.url))) //於本套件內執行者
+ * // => true
  *
  * console.log(pkgIdOf('https://example.com/dist/w-x.umd.js'))
  * // => null

@@ -24,6 +24,7 @@ import { toCsv, mdCell } from '../core/util/table.mjs'
 // 評比表之排序取核心之碼元序比較(跨機一致;不用 localeCompare——隨 ICU 版本而異)、寫檔取原子寫(累積之總表中途中斷不留半份)
 import { cmp, strOf } from '../core/util/values.mjs'
 import { writeFileAtomic } from '../core/util/fileIo.mjs'
+import { entryExists } from '../core/util/pathEntry.mjs'
 import { isParamObj } from '../core/util/paramObj.mjs'
 
 /**
@@ -338,7 +339,7 @@ export function writeBenchReport(result, outDir, opt = {}) {
     fs.writeFileSync(files.md, benchMarkdown(result, role), 'utf8')
     fs.writeFileSync(files.json, `${JSON.stringify(result, null, 2)}\n`, 'utf8')
     for (const f of Object.values(files)) {
-        if (!fs.existsSync(f)) throw new Error(`報表寫入後不存在：${f}`)
+        if (!entryExists(f, '報表')) throw new Error(`報表寫入後不存在：${f}`)
     }
     return { dir, files }
 }
@@ -436,7 +437,8 @@ export function mergeBenchBoard(file, result, opt = {}) {
     const abs = path.resolve(file)
     const header = [...BENCH_BOARD_HEADER]
     let old = []
-    if (fs.existsSync(abs)) {
+    // 有無讀不到者拋(entryExists):當成沒有即以本次之列覆寫累積之評比表
+    if (entryExists(abs, '評比表')) {
         const [head, ...rest] = parseCsv(fs.readFileSync(abs, 'utf8'))
         if (!head || head.join(',') !== header.join(',')) {
             throw new Error(`評比表之表頭與本版不同，不覆寫：${abs}（本版：${header.join(',')}）`)
@@ -462,7 +464,7 @@ export function mergeBenchBoard(file, result, opt = {}) {
     const rows = [...old.filter((r) => !freshKeys.has(key(r))), ...fresh].sort((a, b) => cmp(String(a[0]), String(b[0])) ||
         (num(b[2], -1) - num(a[2], -1)) || (num(b[7], -1) - num(a[7], -1)) || (num(a[8], Infinity) - num(b[8], Infinity)) || cmp(String(a[1]), String(b[1])))
     writeFileAtomic(abs, toCsv(header, rows))
-    if (!fs.existsSync(abs)) throw new Error(`評比表寫入後不存在：${abs}`)
+    if (!entryExists(abs, '評比表')) throw new Error(`評比表寫入後不存在：${abs}`)
     return { file: abs, written: fresh.map((r) => r[1]), replaced, skipped, rows: rows.length }
 }
 

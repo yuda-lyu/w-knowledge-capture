@@ -32,7 +32,7 @@ import { CAPTURE_LOG_KNOWN, CAPTURE_LOG_MUST_SEE } from '../src/logContract.mjs'
 
 const DEAD = 'http://127.0.0.1:8830' // 無人監聽之死埠(連線即被拒;他檔亦只連不聽)
 const U = 'https://x.test/works?search=a'
-const ENV = 'OPENALEX_API_KEY'
+const KEY_ENV_NAME = 'OPENALEX_API_KEY'
 // 含需 URL 編碼之字元(+ / =):編碼形式與原形都不得出現在任何輸出
 const KA = 'kaTest+Key/1f=AAA-secret'
 const KB = 'kbTest+Key/2e=BBB-secret'
@@ -81,7 +81,7 @@ async function withStderr(fn) {
     }
 }
 
-const mk = (keys, opt = {}) => createOpenAlexAuth(keys, { retryWaitMs: 0, envName: ENV, ...opt })
+const mk = (keys, opt = {}) => createOpenAlexAuth(keys, { retryWaitMs: 0, envName: KEY_ENV_NAME, ...opt })
 const warnsOf = (log) => log.lines.filter((l) => l.startsWith('WARN OpenAlex 金鑰無效'))
 
 describe('unit-capture-openalex-keys', function() {
@@ -107,7 +107,7 @@ describe('unit-capture-openalex-keys', function() {
             "OA_SQ='ka', 'kb'",
             `OA_PLUS=${KA},${KB}`,
             'OA_ONE=only',
-            `${ENV}=ka,kb`,
+            `${KEY_ENV_NAME}=ka,kb`,
             '',
         ].join('\n'))
     })
@@ -592,7 +592,7 @@ describe('unit-capture-openalex-keys', function() {
         })
         it('原文回溯:兩把皆 429 → 連續 3 次即停(quotaStop,未處理不入帳);兩把皆 401 → 不計入 429 連續計數(無 quotaStop),各批記 fetch-failed,僅送出兩個請求(之後不再送)', async () => {
             const callsA = []
-            const authA = createOpenAlexAuth(['ka', 'kb'], { retryWaitMs: 0, envName: ENV }) // 等待歸零(回溯每次請求 maxRetries:1 ＝ 兩輪)
+            const authA = createOpenAlexAuth(['ka', 'kb'], { retryWaitMs: 0, envName: KEY_ENV_NAME }) // 等待歸零(回溯每次請求 maxRetries:1 ＝ 兩輪)
             const envA = refetchEnv('all429', { nDoi: 200, deps: { openAlexAuth: authA, fetchWebByCurl: async (u) => (callsA.push(keyOf(u)), fail(429)) } })
             const rA = await refetchSources(envA.base, { apply: true })
             assert.ok(rA.quotaStop, '皆 429 → 額度用盡而停')

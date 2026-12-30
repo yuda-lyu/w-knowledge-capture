@@ -22,13 +22,21 @@
 // 【一列回退列抵銷一列】依檔內順序逐列讀:遇回退列即抵銷其前尚未抵銷之一列——帶 rollbackOfSeq 者為該 at、該序號、同物件同 id 者;未帶者為同 at、
 //   同物件、同 id 之最後一列(先取未帶 seq 者:未帶 rollbackOfSeq 之回退列出自未帶 seq 之列)。同一時刻對同一物件處置兩次(甲→乙、乙→丙)而只回退
 //   後一次者,前一次仍列於帳,可再回退。對應不到者略過。
+// 【附寫失敗即收回】附寫中途失敗(磁碟已滿等)可能已落下本列之一部分:半列留在帳內,其後之讀帳一律停在該行。故失敗時檔尾新增者恰為本列之前段
+//   (含全列)才截回原大小——呼叫端得到的是失敗,帳上不得有該列;有他方寫入之內容者不動。收不回者照拋原錯誤,讀帳仍回報該行。
+// 【onRow 之失敗不影響處置】每寫一列即通知之回呼於附寫之後呼叫:其拋錯(或回傳之 Promise 拒絕)若往外拋,呼叫端即當成記帳失敗而不寫集合,
+//   帳上留下沒有發生之處置。故隔離並收於寫列器之 rowErrors。
+// 【不再處置之列】回退所給之列可能在帳上已回退、已作廢或已接受現值(上次讀出之列重給一次、套用之回傳含其後作廢者):再處置一次會把使用者其後
+//   之改動當成衝突,或再記一列回退列而抵銷另一次處置。各工作之回退先以 rollbackRowsOf 分出(唯一一份判準)。
 
+import fs from 'fs'
 import path from 'path'
+import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
-import { strOf as s, sameValue, msOfTimeTZ, msOfTimeTZParam } from '../util/values.mjs'
+import { strOf as s, canonOf, sameValue, msOfTimeTZ, msOfTimeTZParam } from '../util/values.mjs'
 import { cutAtChar } from '../util/text.mjs'
 import { readJsonlRows, appendJsonlRow } from '../util/jsonl.mjs'
 import { strictReader, funOf, boolOf, valueOf, ledgerFileOf } from '../captureOptions.mjs'
@@ -101,10 +109,10 @@ function notBefore(a, b) {
  * 已被回退(含作廢、接受現值)之列(檔頭【一列回退列抵銷一列】)
  *
  * @param {Array} all 輸入帳檔之全部列(依檔內順序)
- * @returns {Set} 回傳被抵銷之列(同一參照)
+ * @returns {Map} 回傳 被抵銷之列(同一參照)→ 抵銷它之回退列
  */
 function undoneRowsOf(all) {
-    const undone = new Set()
+    const undone = new Map()
     const plain = new Map() // 未帶 seq 之列:鍵 → 尚未抵銷者(依檔內順序)
     const seqs = new Map() // 帶 seq 之列:同上
     const keyOf = (at, r) => `${at}|${r.object}|${r.id}`
@@ -120,11 +128,11 @@ function undoneRowsOf(all) {
         if (Number.isInteger(r.rollbackOfSeq)) {
             const list = seqs.get(k) || []
             const i = list.findLastIndex((x) => x.seq === r.rollbackOfSeq)
-            if (i >= 0) undone.add(list.splice(i, 1)[0])
+            if (i >= 0) undone.set(list.splice(i, 1)[0], r)
             continue
         }
         const list = plain.get(k)?.length ? plain.get(k) : seqs.get(k)
-        if (list?.length) undone.add(list.pop())
+        if (list?.length) undone.set(list.pop(), r)
     }
     return undone
 }
@@ -220,15 +228,134 @@ export function stockLedgerRowsOf(file, opt = {}) {
 }
 
 /**
+ * 回退所給之列中須處置者與不再處置者(檔頭【不再處置之列】);各工作之回退於任何讀寫之前先經本函數
+ *
+ * 帶 seq 之列以時刻、序號、物件、id 對應帳上之列;未帶者(舊列)以整列內容對應,內容對不上者以時刻、物件、id。帳上找不到之列照列須處置者
+ *   (是否已被改動由回退防護 rollbackPlanOf 判)
+ *
+ * @param {String} ledgerFile 輸入處置帳絕對路徑(空字串＝沒有帳:只分出重複給者)
+ * @param {Array} rows 輸入本工作之帳列(依處置之序,通常為帳之逆序)
+ * @returns {Object} 回傳 { rows:Array(須處置之列;依輸入序), skipped:[{ id, object, at, seq?(列帶 seq 時), kind:'rolledBack'(已回退)|'voided'(已作廢)
+ *   |'accepted'(已接受現值)|'duplicate'(同一列給了兩次以上) }] }
+ * @throws {Error} 帳讀取失敗時拋出(不存在者視為空帳;無法解析之列略過)
+ * @example
+ * import fs from 'fs'
+ * let file = './state/demo-ledger.jsonl'
+ * fs.rmSync(file, { force: true }) //先清掉舊檔,範例可重複執行
+ * let { log, rows } = stockLedgerWriter(file, '2026-09-01T00:00:00Z', { seq: true })
+ * log({ object: 'doc', id: 'd1' })
+ * log({ object: 'doc', id: 'd2' })
+ * appendRollbackRow(file, rows[0], '2026-09-02T00:00:00Z')
+ * console.log(rollbackRowsOf(file, rows))
+ * // => {
+ * // =>   rows: [ { at: '2026-09-01T00:00:00Z', seq: 1, object: 'doc', id: 'd2' } ],
+ * // =>   skipped: [
+ * // =>     { id: 'd1', object: 'doc', at: '2026-09-01T00:00:00Z', seq: 0, kind: 'rolledBack' }
+ * // =>   ]
+ * // => }
+ */
+export function rollbackRowsOf(ledgerFile, rows) {
+    const out = { rows: [], skipped: [] }
+    const list = (isarr(rows) ? rows : []).filter(isobj)
+    if (!list.length) return out
+    const all = isestr(ledgerFile) ? readJsonlRows(ledgerFile) : []
+    const undone = undoneRowsOf(all)
+    const keyOf = (r) => JSON.stringify([s(r.at), Number.isInteger(r.seq) ? r.seq : null, s(r.object), s(r.id)])
+    const known = new Map() // 鍵 → 帳上之列
+    for (const r of all) if (!r.rollbackOf) known.set(keyOf(r), [...(known.get(keyOf(r)) || []), r])
+    const seen = new Map() // 鍵(未帶 seq 者另含整列內容)→ 已給過幾次
+    for (const r of list) {
+        const key = keyOf(r)
+        const same = known.get(key) || []
+        const exact = Number.isInteger(r.seq) ? same : same.filter((x) => sameValue(x, r))
+        const mine = exact.length ? exact : same
+        const live = mine.filter((x) => !undone.has(x)).length
+        const by = mine.length && !live ? undone.get(mine.at(-1)) : null
+        const id = Number.isInteger(r.seq) ? key : `${key}${canonOf(r)}`
+        const n = seen.get(id) || 0
+        seen.set(id, n + 1)
+        const kind = by ? (by.voided ? 'voided' : (by.accepted ? 'accepted' : 'rolledBack')) : (n >= Math.max(1, live) ? 'duplicate' : '')
+        if (kind) out.skipped.push({ id: s(r.id), object: s(r.object), at: s(r.at), ...(Number.isInteger(r.seq) ? { seq: r.seq } : {}), kind })
+        else out.rows.push(r)
+    }
+    return out
+}
+
+/**
+ * 檔案大小(附寫前記之)
+ *
+ * @param {String} file 輸入檔案路徑
+ * @returns {Integer|null} 回傳位元組數(不存在為 0;讀不到為 null)
+ */
+function sizeOf(file) {
+    try {
+        return fs.statSync(file).size
+    }
+    catch (e) {
+        return e?.code === 'ENOENT' ? 0 : null
+    }
+}
+
+/**
+ * 收回附寫失敗所留下之半列(檔頭【附寫失敗即收回】);不拋
+ *
+ * @param {String} file 輸入處置帳絕對路徑
+ * @param {Integer|null} size 輸入附寫前之大小
+ * @param {Object} row 輸入該列
+ * @returns {undefined} 無回傳值
+ */
+function takeBack(file, size, row) {
+    if (size === null) return
+    let fd = null
+    try {
+        const line = Buffer.from(`\n${JSON.stringify(row)}\n`) // 首位元組為補於前次半行之後之換行(檔尾原即換行者沒有)
+        fd = fs.openSync(file, 'r+')
+        const n = fs.fstatSync(fd).size - size
+        if (n <= 0 || n > line.length) return
+        const tail = Buffer.alloc(n)
+        fs.readSync(fd, tail, 0, n, size)
+        if ([line, line.subarray(1)].some((x) => x.subarray(0, n).equals(tail))) fs.ftruncateSync(fd, size)
+    }
+    catch {
+        // 收不回:半列留在檔尾,讀帳時逐行回報
+    }
+    finally {
+        if (fd !== null) fs.closeSync(fd)
+    }
+}
+
+/**
+ * 附寫一帳列;失敗者收回已落下之部分後原樣拋出(檔頭【附寫失敗即收回】)
+ *
+ * @param {String} file 輸入處置帳絕對路徑
+ * @param {Object} row 輸入列
+ * @returns {undefined} 無回傳值
+ * @throws {Error} 寫入失敗時拋出(appendJsonlRow 之錯誤)
+ */
+function appendLedgerRow(file, row) {
+    const size = sizeOf(file)
+    try {
+        appendJsonlRow(file, row)
+    }
+    catch (e) {
+        takeBack(file, size, row)
+        throw e
+    }
+}
+
+/** onRow 失敗之錯誤列之前綴 */
+const ROW_ERROR_PREFIX = 'onRow 拋錯（帳列已記，處置照常）：'
+
+/**
  * 寫列器:每列 { at, ...列 } 立即附寫(首次寫入時建目錄);未給帳檔者只收於記憶體;opt.seq 開啟時每列另帶 seq(由帳內同一 at 既有之最大序號加 1 起,
  *   沒有則 0 起——作廢列與回退列據以精確對應;檔頭【先記後寫之作廢列與 seq】)
  *
  * @param {String} file 輸入處置帳絕對路徑(空字串＝不落檔)
  * @param {String} at 輸入本次處置之時刻
  * @param {Object} [opt={}] 輸入設定物件
- * @param {Function} [opt.onRow] 輸入 (列)=>void,每寫一列即呼叫
+ * @param {Function} [opt.onRow] 輸入 (列)=>void,每寫一列即呼叫;拋錯或回傳之 Promise 拒絕者收於 rowErrors,不中止處置(檔頭【onRow 之失敗不影響處置】)
  * @param {Boolean} [opt.seq=false] 輸入是否每列帶 seq
- * @returns {Object} 回傳 { log:(列)=>列, rows:Array(本次寫之列) }
+ * @returns {Object} 回傳 { log:(列)=>列(附寫失敗即拋,帳上不留該列), rows:Array(本次寫之列), rowErrors:Array(onRow 之失敗;stockErrorOf 之形狀) }
  * @throws {Error} 開 seq 而帳檔讀不到(非不存在)時拋出(建立時即拋,先於任何寫入)
  * @example
  * let { log, rows } = stockLedgerWriter('', '2026-09-01T00:00:00Z', { seq: true })
@@ -242,18 +369,31 @@ export function stockLedgerRowsOf(file, opt = {}) {
  */
 export function stockLedgerWriter(file, at, opt = {}) {
     const rows = []
+    const rowErrors = []
+    const tell = (r) => {
+        const fail = (e) => {
+            rowErrors.push(stockErrorOf(r.id, r.object, e, ROW_ERROR_PREFIX))
+        }
+        try {
+            const back = opt.onRow(r)
+            if (isfun(back?.then)) back.then(undefined, fail)
+        }
+        catch (e) {
+            fail(e)
+        }
+    }
     let n = 0
     if (opt?.seq === true && isestr(file)) {
         for (const r of readJsonlRows(file)) if (s(r.at) === s(at) && Number.isInteger(r.seq) && r.seq >= n) n = r.seq + 1
     }
     const log = (row) => {
         const r = opt?.seq === true ? { at, seq: n++, ...row } : { at, ...row }
-        if (isestr(file)) appendJsonlRow(file, r)
+        if (isestr(file)) appendLedgerRow(file, r)
         rows.push(r)
-        if (isfun(opt?.onRow)) opt.onRow(r)
+        if (isfun(opt?.onRow)) tell(r)
         return r
     }
-    return { log, rows }
+    return { log, rows, rowErrors }
 }
 
 /**
@@ -265,6 +405,7 @@ export function stockLedgerWriter(file, at, opt = {}) {
  * @param {String} at 輸入回退之時刻
  * @param {Object} [extra] 輸入附帶欄位(不覆寫 at、rollbackOf、rollbackOfSeq、object、id;被回退列無 seq 者所帶之 rollbackOfSeq 不寫入——會改而抵銷另一列)
  * @returns {undefined} 無回傳值(未給帳檔者不寫)
+ * @throws {Error} 附寫失敗時拋出(帳上不留該列)
  * @example
  * import fs from 'fs'
  * let file = './state/demo-ledger.jsonl'
@@ -280,7 +421,7 @@ export function stockLedgerWriter(file, at, opt = {}) {
 export function appendRollbackRow(file, r, at, extra) {
     if (!isestr(file)) return
     const { rollbackOfSeq, ...rest } = isParamObj(extra) ? extra : {}
-    appendJsonlRow(file, { ...rest, at, rollbackOf: r.at, ...(Number.isInteger(r.seq) ? { rollbackOfSeq: r.seq } : {}), object: r.object, id: r.id })
+    appendLedgerRow(file, { ...rest, at, rollbackOf: r.at, ...(Number.isInteger(r.seq) ? { rollbackOfSeq: r.seq } : {}), object: r.object, id: r.id })
 }
 
 /**
@@ -352,7 +493,7 @@ export function stockErrorOf(id, object, e, prefix = '') {
 }
 
 /**
- * 回退之寫入(扁平記錄;集合之 patch／replace):無須刪鍵者 patch(單次原子寫入);須刪鍵者以 replace 寫整筆(集合之 patch 為深合併、刪不了鍵;
+ * 回退之寫入(扁平記錄;集合之 patch／replace):無須刪鍵者 patch(單次原子寫入);須刪鍵者以 replace 寫整筆(集合之 patch 只取代給了之欄、刪不了鍵;
  *   replace 之原子性屬集合之實作)
  *
  * @param {Object} store 輸入集合(具 patch、replace)
@@ -378,4 +519,4 @@ export async function writeRollback(store, cur, w) {
     else if (Object.keys(w.patch).length) await store.patch(cur.id, w.patch)
 }
 
-export default { STOCK_LEDGER_FILE, STOCK_LEDGER_BAD_LINES, stockLedgerFileOf, stockAtOf, parseStockLedger, stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf }
+export default { STOCK_LEDGER_FILE, STOCK_LEDGER_BAD_LINES, stockLedgerFileOf, stockAtOf, parseStockLedger, stockLedgerRowsOf, rollbackRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf }

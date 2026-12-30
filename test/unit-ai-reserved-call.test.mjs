@@ -7,6 +7,7 @@
 //   ③不傳 minAttemptMs(席位之 minAttemptMs 照舊由 spec 交調度層);④不得為 async(同步拋出即同步拋出;回傳值即 call 之回傳值);
 //   ⑤本次進門門檻 ＝ callOpt.startMs 為正數時 min(startMs, firstMs),否則 firstMs;startMs 不轉交 call;firstMs 0(未保留)時進門與鏈內皆以 0 判;
 //   ⑥gate 只需 shouldStop(ms)、remainingMs()——w-data-pipeline 之 reserveOf 與本套件之 stageReserveGateOf 皆合;
+//   ⑧opt.seat 只用於算續派門檻(本次之 callOpt.spec 有給者以其為準),不轉交 call;opt.onSend 於確定送出、呼叫 call 之前同步呼叫一次,拋錯即該次不送出;
 //   ⑦captureCallMsOf(settings, seatOrSeats):陣列取各席之最大;席位 timeoutMs 優先。
 
 import assert from 'node:assert/strict'
@@ -320,7 +321,78 @@ describe('unit-ai-reserved-call', function() {
         })
     })
 
+    describe('reservedAiCallOf:另給席位 opt.seat(規格⑧)', function() {
+
+        /**
+         * 於鏈內剩 left 毫秒時之判停(進門時剩 400 秒)
+         *
+         * @param {Object} o 輸入 { opt(包裝之 opt 追加), callOpt, left }
+         * @returns {Promise} 回傳 Promise，resolve 回傳 { stop, got(call 收到之選項) }
+         */
+        const stopAt = async ({ opt, callOpt, left }) => {
+            const s = { left: 400_000 }
+            let out = null
+            await reservedAiCallOf((p, c, o) => {
+                s.left = left
+                out = { stop: o.shouldStop(), got: o }
+                return Promise.resolve({ ok: true })
+            }, subOf(s), { firstMs: 360_000, ...opt })('p', () => true, callOpt)
+            return out
+        }
+
+        it('續派門檻取該席位之 minAttemptMs(未給 seat 者 60 秒);席位不轉交 call', async () => {
+            const seat = { use: 'x:a', minAttemptMs: 20_000 }
+            const at20 = await stopAt({ opt: { seat }, left: 20_000 })
+            assert.equal(at20.stop, false, '剩 20 秒:恰為席位之最低所需')
+            assert.equal((await stopAt({ opt: { seat }, left: 19_999 })).stop, true)
+            assert.equal((await stopAt({ opt: {}, left: 20_000 })).stop, true, '對照:未給 seat 即 60 秒')
+            assert.equal((await stopAt({ opt: { seat: null }, left: 20_000 })).stop, true, 'null 即未給')
+            assert.deepEqual(Object.keys(at20.got).sort(), ['budgetMs', 'shouldStop'], '不轉交 seat 與 spec')
+        })
+
+        it('本次之 callOpt.spec 有給者以其為準(含其未設 minAttemptMs 者:60 秒)', async () => {
+            const seat = { use: 'x:a', minAttemptMs: 20_000 }
+            const own = await stopAt({ opt: { seat }, callOpt: { spec: { use: 'x:b', minAttemptMs: 90_000 } }, left: 89_999 })
+            assert.deepEqual([own.stop, own.got.spec.use], [true, 'x:b'])
+            assert.equal((await stopAt({ opt: { seat }, callOpt: { spec: { use: 'x:b' } }, left: 59_999 })).stop, true)
+        })
+    })
+
+    describe('reservedAiCallOf:放行之回調 opt.onSend(規格⑧)', function() {
+
+        it('每次確定送出各呼叫一次且先於 call;進門被拒者不呼叫;回傳值照舊為 call 之回傳值', async () => {
+            const seen = []
+            const s = { left: 400_000 }
+            const back = Promise.resolve({ ok: true })
+            const ask = reservedAiCallOf((p) => {
+                seen.push(`call ${p}`)
+                return back
+            }, subOf(s), { firstMs: 360_000, onSend: (...args) => seen.push(`send ${args.length}`) })
+            assert.equal(ask('甲', () => true, {}), back)
+            s.left = 359_999
+            assert.deepEqual(await ask('乙', () => true, {}), ABORTED)
+            s.left = 360_000
+            await ask('丙', () => true, {})
+            assert.deepEqual(seen, ['send 0', 'call 甲', 'send 0', 'call 丙'])
+        })
+
+        it('回調拋錯 → 同步往外拋且該次不送出', () => {
+            const onSend = () => {
+                throw new Error('記帳失敗')
+            }
+            const ask = reservedAiCallOf(() => assert.fail('不應送出'), subOf({ left: 400_000 }), { firstMs: 360_000, onSend })
+            assert.throws(() => ask('p', () => true, {}), /^Error: 記帳失敗$/)
+        })
+    })
+
     describe('reservedAiCallOf:建構參數檢核', function() {
+
+        it('opt.seat 給了而非物件、opt.onSend 給了而非函數 → 建構期同步拋錯;null 即未給', () => {
+            const gate = subOf({ left: 1 })
+            for (const seat of ['x:a', 1, true, [], () => 1]) assert.throws(() => reservedAiCallOf(() => null, gate, { firstMs: 0, seat }), /^Error: invalid opt\.seat: must be an object$/, String(seat))
+            for (const onSend of ['x', 1, true, {}]) assert.throws(() => reservedAiCallOf(() => null, gate, { firstMs: 0, onSend }), /^Error: invalid opt\.onSend: must be a function$/, String(onSend))
+            assert.doesNotThrow(() => reservedAiCallOf(() => null, gate, { firstMs: 0, seat: null, onSend: null }))
+        })
 
         it('call 非函數、gate 缺 shouldStop／remainingMs、firstMs 非非負有限數 → 建構期同步拋錯(訊息 invalid <名稱>: must be …)', () => {
             const gate = subOf({ left: 1 })

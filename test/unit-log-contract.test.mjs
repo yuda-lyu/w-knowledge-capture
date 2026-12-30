@@ -46,9 +46,9 @@ const doc = (id, extra = {}) => ({ id, status: 'new', title: `文章 ${id}`, url
 function env(rows, outcomes, cli, stageOpt = {}) {
     const docs = memStore(rows)
     const runCli = async () => cli()
-    const article = { id: 'article', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch: async (d) => outcomes[d.id] || { ok: true, text: LONG('正常正文') } }
+    const articleFetcher = { id: 'article', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch: async (d) => outcomes[d.id] || { ok: true, text: LONG('正常正文') } }
     const browser = createBrowserFetcher({ runCli })
-    const registry = { resolve: (role, d) => (d.fetcher === 'browser' ? browser : article), label: () => 'x' }
+    const registry = { resolve: (role, d) => (d.fetcher === 'browser' ? browser : articleFetcher), label: () => 'x' }
     const deps = { stores: { docs }, registry, seen: { idOf: () => 'zz' }, settings: resolveSettings({ capture: deepMerge(CAP, {}) }), clock, dirs: { tmp: TMP } }
     return { docs, run: (log) => stageDetailFetch({ runCli, ...stageOpt }).run({ deps, log }) }
 }

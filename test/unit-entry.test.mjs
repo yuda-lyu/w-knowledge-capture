@@ -3,6 +3,7 @@
 //   ①公開模組各列一次,export * 與載入期重名檢查(NAMESPACES)取同一組模組;入口只有具名匯出
 //   ②兩個公開模組匯出同名而不同實體時載入即拋(export * 會靜默剔除該名,以具名匯入取用時才爆)
 //   ③不列入者只有 fetchers/fetch_web_cli.mjs(瀏覽器階梯之子行程執行檔,載入即執行,不是函式庫模組)與內部小件(下列 NOT_PUBLIC);內部小件之預設匯出與其具名匯出同一組
+//   ④預設匯出為物件之公開模組:其成員即同名之具名匯出;未列入之具名匯出只有 DEFAULT_LACKS 所列者(新增具名匯出而漏列、或自預設匯出移除,皆失敗)
 // 執行:自套件根 npx mocha test/unit-entry.test.mjs
 // 【以本檔位置定根,不用 cwd】本測試會 import(＝執行)原始碼夾(套件根下之 src/)每一支 .mjs,原始碼夾須與 cwd 無關;下文路徑皆相對 src/
 
@@ -19,7 +20,18 @@ const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'sr
 const NOT_LIBRARY = new Set(['fetchers/fetch_web_cli.mjs'])
 
 // 內部小件:不列入主入口之模組(規則③)
-const NOT_PUBLIC = new Set(['core/captureOptions.mjs', 'core/settingsUse.mjs', 'core/util/errText.mjs', 'core/util/paramObj.mjs', 'core/stores/stockRun.mjs', 'standards/sameContent.mjs'])
+const NOT_PUBLIC = new Set(['core/captureOptions.mjs', 'core/settingsUse.mjs', 'core/util/blankChars.mjs', 'core/util/errText.mjs', 'core/util/paramObj.mjs', 'standards/sameContent.mjs'])
+
+// 預設匯出(物件)未列入之具名匯出(規則④)
+const DEFAULT_LACKS = {
+    'bench/report.mjs': ['boardWorkspaceOf'],
+    'core/kernel.mjs': ['stageFields'],
+    'core/stores/frontierPolicy.mjs': ['clueDropOf', 'clueRulesOf'],
+    'core/util/netGuard.mjs': ['isProbeReachable'],
+    'core/util/text.mjs': ['contentSha1'],
+    'fetchers/articleParse.mjs': ['FEED_PROBE_MAX_CANDIDATES', 'FEED_PROBE_MAX_RETRIES', 'FEED_PROBE_TIMEOUT_MS', 'extractLinks'],
+    'fetchers/defaultFetchers.mjs': ['deinvertAbstract'],
+}
 
 /**
  * 走訪套件根下之 .mjs(略過測試、暫存與 node_modules;遞迴走訪不得進入其他測試並行建立又刪除之 test/_tmp)
@@ -92,6 +104,24 @@ describe('unit-entry', function() {
             }
         }
         assert.deepEqual(missing, [], '未掛入入口(或同名而不同實體)之具名匯出')
+    })
+
+    it('預設匯出為物件之模組:成員即同名之具名匯出;未列入者只有 DEFAULT_LACKS 所列', async () => {
+        const lacks = {}
+        const wrong = []
+        let n = 0
+        for (const f of libraryFiles()) {
+            // 預設匯出為物件字面值者才算(匯出函數、或以某一具名匯出為預設者不在此列)
+            if (!/^export default \{/m.test(fs.readFileSync(path.join(PKG, f), 'utf8'))) continue
+            n++
+            const { default: all, ...named } = await import(pathToFileURL(path.join(PKG, f)).href)
+            const lack = Object.keys(named).filter((k) => !Object.hasOwn(all, k)).sort()
+            if (lack.length) lacks[f] = lack
+            wrong.push(...Object.keys(all).filter((k) => all[k] !== named[k]).map((k) => `${f}:${k}`))
+        }
+        assert.ok(n >= 50, `預設匯出為物件之模組過少(掃描失效):${n}`)
+        assert.deepEqual(wrong, [], '不是同名具名匯出之成員')
+        assert.deepEqual(lacks, DEFAULT_LACKS)
     })
 
     it('名稱無衝突:不同公開模組匯出同名時須為同一實體(獨立走訪重驗,不依賴載入期之檢查)', async () => {

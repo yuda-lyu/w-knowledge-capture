@@ -413,6 +413,9 @@ describe('unit-rejects', function() {
             const empty = await rejectListOf({ frontier: memStore([{ id: 'x', type: 'keyword', value: 'v', status: 'weird' }]) }, { objects: ['clues'], nowMs: NOW_MS })
             // 約定:已知四態缺者列 0(待辦表不得因沒有該行而被讀成沒有此狀態);未知狀態照列
             assert.deepEqual(empty.pending.clues.byStatus, { pending: 0, done: 0, failed: 0, evicted: 0, weird: 1 })
+            // 沒有狀態(或結果)者列於「(空)」
+            const bare = await rejectListOf({ frontier: memStore([{ id: 'x', type: 'keyword', value: 'v' }]), areas: memStore([{ id: 'a' }]) }, { objects: ['clues', 'areas'], nowMs: NOW_MS })
+            assert.deepEqual([bare.pending.clues.byStatus, bare.pending.areas.byStatus], [{ 'pending': 0, 'done': 0, 'failed': 0, 'evicted': 0, '(空)': 1 }, { '(空)': 1 }])
             // 規則:sources:啟用、停用、暫停計數
             assert.deepEqual(pending.sources, { total: 6, enabled: 4, disabled: 2, paused: 3 })
             // 規則:areas:各 status 計數(_meta 開頭者排除)

@@ -47,7 +47,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | mergeSettingsGroup | where, given, schema, dflt, [opt], [opt.types] | 驗一組設定並與預設合併(本套件各段與下游套件之設定段共用此一份規則):組給了但非物件 → 拋;不認得之鍵 → 拋; |
 | resolveCaptureSettings | [capture] | 抓取設定之驗證與合併(本套件總組裝與下游總組裝之 settings.capture 共用此一份) |
 | seatLabelsFrom | rows | 席位表之顯示名(設定路徑 → 名稱;各工作之席位表同一份寫法——席位檢核工具與報表用) |
-| seatsFrom | rows, section | 席位表之已設席位(設定路徑 → 席位;只列物件者——null＝沿用該工作之主席位或未啟用之空席,不列;各工作之 *SeatsOf 同一份寫法) |
+| seatsFrom | rows, section | 席位表之已設席位(設定路徑 → 席位;未設者——null＝沿用該工作之主席位或未啟用之空席,undefined＝該段未給——不列;各工作之 *SeatsOf 同一份寫法) |
 | captureSeatsOf | settings | 抓取之 AI 席位(設定路徑 → 席位;只列已設者):啟動期席位檢核、主力供應商計算與席位檢核工具取用,呼叫端不另寫席位路徑 |
 | captureAiNoteOf | capture | 抓取之 AI 用量說明(報表與外部巡檢之待辦表用;唯一一份):抓取只有領域發現呼叫 AI,頻率取 capture.discover.everyHours(0＝停用自動發現) |
 | resolveSettings | [cfg], [cfg.ai], [cfg.capture] | 各段逐組覆寫(ai／capture),每組依 schema 驗鍵集、型別與值域(檔頭) |
@@ -64,7 +64,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | pickJsonReply | text, check, [opt], [opt.acceptTruncated] | 取回覆中「最後一段合格」之 JSON(見檔頭):由後往前,第一段 check(d) === true 者;截斷放行時,截斷之尾段之搶救結果為最後一段 |
 | pickKeyedJson | text, keys, [accept], [opt], [opt.looseParse] | 取回覆中「含指定鍵」之物件之最後一個合格者(見檔頭【含鍵物件】【兩種片段來源為何不同】):由後往前取第一個 accept(物件) === true 者; |
 | aiChainStepMsOf | firstMs, [seat] | 鏈內續派門檻:一次呼叫之遞補鏈內(主席失敗後之嘗試之間)是否續派之判停值——min(進門門檻, 席位 minAttemptMs(正數)否則 60 秒); |
-| reservedAiCallOf | call, gate, opt, opt.firstMs | 扣保留之 AI 呼叫之包裝(檔頭):進門判定、鏈內續派判停、預算取小;不得為 async |
+| reservedAiCallOf | call, gate, opt, opt.firstMs, [opt.seat], [opt.onSend] | 扣保留之 AI 呼叫之包裝(檔頭):進門判定、鏈內續派判停、預算取小;不得為 async |
 | stageHygiene | [opt], [opt.enabled], [opt.listProcesses], [opt.killTree], [opt.targets] | 孤兒瀏覽器回收子階段 |
 | mwSyncSeeds | [opt], [opt.seeds] | mw 錨點 capture.seedSync.syncSeeds:種子同步:cfg.data 之靜態種子＋主題網格展開 → 補入/宣告欄位同步 |
 | mwCullSources | [opt], [opt.cullMinJudged] | mw 錨點 capture.seedSync.cullSources:零產出淘汰:統計直接從文件算(計數器有競態),樣本足量且產出掛零者停用; |
@@ -140,7 +140,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | planHealthRecheck | doc, gates, [opt] | 一篇 raw 存量之重判與處置(純函數;寫入由呼叫端執行) |
 | planDeadRecheck | doc, evidence, gates, [opt] | 內容類 dead 之依版重判(檢定標準 CS1a 之對稱:判準改版後之存量重判):閘判之終態(付費牆、頁面自述找不到、 |
 | isContentAnchor | d | 文件可否充當同一內容之錨:已取得過內容者(raw／noted／skip〔非重複〕／aggregated／summarize-failed 等);new、dead、重複 skip 不可 |
-| paraKeysOf | text | 段落雜湊:以空行或換行切段 → NFKC、去空白、小寫 → ≥ PARA_MIN_CHARS 字者取 sha1 前 12 碼(去重、保序、至多 PARA_KEYS_MAX 個) |
+| paraKeysOf | text | 段落雜湊:以空行或換行切段 → NFKC、去空白(含零寬字元)、小寫 → ≥ PARA_MIN_CHARS 字者取 sha1 前 12 碼(去重、保序、至多 PARA_KEYS_MAX 個) |
 | sharedParas | keys, other | 段落重疊之判定:新文件之段落雜湊與某一份既有文件共享 ≥ PARA_SHARED_MIN 且 ≥ 段數 × PARA_SHARED_RATIO |
 | contentIndexOf | docs | 取得(或建立)某 docs 集合之同一內容索引 |
 | contentIndexIfBuilt | docs | 某 docs 集合之索引若本行程已建則回傳(不觸發建立——維護環節更新段落鍵或狀態時同步之;未建者下次建立時即讀到最新記錄) |
@@ -151,7 +151,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | isPdfUrl | url | 是否為 PDF 網址:路徑以 .pdf 結尾,或 arXiv 之 /pdf/&lt;id>(無副檔名)。只依網址判——curl 不回 Content-Type(w-fetch-web fetchWebByCurl) |
 | ladderFor | cls, [opt], [opt.camofoxEnabled], [opt.crossRound] | 某類別之瀏覽器階梯(階名陣列) |
 | browserQueueOn | capture | 瀏覽器佇列是否被消化(capture.browser.perRun > 0)。停用時不得把文件放進瀏覽器佇列(永遠不會被消化);補全文段亦把指名瀏覽器之件 |
-| captureCapacityOf | capture | 抓取之每輪產能與 raw 進料上界(由抓取設定推導之唯一來源;下游之容量自洽檢核與巡檢待辦表取用,不另推導): |
+| captureCapacityOf | capture, [o], [o.stageOpts] | 抓取之每輪產能與 raw 進料上界(由抓取設定推導之唯一來源;下游之容量自洽檢核與巡檢待辦表取用,不另推導): |
 | browserQueueFields | doc, cls, nowIso | 進(或留在)瀏覽器佇列之路由欄位(唯一寫法;檔頭):fetcher 'browser'(佇列成員之判準)、lastClass(下輪階梯之類別)、 |
 | refetchSkipOf | doc | 重抓時應排除之方法(依取得方式;null＝此來源不換法重抓):網頁正文(curl)→ 不用 curl、不前置 curl;瀏覽器 playwright／camofox／curl 所得 → |
 | refetchRequestOf | doc, [o] | 下游(如摘要)回報「素材壞了」之退回重抓——抓取端之欄位(唯一寫法):回待抓(status new)、進瀏覽器佇列(類別 render)、 |
@@ -187,7 +187,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | runBrowserLadder | url, steps, opt, opt.fetchWeb, opt.gate, [opt.skip], [opt.stepOpts] | 依序跑瀏覽器階梯(任一階取得過健全閘之正文即停;HTTP 決定性失敗或付費牆即停;環境失敗只斷該方法並續走下一階) |
 | stepOptsOf | cap | 由 settings.capture 組各階選項 |
 | ladderTimeoutMs | steps, cap | 階梯之最壞耗時(子行程硬逾時之依據) |
-| runBrowserCli | url, steps, opt, opt.capture, opt.tmpDir, [opt.tag], [opt.skip], [opt.adapterSpecs], [opt.runCli] | 以子行程執行瀏覽器階梯(結果檔讀回即刪) |
+| runBrowserCli | url, steps, opt, opt.capture, opt.tmpDir, [opt.tag], [opt.skip], [opt.adapterSpecs], [opt.runCli] | 以子行程執行瀏覽器階梯(設定檔與結果檔每次呼叫一個檔名,讀回即刪;檔頭) |
 | createBrowserRound | cap, [opt], [opt.remainingMs], [opt.now] | 一輪之瀏覽器狀態(配額、軟性時間上限、方法斷路、統計) |
 | createBrowserFetcher | [opt], [opt.runCli] | detail 抓取器 'browser'(只供指名:doc.fetcher='browser';跨輪件,階梯前置 curl) |
 | titleTokens | title | 標題之比對詞:拉丁詞(≥4 字母、去虛詞)與中日韓二字組 |
@@ -285,8 +285,9 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | sweepOrphanBrowsers | [opt], [opt.listProcesses], [opt.killTree], [opt.targets], [opt.dryRun], [opt.filter], [opt.tmpDir], [opt.removeDir] | 回收孤兒瀏覽器行程:列行程 → 找孤兒根 → 樹狀殺 → 重列回驗 |
 | sanitize | v, [depth], [maxDepth] | 深度清洗任意值為可序列化形狀:只保留純量／陣列／物件,限深度與字串長度;函數與循環參照一律剔除 |
 | buildRunSummary | p, [p.report], [p.startedAt], [p.endedAt], [p.deadlineMs], [p.ai], [p.stamp], [p.standards] | 由 runPipeline 之 report 組出摘要物件(純資料),供 writeRunSummary 落地為 JSON |
-| writeRunSummary | p, p.dir, p.stamp, p.summary | 寫入 log/&lt;day>/&lt;stamp>-run.json;回傳檔案路徑,失敗回 null(摘要是附加產物,不承擔本輪成敗) |
+| writeRunSummary | p, p.dir, p.stamp, p.summary, [p.startFile] | 寫入 log/&lt;day>/&lt;stamp>-run.json(同一秒之第 2 輪起為 &lt;stamp>-&lt;序號>-run.json;檔頭);回傳檔案路徑,失敗回 null(摘要是附加產物,不承擔本輪成敗) |
 | readRunSummary | file | 讀取摘要 JSON 檔;不存在、壞檔、版本不符或 file 非有效字串皆回 null(呼叫端退回正則解析) |
+| runSeqOf | startFile, stamp | 本輪檔名之序號段(檔頭【同一秒開工之兩輪各有自己的檔】):由開工標記之檔名取 |
 | writeRunStart | p, p.dir, p.stamp, [p.start] | 寫入開工標記 log/&lt;day>/&lt;stamp>-run.start.json(本輪上限之宣告,開工即寫;檔頭);回傳檔案路徑,失敗回 null(不承擔本輪成敗) |
 | readRunStart | file | 讀取開工標記;不存在、壞檔、版本不符或 file 非有效字串皆回 null(呼叫端退回其他判界來源) |
 | subReportOf | summary, stageName, subName | 取某階段之子階段 report;無則 null。 |
@@ -393,24 +394,34 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | holdDeadlineOf | nowIso, days | 待判之期限:登錄時刻起若干天(機制一份;天數屬各工作之政策常數) |
 | holdStockUnfixable | store, h, h.object, h.oid, h.std, [h.reason], [h.detail], h.next, [h.owner], [h.deadline], [h.ctx], [o], [o.at], [o.log] | 存量處置:修不了者登錄使用者待判——已有未結或已豁免者不重登(使用者之裁示不被改寫);登錄前先以 o.log 記帳列(先記後寫) |
 | closeStockHold | store, key, std, [o], [o.at], [o.log] | 存量處置:已不再違反之未結登錄結案(重掃已無此違反;非未結者不動)——結案即以 o.log 記結案列 |
-| rollbackStockHold | store, r, r.at, r.id, [r.hold], [r.before], at | 存量處置之回退(登錄列;回退＝撤銷該次登錄):只動同一登錄——未結且登錄時刻(since)＝帳列之時刻;有登錄前之記錄(帳列 before.hold; |
-| reopenStockHold | store, r, r.at, r.id, [r.hold], r.before | 存量處置之回退(結案列):登錄仍為該次所結者(已結案且結案時刻＝帳列之 at)復原為結案前之登錄;其後已被重開或豁免者不動 |
+| isHoldOfRow | cur, r | 登錄之現況是否仍為某帳列所登錄或所結者(檔頭【同一登錄之辨認】) |
+| rollbackStockHold | store, r, r.at, r.id, [r.hold], [r.before], at | 存量處置之回退(登錄列;回退＝撤銷該次登錄):只動同一登錄(isHoldOfRow)——未結、登錄時刻(since)＝帳列之時刻且為同一次登錄;有登錄前之記錄(帳列 before.hold; |
+| reopenStockHold | store, r, r.at, r.id, [r.hold], r.before | 存量處置之回退(結案列):登錄仍為該次所結者(isHoldOfRow:已結案、結案時刻＝帳列之 at 且為同一次登錄)復原為結案前之登錄;其後已被重開或豁免者不動 |
 | stockHoldProblems | store, r | 存量處置之連鎖斷言:登錄列(object 'hold')已登錄;結案列(object 'hold-resolved')之登錄在且已結案 |
 | stockLedgerFileOf | deps, opt, where | 處置帳之路徑:opt.ledgerFile 優先,其次 deps.dirs.state 下之 STOCK_LEDGER_FILE |
 | stockAtOf | deps, opt | 處置之時刻:opt.at 優先,其次 deps.clock.iso8(),再無則現在(未給＝undefined、null、空字串) |
 | parseStockLedger | file, [opt], [opt.keep], [opt.since], [opt.at] | 解析處置帳:未回退之處置列(回退列與已被回退者不列;keep 判定本工作之列;since／at 之篩選)與無法解析之列 |
 | stockLedgerRowsOf | file, [opt], [opt.keep], [opt.since], [opt.at], [opt.allowBad] | 讀處置帳之列(parseStockLedger 之列);有無法解析之列即拋(fail-closed),opt.allowBad 為 true 才略過 |
+| rollbackRowsOf | ledgerFile, rows | 回退所給之列中須處置者與不再處置者(檔頭【不再處置之列】);各工作之回退於任何讀寫之前先經本函數 |
 | stockLedgerWriter | file, at, [opt], [opt.onRow], [opt.seq] | 寫列器:每列 { at, ...列 } 立即附寫(首次寫入時建目錄);未給帳檔者只收於記憶體;opt.seq 開啟時每列另帶 seq(由帳內同一 at 既有之最大序號加 1 起, |
 | appendRollbackRow | file, r, at, [extra] | 附寫回退列 { at, rollbackOf:被回退列之 at, rollbackOfSeq?(被回退列帶 seq 時), object, id, ...extra }(未給帳檔者不寫);extra 如接受現值之取代列 |
 | rollbackPlanOf | cur, row | 回退防護之逐單位計畫(檔頭【回退＝撤銷該次處置之效果】):帳列之 before／after 之聯集為該次處置所動之單位,逐單位比現值—— |
 | rollbackWriteOf | row, units | 回退之寫回(扁平記錄):給定之單位寫回 before;處置前不存在者列 unset(刪除——而非寫 null) |
 | stockErrorOf | id, object, e, [prefix] | 存量處置之逐件錯誤列(預演、套用、回退之 errors 同形;見檔頭【逐件錯誤列】) |
-| writeRollback | store, cur, w, w.patch, w.unset | 回退之寫入(扁平記錄;集合之 patch／replace):無須刪鍵者 patch(單次原子寫入);須刪鍵者以 replace 寫整筆(集合之 patch 為深合併、刪不了鍵; |
+| writeRollback | store, cur, w, w.patch, w.unset | 回退之寫入(扁平記錄;集合之 patch／replace):無須刪鍵者 patch(單次原子寫入);須刪鍵者以 replace 寫整筆(集合之 patch 只取代給了之欄、刪不了鍵; |
+| rowKeyOf | r | 帳列之鍵(同一次處置之同一列) |
+| valueStateOf | cur, row | 值列之現況(檔頭【中斷之列之判定】);處置前後相同之單位不計 |
+| holdStateOf | cur, row | 待判列(登錄列 hold、結案列 hold-resolved)之現況(檔頭【中斷之列之判定】;是否仍為該次者取 core/stores/holds 之 isHoldOfRow) |
+| openRunOf | file, at | 讀標記檔並開一次執行(檔頭【標記檔】):只管標記檔,不記帳 |
+| stockRunOf | ledgerFile, name, at, keep | 開始一次套用(檔頭) |
+| holdOidOf | key | 待判登錄之鍵所指之物件 id(`<物件>:<id>:<標準>` 之中段;id 可含冒號) |
+| resendTargetOf | list, primary | 重送之對象(檔頭【判定之序】) |
 | readJsonlRows | file, [opt] | 讀 append-only JSONL 帳:缺檔 []、壞行略過並回報、讀取失敗拋 |
 | appendJsonlRows | file, rows | 附寫多列(建目錄;檔尾非換行先補一個換行——見檔頭【append 先補尾換行】);空陣列不寫、不建目錄 |
 | appendJsonlRow | file, row | 附寫一列(appendJsonlRows 之單列形) |
 | readJson | file, [fallback] | 讀 JSON 檔;讀不到或非法 JSON 回 fallback |
 | writeFileAtomic | file, text, [opt], [opt.retries], [opt.fallbackOverwrite] | 原子寫檔:先寫同目錄暫存檔再 rename(寫到一半中止不會留下半份檔案);rename 被暫時占用(EPERM／EBUSY／EACCES)時短重試, |
+| entryExists | file, [what] | 路徑上有無項目(檔案、資料夾、連結皆算有);讀不到即拋 |
 | queueAge | rows, [field], [now] | 佇列積壓摘要:筆數與最舊者天數 |
 | isTargetReplyCode | code | 狀態碼是否代表已收到目標之 HTTP 回應(407 與 3xx 不算) |
 | probeFailText | r | 探測失敗之說明(一行):有 HTTP 碼寫碼(轉址途中之 3xx 不是失敗原因,寫 reason 並附該碼),否則寫 reason——fetchWebByCurl 以靜默 curl 執行,連線失敗時 message 只是整串指令 |
@@ -463,6 +474,7 @@ A general-purpose pipeline for capturing knowledge: source polling, full-text fe
 | textFromLabelOf | textFrom | 文件內文取得方式之顯示名(下游於其產物——如筆記之來源章——標示內文出處時用;textFrom 之值域由本套件之抓取器決定,下游不自解讀) |
 | defaultToRecord | deps | 內建 toRecord 工廠(輪抓與探測入庫共用):契約層項目 → doc;grid 摘要即素材直入 raw(DOI 多付費牆) |
 | defaultToLinkedRecord | deps | 內建轉錄記錄組裝工廠:sourceId 不可沿用母來源,否則真文章下輪又被拆成連結 |
+| patternSpecsOf | list | 樣式設定之跨行程規格:RegExp 轉為 { p, f }(JSON 序列化會把 RegExp 變成空物件),其餘原樣;收端以 toPatterns 還原 |
 | gateDetectorProblems | list, [opt], [opt.requireModule] | 偵測器陣列之契約問題(無問題回 []) |
 | gateDetectorSpecsOf | list | 偵測器陣列之跨行程規格(內建者記 id、自訂者記 module／export;順序即陣列順序) |
 | adapterSpecsOf | list | 站台 adapter 之跨行程規格:只取帶 module 者(無 module 者只作用於主行程之 curl 層) |
@@ -814,7 +826,7 @@ console.log(report.ok, report.summaryFile)
 | AI | `aiAdapter`(整組置換)、`aiOptions`(內建調度層之建構選項:`providerPick`、`exes`、`persistStore`、`usageCounter`)、`envFile`、`aiWorkspace` | 內建調度層(w-dispatch-ai) |
 | 儲存 | `lmdb`:`WOrm`、`path`、`db`、`cls`(集合名);`notes`;`dedup` | w-orm-lmdb、`<workDir>/db`、`'knowledge'` |
 | 時間與鎖 | `scheduleLimitMin`、`deadlineMs`、`lockStaleMs`、`lock` | 預算 50 分、鎖 `<workDir>/tmp/run.lock` |
-| 其他 | `conceptFold`(繁簡折疊:`false` 停用、函數自訂、`true` 內建、未給依 `lang`——中文折、其餘不折)、`netGuard`(本機網路判斷;`null` 不判斷)、`logFactory`、`afterRun`(收尾鉤子) | 內建 |
+| 其他 | `conceptFold`(繁簡折疊:`false` 停用、函數自訂、`true` 內建、未給依 `lang`——中文折、其餘不折;同一行程只用一組,見〈已知限制〉)、`netGuard`(本機網路判斷;`null` 不判斷)、`logFactory`、`afterRun`(收尾鉤子) | 內建 |
 
 可用鍵之全集在 `createKnowledgeCapture.mjs` 之 `CFG_KEYS`、`DATA_KEYS`、`PROMPT_KEYS`、`COLLECTION_KEYS`。
 
@@ -849,7 +861,7 @@ createKnowledgeCapture({
 | | `maxConsecFails`／`maxConsecEmpty` | 8／5 | 連敗、自動來源連空即停用(`maxConsecFails:0`＝永不因連敗停用,來源由宿主管理時) |
 | | `cullMinJudged`／`lowYieldRate` | 6／0.1 | 零產出淘汰之樣本數／低產出排後門檻 |
 | | `reprobeDays`／`reprobePerRun` | 30／3 | 停用來源與暫停之自動領域冷卻重探 |
-| `articles`(要點 1) | `perRun` | 27 | 每輪最多補抓幾篇全文;**下游每輪容量須 ≥ 本值＋`browser.perRun`(瀏覽器分流停用即 `browser.perRun:0` 時計 0)＋`areas.perRun × sources.itemsPerSource`**(推導式見 `captureCapacityOf`) |
+| `articles`(要點 1) | `perRun` | 27 | 每輪最多補抓幾篇全文;**下游每輪容量須 ≥ 本值＋`browser.perRun`(瀏覽器分流停用即 `browser.perRun:0` 時計 0)＋`areas.perRun × sources.itemsPerSource`**(推導式見 `captureCapacityOf(capture, { stageOpts })`;名額鍵在 `cfg.stageOpts` 覆寫者須一併交入,`sources.itemsPerSource` 為 0 者回 `Infinity`) |
 | | `timeoutMs`／`maxTextChars` | 30000／20000 | 單篇抓取逾時／單篇入庫上限 |
 | | `archiveText` | true | 原文另存(CS13);`false` 即不另存、終態瘦身亦不清正文(速報類不需回溯時) |
 | | `maxTries` | 3 | 試滿即 `dead` |
@@ -858,7 +870,7 @@ createKnowledgeCapture({
 | | `skipTitlePatterns` | 通用彙整頁標題樣式 | 標題確定為例行彙整頁者不補全文、改走連結轉錄;`RegExp` 或 `{ p, f }` 之陣列,**給了即整份取代預設** |
 | `browser`(要點 1) | `perRun`／`maxMs` | 6／240000 | 每輪瀏覽器篇數與時間上限(`perRun:0` 停用瀏覽器) |
 | | `navTimeoutMs` | 20000 | Playwright 導航逾時 |
-| | `camofox.enabled`／`camofox.port` | true／19417 | 階梯是否含 Camofox／其埠(同機有其他 w-fetch-web 使用者時埠須錯開) |
+| | `camofox.enabled`／`camofox.port` | true／19417 | 階梯是否含 Camofox／其埠(1～65535;同機有其他 w-fetch-web 使用者時埠須錯開) |
 | | `hygiene` | false | 孤兒瀏覽器回收(會掃整台機器之行程) |
 | `network`(要點 1) | `probeUrls`／`probeTimeoutMs` | `null`／8000 | 本機網路判斷之探測端點(`null`＝取 `services` 三個端點基底之原點;`[]`＝不判斷)／逾時 |
 | `areas`(要點 2) | `perRun`／`maxActive` | 3／60 | 每輪網格(領域查詢)來源數(與 `sources.perRun` 分開挑)／啟用中領域上限 |
@@ -990,17 +1002,19 @@ createKnowledgeCapture({
 
 **下游套件共用之件**(與抓取內容無關之機制與多工作同讀之規則;下游知識處理套件經主入口取用,不另寫一份——同名即同義):
 - 總組裝共用件 `core/assemblyKit.mjs`:鍵檢核、目錄(`resolveDirsCfg` 之 extra 供下游目錄)、時鐘、提示詞鍵、子階段設定、選開集合、lmdb、管線名(`pipelineNameOf`:`cfg.name` 取代內建名)、日誌、調度層與其事件日誌(所需之函數以 `need` 宣告)、啟動期警告、集合開關、每輪 run、info 共同欄、功能表之必填檢核(`featuresOnOf`／`featureProblemsOf`:同一判定小組之功能共用一句、一次列全)、domain 之注入與合併(`mergeDomains`,只收 opt.domains)、`cfg.data` 之鍵集與解析(`checkDataKeys`／`resolveDataCfg`)、提示詞覆寫與注入 domain 之衝突(`promptDomainConflicts`)——下游以參數帶入自己之鍵集與回呼,本套件之總組裝即以之組成。提示詞覆寫之驗證與套用在 `core/prompts.mjs`(`promptSigText`／`promptSigsProblem`／`promptOverridesOf`／`promptTextOf`;覆寫之末參數 `promptCtxOf(vocab, kbLabel, defaultPrompt)`、可覆寫之 domain 成員 `overridablePrompt(custom, key, builtin, { check, norm, ctxOf })`〔未覆寫即內建本身;覆寫者收正規化之原參數＋ctx,回傳經 check〕、提示詞之鍵 → domain `promptDomainOf({ domain: SIGS })`、某 domain 之覆寫子集 `promptsForDomain`;cfg 層、執行期件、domain 工廠同一份);交執行期生效值之鍵 `RUNTIME_CFG_KEYS`／`runtimeCfgOf`(`core/runtime.mjs`);主入口之載入期重名檢查 `composeNamespaces(name, namespaces)`(`core/util/entry.mjs`:各公開模組之命名空間併為一物件,同名不同實體即拋;主入口只有具名匯出、該物件不匯出——四套件之主入口同一件)。
-- 待判登錄 `core/stores/holds.mjs`(四工作同一機制):`holdKey`、`putHold`、`resolveHold`、`waiveHold`、`listHolds`、`overdueHolds`、`requestRetry`、期限 `holdDeadlineOf(nowIso, days)`、重試判定 `retryRequestedOf`／`pipelineDueOf`(以時刻比較);期限與現在時刻須帶時差(見下),存量之待判件 `holdStockUnfixable`、`closeStockHold`、`rollbackStockHold`、`reopenStockHold`、`stockHoldProblems`。
+- 待判登錄 `core/stores/holds.mjs`(四工作同一機制):`holdKey`、`putHold`、`resolveHold`、`waiveHold`、`listHolds`、`overdueHolds`、`requestRetry`、期限 `holdDeadlineOf(nowIso, days)`、重試判定 `retryRequestedOf`／`pipelineDueOf`(以時刻比較);期限與現在時刻須帶時差(見下),存量之待判件 `holdStockUnfixable`、`closeStockHold`、`rollbackStockHold`、`reopenStockHold`、`isHoldOfRow`(登錄之現況是否仍為某帳列所登錄或所結者:時刻相同而其間已重開者,以登錄之歷程段數分辨)、`stockHoldProblems`。
 - **時刻字串須帶時差**:下列公開參數只收 `YYYY-MM-DDTHH:mm:ss[.sss]` 加 `Z` 或 `±hh:mm` 之字串;給了而不合(省略偏移、只給日期、非字串等)即拋 `invalid <名稱>: must be …`(不回顯輸入值),且先於讀寫——同一輸入之結果與主機時區無關。參數:`rejectListOf` 之 `since`;`parseStockLedger`／`stockLedgerRowsOf`／`readCs10Ledger`／`readCs12Ledger` 之 `since`;`overdueHolds`／`holdDeadlineOf`／`deferClue`／`settleClue`／`reprobeSources` 之現在時刻;`putHold`／`holdStockUnfixable` 之期限;`applyCs12Fix` 之 `opt.at`;自訂 `cfg.clock` 之 `iso8()` 回傳值。
-- 存量處置帳 `core/stores/stockLedger.mjs`(四工作與宿主同一本帳 `STOCK_LEDGER_FILE`):`stockLedgerFileOf`、`stockAtOf`、`parseStockLedger`、`stockLedgerRowsOf`(壞行即拒,`allowBad` 才略過)、`stockLedgerWriter`、`appendRollbackRow`、逐件錯誤列 `stockErrorOf`。
+- 存量處置帳 `core/stores/stockLedger.mjs`(四工作與宿主同一本帳 `STOCK_LEDGER_FILE`):`stockLedgerFileOf`、`stockAtOf`、`parseStockLedger`、`stockLedgerRowsOf`(壞行即拒,`allowBad` 才略過)、`stockLedgerWriter`(附寫失敗者收回已落下之半列;`onRow` 之失敗收於 `rowErrors`,不影響處置)、`appendRollbackRow`、回退前分出不再處置之列 `rollbackRowsOf`(已回退、已作廢、已接受現值、重複給者)、逐件錯誤列 `stockErrorOf`。
+- 存量處置中斷後之接續 `core/stores/stockRun.mjs`:`stockRunOf`(套用之骨架:標記檔、先記後寫、作廢、接續;標記檔所記而帳上找不到之列數在 `lost`,停下與否由呼叫端定)、只管標記檔之底層 `openRunOf`、帳列之鍵 `rowKeyOf`、現況判定 `valueStateOf`／`holdStateOf`、`holdOidOf`。同一帳檔、同一名稱同時只可有一個套用(執行鎖由呼叫端取)。
+- 同名對象之重送判定 `core/stores/resendTarget.mjs` 之 `resendTargetOf(list, primary)`:以名稱指定對象之作業中斷後再送一次,應續作未完成者、停下(判不出者)、不動(已完成而尚未消化)或取主對象;各對象之狀態(`RESEND_STATES`)由呼叫端給。
 - 符合度掃描之框架 `standards/audit.mjs`:累計器 `createStandardsTally`、總覽之形狀 `standardsScanOf`、計數摘要 `standardsCountsOf`、`AI_ROW_KEYS`。
 - 詞彙表解析 `core/vocab/vocabKit.mjs`:`vocabHeadOf`(不認得之鍵與 undefined／null 之政策)、`pickVocabKeys`、`mergeGuideFields`、`renameChainProblems`;抓取共用之鍵與預設 `core/vocab/vocabDefault.mjs`:`CAPTURE_VOCAB_KEYS`(下游以之篩「抓取共用」與「自有」之鍵)、`captureVocabDefaultOf()`(解析後之複本;下游之內建預設詞彙表以此為底,不與本套件之預設共用參照)。
-- 值與命令列之小件:`core/util/values.mjs`(`strOf`、`textValueOf`、`strictTextOf`〔只收字串〕、`textListOf`〔文字值之清單:陣列逐項去空、單值成一項〕、`uniq`〔去重保序〕、`jsonClone`〔JSON 深複本〕、`cmp`〔碼元序比較;各套件之排序同一份,不用 localeCompare〕、`given`、`msOfTimeTZ`／`msOfTimeTZParam`〔帶時差之時刻字串 → 毫秒;見下〕、`checkKeys`、`unknownKeysProblem`——「不認得之鍵」之訊息只此格式;下游之區域 `str`／`strs`／`uniq`／`clone` 一律取此)、總組裝之每輪依賴欄集 `DEPS_COMMON_KEYS`(`core/assemblyKit.mjs`;與 `info()` 之共同欄同處定義,下游之 `buildDeps` 取之組 deps)、`core/util/cli.mjs`(`isDirectRun`:比對實際路徑,經連結執行亦判得到)、席位表 `seatsFrom`／`seatLabelsFrom`(`core/settingsDefault.mjs`)。
-- 子階段扣保留之共用件 `core/util/stageReserve.mjs`:取值器 `stageReserveFnOf`、守門閘 `stageReserveGateOf`(保留為 0 時只守整輪逾期,不探詢剩餘)、一次作業之估計 `stageStepMsOf`／`STAGE_STEP_FLOOR_MS`、一次抓取之單次逾時 `fetchTimeoutMsOf`(抓取器明給者優先,含 0＝不設限)、一次抓取之最壞耗時 `fetchStepMsOf`、一次 AI 呼叫之估計 `captureCallMsOf`、日誌字樣 `reserveNoteOf`;`src/` 內除守門閘與執行秩序件之單一匯入點外,不直接問整輪預算(`budgetOf`／`ctx.remainingMs`／`ctx.expired`),守門見 `unit-capture-reserve-guard`。另 `fetchers/articleParse.mjs` 匯出 `FEED_PROBE_TIMEOUT_MS`／`FEED_PROBE_MAX_RETRIES`／`FEED_PROBE_MAX_CANDIDATES`(feed 探測之逾時、重試、候選數;擴充子階段據以估計探測最壞耗時,與 `discoverFeed` 同一份)。
+- 值與命令列之小件:`core/util/values.mjs`(`strOf`、`textValueOf`、`strictTextOf`〔只收字串〕、`textListOf`〔文字值之清單:陣列逐項去空、單值成一項〕、`uniq`〔去重保序〕、`jsonClone`〔JSON 深複本〕、`cmp`〔碼元序比較;各套件之排序同一份,不用 localeCompare〕、`given`、`msOfTimeTZ`／`msOfTimeTZParam`〔帶時差之時刻字串 → 毫秒;見下〕、`checkKeys`、`unknownKeysProblem`——「不認得之鍵」之訊息只此格式;下游之區域 `str`／`strs`／`uniq`／`clone` 一律取此)、總組裝之每輪依賴欄集 `DEPS_COMMON_KEYS`(`core/assemblyKit.mjs`;與 `info()` 之共同欄同處定義,下游之 `buildDeps` 取之組 deps)、`core/util/cli.mjs`(`isDirectRun`:比對實際路徑,經連結執行亦判得到)、席位表 `seatsFrom`(給了而不是合格之席位即拋,訊息含設定路徑)／`seatLabelsFrom`(`core/settingsDefault.mjs`)、路徑上有無項目 `core/util/pathEntry.mjs` 之 `entryExists(file, what)`(讀不到即拋,不當成沒有;`fs.existsSync` 把占用與權限不足一律回 `false`,以之決定是否覆寫或已否刪除者會判反)。
+- 子階段扣保留之共用件 `core/util/stageReserve.mjs`:取值器 `stageReserveFnOf`、守門閘 `stageReserveGateOf`(保留為 0 時只守整輪逾期,不探詢剩餘)、一次作業之估計 `stageStepMsOf`／`STAGE_STEP_FLOOR_MS`、一次抓取之單次逾時 `fetchTimeoutMsOf`(抓取器明給者優先,含 0＝不設限)、一次抓取之最壞耗時 `fetchStepMsOf`、一次 AI 呼叫之估計 `captureCallMsOf`、日誌字樣 `reserveNoteOf`;扣保留之 AI 呼叫 `reservedAiCallOf(call, gate, { firstMs, seat, onSend })`(`core/ai/reservedCall.mjs`:給了 `seat` 者由本件逐次填入席位規格;`onSend` 於放行而即將送出時呼叫一次,供計數);`src/` 內除守門閘與執行秩序件之單一匯入點外,不直接問整輪預算(`budgetOf`／`ctx.remainingMs`／`ctx.expired`),守門見 `unit-capture-reserve-guard`。另 `fetchers/articleParse.mjs` 匯出 `FEED_PROBE_TIMEOUT_MS`／`FEED_PROBE_MAX_RETRIES`／`FEED_PROBE_MAX_CANDIDATES`(feed 探測之逾時、重試、候選數;擴充子階段據以估計探測最壞耗時,與 `discoverFeed` 同一份)。
 - 核心件之通用函數:`reserveOf`(選配段之子預算)、`fromProblems`、`readJson`／`writeFileAtomic`、`slugify`／`slugSuffixOf`／`SLUG_SUFFIX_CHARS`(slug 尾碼格式之單一來源:產生與下游之尾碼容錯同讀)／`cutAtBoundary`、`cutAtChar`(截斷後要入庫之文字:不切開字元;原文自帶之孤立代理字元換成 U+FFFD)、`mergeTaps`、`mergeSettingsGroup`／`cloneSettingsDefault`(與本套件同一設定合併規則)、`conceptFoldsOf`／`applyConceptFold`／`captureIdentityOf`／`captureNetGuardOf`(與抓取同一折疊、去重身分、網路判斷)、`expandDirs` 之 extra、`textFromLabelOf`(文件內文取得方式之顯示名)、下游筆記欄位之讀取 `core/stores/noteFields.mjs`(`noteConsumedOf` 等)。
 - 日誌契約之核心字樣 `CORE_LOG_KNOWN`／`CORE_LOG_MUST_SEE`(每輪序列、AI 調度層之事件、網路判斷、執行鎖之系統錯誤與逾時後未落定之階段所發;下游之契約以之組成)與報告鍵 `CAPTURE_REPORT_KEYS`(段名與子階段鍵)。
 - 評分核心 `bench/benchKit.mjs`(見 §13;項編號由核心於分頁後給定——`promptOf`／`check` 之 ctx 帶 `base`〔該頁首案之項編號減一〕、`check` 另帶該頁之 `domain`、`verdictOf` 之 at 帶 `seq`〔跨頁連續、1 起〕與 `base`〔該頁之基數;頁內重起之角色以 seq − base 取頁內序〕,票類角色以之作答與取票;角色作者之共用小件 typeName、chunk、groupBy、vocabKeyOf、`paginateByVocab`〔同詞彙分組後每頁 N 案之分頁骨架〕、inputVocabProblemsOf、domainNeedsOf、noVerdict、benchPintOf、batchOption、缺票之原因 `benchVoteMissingOf`;自訂 `call` 之角色以調度層之 `callJsonShapeOf(r, rejects)`(`core/ai/adapter.mjs`)把工作流入口之結果轉成 `callJson` 之形狀——嘗試數與失敗摘要之規則與 `callJson` 同一份;評比表 `mergeBenchBoard` 原子寫、角色列碼元序,逐回進度檔走 `core/util/jsonl.mjs`)與多角色命令列 `bench/benchRoles.mjs`(`defineBenchRoles` 之 `run(roleId, opt)`／`plan(roleId, opt)`:下游之單角色執行器只委派)。
-- 測試之共用件(`test/tools/`;下游之測試經各自之 `test/tools/captureForTest.mjs` 取用,發布之 tarball 須含之;橋接所轉出之每一名皆須有測試取用——宿主之守門守之):`domainTerms`(領域中立詞表)、`memStore`、`nullLogger`、`testKit`(日誌之替身、暫存根之工廠、子階段 report 與整輪斷言、集合之開關、拋錯之訊息、延遲、可控截止之 ctx、AI 調度層之替身與手寫替身之 check 包裝 `withCheck`、設定覆寫之深層合併 `deepMerge`、CSV 之解析 `parseCsv`…)、`sourceScan`(詞法器與原始檔之走訪 `sourceFilesOf`)、`fakeRest`(假 OpenAI 相容伺服器)、`promptGolden`(提示詞標準檔之比對 `goldenDiffOf` 與重產)、`historyMarks`(舊名、沿革與面向使用者字樣之判準;題組檔之說明文字 `benchCaseNotesOf`——沿革守門只掃題組之 note 與各案 why,材料不掃)。
+- 測試之共用件(`test/tools/`;下游之測試經各自之 `test/tools/captureForTest.mjs` 取用,發布之 tarball 須含之;橋接所轉出之每一名皆須有測試取用——宿主之守門守之):`domainTerms`(領域中立詞表)、`memStore`、`nullLogger`、`testKit`(日誌之替身、暫存根之工廠、子階段 report 與整輪斷言、集合之開關、拋錯之訊息、延遲、可控截止之 ctx、AI 調度層之替身與手寫替身之 check 包裝 `withCheck`、設定覆寫之深層合併 `deepMerge`、CSV 之解析 `parseCsv`…)、`sourceScan`(詞法器與原始檔之走訪 `sourceFilesOf`)、`fakeRest`(假 OpenAI 相容伺服器;`onHit` 於收到請求時呼叫)、`settingSamples`(各設定型別之合格與不合格樣本 `SETTING_SAMPLES`)、`faultKit` 與 `stockFaultScenes`(寫入失敗與中斷之情境)、`promptGolden`(提示詞標準檔之比對 `goldenDiffOf` 與重產)、`historyMarks`(舊名、沿革與面向使用者字樣之判準;題組檔之說明文字 `benchCaseNotesOf`——沿革守門只掃題組之 note 與各案 why,材料不掃)。
 
 ---
 
@@ -1011,6 +1025,7 @@ createKnowledgeCapture({
 | `<log>/<日>/<時間戳>-run.start.json` | 開工標記(本輪上限之宣告);被砍的輪次沒有 run.json,外部巡檢靠它判界。**取鎖之前寫入**:上一輪仍持鎖而本輪略過時,同樣只有開工標記、沒有 run.json(`run()` 回傳 `lockSkipped:true`) |
 | `<log>/<日>/<時間戳>-run.log` | 本輪日誌 |
 | `<log>/<日>/<時間戳>-run.json` | 結構化摘要(各子階段報告、AI 實績 `ai.callStats`、`standards` 計數)。`unsettled` 為逾時後仍在執行之階段名(無則 `[]`):執行鎖保留至其落定,其間後續各輪略過;本輪開啟之集合亦於落定後、釋放鎖之前才關閉。失敗階段之 `stages[].reason` 之值由 w-data-pipeline 定:`timeout`(逾時)、`aborted`(中止)、錯誤自帶之非空字串 `code` 之小寫、其餘 `error`。略過之輪(`lockSkipped: true`)不寫本檔;其中因系統錯誤而略過者(讀不到、建不起鎖檔,或刪不掉殘留之鎖檔)由日誌之 ERROR 行呈現(列於 `CORE_LOG_MUST_SEE`)。取鎖本身拋錯者(如鎖檔不存在而建不起來)仍寫,`ok` 為 `false`、`stages` 為空 |
+| `<log>/<日>/<時間戳>-<序號>-run.*` | 同一秒開工之第 2 輪起(序號由 2 起):開工標記、日誌、摘要三者同一序號,檔尾不變;檔內之 `stamp` 仍為 14 碼 |
 | `<knowledge>/areas.md` | 領域清單之投影(狀態、產出率、新件率、已拒候選) |
 | `<state>/refetch-sources.jsonl` | 原文回溯之帳(`refetchSources`) |
 
@@ -1024,7 +1039,7 @@ createKnowledgeCapture({
 |---|---|---|
 | `auditCaptureStandards({ stores, settings }, opt)` | 否 | 依現行判定掃存量,逐標準列合格／違反／未能判定之件;`stores.holds`(使用者豁免,選配,需自行開啟)可豁免 CS1a、CS2、CS10(登錄物件 `doc`)與 CS12(登錄物件 `CS12_HOLD_OBJECT`)之個案 |
 | `rejectListOf(stores, opt)` | 否 | 剔除清單(依物件、狀態、類別、主機、時間篩選;`since` 須帶時差)與待辦總表;`rowsToCsv`／`rowsToMd` 轉出 |
-| `planCs10Fix` → `applyCs10Fix` → `verifyCs10Chain` → `rollbackCs10Fix` | apply／rollback | 同一內容重複入庫之存量處置:預演 → 套用(逐件先記入存量處置帳 `STOCK_LEDGER_FILE` 再改文件;記不進者不改,改不成者附一列 `voided` 作廢列;失敗之件逐件隔離、記 `stockErrorOf` 之列;中途中止者以同一計畫再執行即完成。套用時以現值確認留存者與該文件仍為同一內容,不成立者列 `stale`)→ 連鎖斷言(帳列沒有 `after` 者列為問題)→ 依帳回退(讀帳遇無法解析之列即拒,`allowBad` 才略過;回退＝撤銷該次處置之效果:逐欄三態 `rollbackPlanOf`——現值＝處置後者寫回、已回到處置前者為已完成、其後被改動或文件已不在者報 `conflicts` 不覆寫,`acceptCurrent` 記取代列;處置前不存在之鍵刪除);只改文件,筆記之處置回傳 `notesToHandle` 由呼叫端做 |
+| `planCs10Fix` → `applyCs10Fix` → `verifyCs10Chain` → `rollbackCs10Fix` | apply／rollback | 同一內容重複入庫之存量處置:預演 → 套用(逐件先記入存量處置帳 `STOCK_LEDGER_FILE` 再改文件;記不進者不改,改不成者附一列 `voided` 作廢列;失敗之件逐件隔離、記 `stockErrorOf` 之列;中途中止者以同一計畫再執行即完成。套用時以現值確認留存者與該文件仍為同一內容,不成立者列 `stale`)→ 連鎖斷言(帳列沒有 `after` 者列為問題)→ 依帳回退(讀帳遇無法解析之列即拒,`allowBad` 才略過;回退＝撤銷該次處置之效果:逐欄三態 `rollbackPlanOf`——現值＝處置後者寫回、已回到處置前者為已完成、其後被改動或文件已不在者報 `conflicts` 不覆寫,`acceptCurrent` 記取代列;處置前不存在之鍵刪除;所給之列已回退、已作廢或已接受現值者不再處置,列於回傳之 `skipped`);只改文件,筆記之處置回傳 `notesToHandle` 由呼叫端做 |
 | `planCs12Fix` → `applyCs12Fix` → `verifyCs12Chain` → `rollbackCs12Fix` | apply／rollback | 領域標籤與線索值轉正體之存量處置(同上之帳、斷言與回退);種子領域、轉換後仍違反、轉換會改變線索鍵者列 `unfixable` 不寫——開 `holds` 時由套用自行登錄待判(負責者使用者),已不再違反之未結登錄由預演列 `resolvable`(只限本次有掃描之集合)、套用以現值確認後結案 |
 | `reviveDeadDocs(stores, { match, nowIso, dryRun, fetchTries, limit, capture, patchOf })` | 是(dryRun 否) | 抓取能力升級後把 `dead` 放回佇列;`deadMatcher` 組篩選。`docs` 集合須具 `select`、`get`、`patch`:每件寫入前重讀,已非 `dead` 或不再符合 `match` 者不寫、計入 `skipped` |
 | `refetchSources(deps, { apply, limit, ids, methods, retry })` | apply 時 | 已消化而無原文之文件,以 arXiv／OpenAlex／原網址回溯正文並另存;前次已另存而收尾(清標記、記帳)未完者先補完,不再抓取(回傳之 `finishing` 為其篇數);OpenAlex 金鑰取自 `deps.envFile`(或 `deps.openAlexAuth`);OpenAlex 連續 3 次 429 即停止 OpenAlex 回溯(`quotaStop` 列未處理篇數,未入處置帳,可直接續跑) |
@@ -1119,11 +1134,11 @@ node <mocha 路徑>/bin/mocha.js --timeout 180000 test/<檔名>      # 單檔
 | 設定與組裝 | `unit-settings`、`unit-assembly`、`unit-assembly-kit`、`unit-entry`、`unit-package`、`unit-domain-terms` | 每個設定鍵逐鍵覆寫與拒收、`cfg` 各鍵檢核、總組裝共用件、入口匯出、**套件邊界(不 import 套件外)、發布面(不設 `exports`／`files` 使深層路徑可取用、無 `.npmignore` 而發布範圍依 `.gitignore`、`npm pack --dry-run` 清單含 `sgud/` 與 `test/tools/` 而不含 `CLAUDE*.md`、根目錄範本檔、`LICENSE`)與發布內容不帶宿主之痕跡(磁碟機絕對路徑、使用者目錄)、預設領域中立(詞表 `test/tools/domainTerms` 為四套件同一份,下游之測試經其 `captureForTest` 取用;自檢 `unit-domain-terms`)、舊名、沿革與面向使用者之字樣(判準 `test/tools/historyMarks`,四套件同一份;不以名指下游之工作)、下游筆記欄位只經 `core/stores/noteFields` 讀、覆寫生效** |
 | 截斷後入庫之文字 | `unit-cut-at-char` | 各截斷站點不切開字元、長度欄等於實際存入者 |
 | 參數之檢核與外來之值 | `unit-capture-strict-range`、`unit-capture-foreign-values`、`unit-capture-order` | 決定範圍、上限與寫入目標之鍵:有效、未給、無效、空陣列、不認得之鍵,及先於讀寫與抓取;所拋之值不是 Error、外部回報之數值、非同步之使用端函數、毀損之文字、放入 Markdown 之值;排序不隨機器語系而異 |
-| 待判與存量帳 | `unit-holds`、`unit-stock-ledger`、`unit-cs12fix` | 待判之登錄、期限、重試判定與存量待判件;存量處置帳之讀寫協定(壞行即拒、回退列、逐件錯誤列);CS12 之預演／套用／斷言／回退 |
+| 待判與存量帳 | `unit-holds`、`unit-stock-ledger`、`unit-cs12fix`、`unit-core-recovery` | 存量處置中斷後之接續、回退前之篩選、半列之收回與重送判定(`unit-core-recovery`);待判之登錄、期限、重試判定與存量待判件;存量處置帳之讀寫協定(壞行即拒、回退列、逐件錯誤列);CS12 之預演／套用／斷言／回退 |
 | AI 調度 | `unit-ai-adapter`、`unit-ai-adapter-ext` | 遞補、驗證、限流冷卻、逾時三層、金鑰來源、斷網不計(本機假 REST);CLI 子行程之環境本層不干預(node 假 CLI);高頻呼叫之機制(截斷放行、避開、預覽、免費池、健康降序、能力預篩)與預設關閉 |
-| 抓取器與政策 | `unit-fetchers`、`unit-siteAdapters`、`unit-capture-fetch-checks`、`unit-capture-policies`、`unit-capture-browser`、`unit-capture-launch-wiring`、`unit-capture-netguard` | 抓取器契約、站台 adapter、健全閘、分流、瀏覽器階梯(含啟動失敗之環境判定)、本機網路判斷;啟動點接線(子行程內以 w-playwright 之測試替身接住啟動,斷言選項含守門,不啟動瀏覽器) |
+| 抓取器與政策 | `unit-fetchers`、`unit-siteAdapters`、`unit-capture-fetch-checks`、`unit-capture-policies`、`unit-capture-browser`、`unit-capture-launch-wiring`、`unit-capture-netguard`、`unit-capture-run-files` | 每次執行之檔案各自一份(開工標記、摘要、日誌、瀏覽器子行程之設定檔與結果檔;`unit-capture-run-files`)、抓取器契約、站台 adapter、健全閘、分流、瀏覽器階梯(含啟動失敗之環境判定)、本機網路判斷;啟動點接線(子行程內以 w-playwright 之測試替身接住啟動,斷言選項含守門,不啟動瀏覽器) |
 | 子階段 | `unit-capture-stages`、`unit-capture-object`、`unit-capture-ops`、`unit-capture-areas`、`unit-capture-refetch`、`unit-capture-fix`、`unit-capture-reserve`、`unit-capture-reserve-gate`、`unit-capture-reserve-guard` | 扣保留給後段之時間(五個耗時段:開工前與每次取件前之門檻、少做而未處理者留佇列、保留未給行為不變、邊界與不誤報;共用守門閘與估計;守護子階段不直接問整輪預算)、七個子階段與動作鏈、領域發現(提示詞覆寫、筆記可缺、席位)、原文回溯、存量處置 |
-| 標準與剔除 | `unit-capture-standards`、`unit-cs10fix`、`unit-rejects` | 各標準之判定、存量掃描(唯讀)、CS10 預演／套用／斷言／回退、剔除清單 |
+| 標準與剔除 | `unit-capture-standards`、`unit-cs10fix`、`unit-rejects`、`unit-capture-same-content`、`unit-capture-identity` | 同一批內之同一內容與錨之取捨(`unit-capture-same-content`)、來源與線索之身分(`unit-capture-identity`)、各標準之判定、存量掃描(唯讀)、CS10 預演／套用／斷言／回退、剔除清單 |
 | 評分 | `unit-bench`、`unit-bench-kit` | 評分器之判準、停測、報表、題組驗證、免費名單與目錄之漂移;角色化核心(分頁、多角色評比表、`--vocab`) |
 | 整合 | `unit-flow-capture`、`unit-flow-areas` | 本機假站台上跑完整一輪(含瀏覽器救回 JS 頁、403、亂碼頁)與領域流程;瀏覽器預設為 headless shell |
 | 實網 | `api-capture-live` | `WK_LIVE_NET=1` 才跑:真網址題組(預設 `test/fixtures/capture-live-generic.json`,`WK_LIVE_FIXTURE` 可換);確定性之案逐案斷言,站方相依之案只斷言分流不變式 |
@@ -1196,6 +1211,26 @@ const newIds = report.stages[0].result.detail.listFetch.detail.newIds   //本輪
 ---
 
 ## Breaking changes
+
+### 1.0.110 之後之版本
+
+- **無網址之來源**(`name:<名稱>`)之身分改以名稱原樣參與:名稱含 `#`、`?` 或以 `/` 結尾者,修前其後之部分不參與,名稱不同之兩來源得同一 id 而只存一筆。此類來源之 id 改變:升版後以新 id 另建一筆,產出統計由新紀錄起算;舊紀錄出自種子清單者於種子同步時暫停(`pauseReason` 為「種子檔已移除」),由使用端自行寫入者仍為啟用、須自行停用(`enabled: false`),否則兩筆皆會輪抓。其他來源(含中文名稱)之 id 不變。
+- **線索去重鍵**(`clueKey`)之 site 型不再把整個網址轉小寫:主機仍不分大小寫,路徑分大小寫(修前只差大小寫之兩個頁面併為一筆)。已存之線索其路徑含大寫者鍵不同,再被提及時另建一筆,舊者照其狀態留存。
+- **CS10 之網址代稱**改納入年份、集數等數字詞與非拉丁詞(只去結尾 5 位以上之編號;標準版次 v3):修前只差年份或集數之兩篇得同一代稱,後入庫者被標為重複。先前已被標為 `skip` 之文件不自動恢復:經 `applyCs10Fix` 處置者可依帳回退(`rollbackCs10Fix`),入庫時即改 `skip` 者(`skipReason` 載明重複之對象)由使用端逐件確認後改回。
+- **CS10 停用時**(`capture.standards.sameContent: false`)`docMaintain` 不再補算段落雜湊(修前照算照寫)。重新啟用後於其後各輪補齊。
+- **同一批貼文內彼此為同一內容者**留先者、其餘改 `skip`(修前互指為重複而一份都不留)。
+- **CS12 不判站點線索**(值為網址;標準版次 v2):修前網址含簡體字者列為違反而無從修正。先前為此登錄之待判由 `planCs12Fix` 列為 `resolvable`、`applyCs12Fix` 結案。
+- **正文內之網址段**(`FOREIGN_SPAN_RE`、`withoutForeignSpans`、`toTwKeepLinks`)遇中文時,依緊鄰之字元分辨它屬於網址或本文(修前一律吞入緊接其後之中文,該段不檢也不轉):緊接於網址英數字之後者(`https://x.com/a之後`)為本文,照檢照轉;緊接於 `/`、`=`、`#`、`-`、`_`、`+` 之後者,或其後又接網址分隔字元與英數字者(`https://x.com/数据`、`https://x.com/2026年报告.pdf`),屬網址,不檢不轉。遇空白或全形標點即止。既有內容中緊接網址之簡體字因此可能新列為違反。英數字與中文混成之末段(`https://x.com/2026年报告`)會被當成本文:須保留原樣者以百分比編碼書寫,或置於 `[[ ]]` 內。
+- **連結之擷取**(`extractLinks`、`discoverFeed`)改為逐一讀取標籤之屬性:同一標籤另有 `data-href` 者取 `href`(修前取到排在後面之 `data-href`);值內含另一種引號或 `>`、等號前後有空白、未加引號者照樣取得;`&amp;` 等實體還原(修前原樣留在網址內,同一頁另立一筆)。轉錄與 feed 探測可能因此多出先前漏掉之連結。
+- **依賴下限升至 w-fetch-web ^1.0.108**:宣告編碼之非 UTF-8 頁面(GBK、Big5、ISO-8859-1 等)由 curl 直接解對,不再判為亂碼而轉瀏覽器;沒有宣告或宣告不實者照舊轉瀏覽器。
+- **`captureCapacityOf`**:`sources.itemsPerSource: 0`(每來源不截斷)時 `gridInflowMax`、`rawInflowMax` 為 `Infinity`(修前當成 0,得出偏小之上界);增第二參數 `{ stageOpts }`,於 `cfg.stageOpts` 覆寫名額(`gridPerRun`、`itemsPerSource`、`articlesPerRun`)者一併交入,以覆寫後之值計。以其結果作容量檢核者須能處理 `Infinity`(不可直接寫入 JSON)。
+- **同一秒開工之兩輪**各有自己的檔:後者之檔名為 `<時間戳>-2-run.start.json`、`-2-run.log`、`-2-run.json`(修前後者覆寫前者)。以檔名解析時間戳者改取前 14 碼;以 `-run.json` 等檔尾列檔者不受影響。
+- **領域發現之每日上限**(`capture.discover.newPerDay`)另計當日已寫入之領域:中途失敗之一輪已新增者照計(修前重跑時再給滿額)。新增之領域記錄增 `foundAt`(新增或重驗啟用之時刻)。
+- **連接埠** `capture.browser.camofox.port` 上限 65535(修前收下而於啟動瀏覽器時才失敗);錯誤訊息不含所給之值。型別表 `SETTING_TYPES` 增 `port`。
+- **`seatsFrom`** 遇給了而不是合格席位者拋錯(修前略過,啟動期之席位檢核看不到它);`null` 與未給照舊略過。
+- **`rollbackCs10Fix`、`rollbackCs12Fix`** 之回傳增 `skipped`:所給之列在帳上已回退、已作廢、已接受現值或重複給者不再處置(修前再處置一次,可能把其後之改動列為衝突,或多記一列回退列而抵銷另一次處置)。待判列之回退另以登錄之歷程段數分辨同一時刻之重開。
+- **`stockLedgerWriter`**:附寫中途失敗者收回已落下之半列(修前半列留在帳內,其後讀帳一律停在該行);`onRow` 拋錯或回傳之 Promise 拒絕者收於 `rowErrors`、不再外拋(修前被當成記帳失敗,帳上留下沒有發生之處置)。
+- **檔案有無讀不到者**(權限不足、被占用)不再當成不存在:評比之 `--env`、報表與評比表之寫後檢查拋錯;孤兒瀏覽器之暫存設定檔夾列於 `profiles.failed`(修前計為已刪除)。
 
 ### 1.0.107 之後之版本
 
@@ -1290,6 +1325,7 @@ const newIds = report.stages[0].result.detail.listFetch.detail.newIds   //本輪
 
 - **線索不由本套件產生**(§1):單獨使用時沒有自我擴充之輸入。
 - **PDF 不抽正文**(CS14)。
+- **同一行程只用一組折疊與詞彙設定**:概念折疊與概念之改名、別名為行程內共用(`setConceptFold`、`applyConceptFold`),後建立之實例會取代先前者。要以不同之 `conceptFold`、`lang` 或 `data.vocab` 之概念改名與別名並存者,各自以獨立行程執行。
 - 站台 adapter 與健全閘偵測器以函數注入,而瀏覽器階梯於子行程執行(函數無法序列化):帶 `module` 者子行程依規格載入,不帶 `module` 之 adapter 只作用於主行程之 curl 層(子行程只有 w-fetch-web 內建清單與本套件自帶清單);不帶 `module` 之自訂偵測器於啟動期拒絕(兩層之閘須一致)。
 - 調度層之免費池額度、健康降序、prompt 長度預篩預設皆關,須安裝方開啟(開啟後之事件寫入當輪日誌,見 §8)。
 - CLI 型模型會讀入工作目錄上層與家目錄之指示檔(由 CLI 決定,§8);評分結果因而與執行之目錄有關。

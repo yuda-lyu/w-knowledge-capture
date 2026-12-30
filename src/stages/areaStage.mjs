@@ -226,8 +226,9 @@ export function stageAreas(opt = {}) {
             }
 
             // ② 自動發現(間隔、每日上限、啟用上限、整輪剩餘時間、本機網路皆守門)
+            //   當日已新增數:取「發現紀錄所記」與「當日由發現新增(或重驗啟用)之領域」之大者——領域先寫、紀錄後寫,其間中止者只有前者看得到
             const day = nowIso.slice(0, 10)
-            const addedToday = meta.day === day ? (meta.addedToday || 0) : 0
+            const addedToday = Math.max(meta.day === day ? (meta.addedToday || 0) : 0, all.filter((a) => foundOn(a, day)).length)
             const everyMs = (use.discover.everyHours || 0) * 3_600_000
             const lastMs = Date.parse(meta.lastDiscoverAt || '')
             // 發現失敗(AI 失敗、驗證端拋錯)不作廢窗口:lastDiscoverAt 不推進,失敗後 min(間隔, 3 時)再試
@@ -255,11 +256,13 @@ export function stageAreas(opt = {}) {
             else if (await netDownAtStart(ctx, '領域發現')) detail.skipped = '本機網路不通'
             else {
                 detail.discovered = true
+                const out = { candidates: 0, proposed: 0, added: 0, rejected: 0, aiCalls: 0 }
                 try {
-                    const r = await discover(ctx, { opt, dc: use.discover, areas, nowMs, nowIso, gate, room: Math.min(use.discover.newPerDay - addedToday, use.areas.maxActive - activeN) })
-                    Object.assign(detail, r)
+                    await discover(ctx, { opt, out, dc: use.discover, areas, nowMs, nowIso, gate, room: Math.min(use.discover.newPerDay - addedToday, use.areas.maxActive - activeN) })
+                    Object.assign(detail, out)
                 }
                 catch (e) {
+                    Object.assign(detail, out) // 中途拋錯前已寫入之領域照計(當日上限與統計)
                     ctx.log.warn(`領域發現失敗（${oneline(errText(e), 160)}），${Math.round(retryMs / 60_000)} 分後再試`)
                     detail.error = cutAtChar(oneline(errText(e), null), 160)
                 }
@@ -289,6 +292,15 @@ export function stageAreas(opt = {}) {
 }
 
 /**
+ * 領域是否於該日由自動發現新增或重驗啟用(當日上限之計數;只有驗證通過者帶 validation,已拒者與人工新增者無)
+ *
+ * @param {Object} a 輸入領域記錄(取 origin、validation、foundAt、createdAt)
+ * @param {String} day 輸入日期 YYYY-MM-DD(與記錄之時刻同一時區)
+ * @returns {Boolean} 回傳是否為該日所新增
+ */
+const foundOn = (a, day) => a.origin === 'auto' && isobj(a.validation) && String(a.foundAt || a.createdAt || '').slice(0, 10) === day
+
+/**
  * 領域段所用之設定(core/settingsUse)
  *
  * @param {*} settings 輸入設定
@@ -313,12 +325,13 @@ function readStageAreas(settings, validates) {
  * AI 席位取 settings.capture.discover.ai({ use, fallback, timeoutMs? })。
  *
  * @param {Object} ctx 輸入管道脈絡
- * @param {Object} o 輸入 { opt, dc(驗過之 settings.capture.discover), areas, nowMs, nowIso, gate(stageReserveGateOf 之守門閘), room }
- * @returns {Promise} 回傳 Promise，resolve 回傳 { candidates, proposed, added, rejected, aiCalls }
+ * @param {Object} o 輸入 { opt, dc(驗過之 settings.capture.discover), areas, nowMs, nowIso, gate(stageReserveGateOf 之守門閘), room,
+ *   out(計數,就地累加:{ candidates, proposed, added, rejected, aiCalls }——中途拋錯時呼叫端仍取得已寫入之件數) }
+ * @returns {Promise} 回傳 Promise，resolve 回傳 o.out(失敗者另帶 error)
  */
 async function discover(ctx, o) {
     const { stores, ai } = ctx.deps
-    const out = { candidates: 0, proposed: 0, added: 0, rejected: 0, aiCalls: 0 }
+    const out = o.out
     // 筆記為選配集合:有才讀其主概念(連同文件之來源,供扣除既有領域 grid 文件之貢獻);沒有則候選只取線索
     const hasNotes = isfun(stores.notes?.select)
     const notes = hasNotes ? await stores.notes.select() : []
@@ -397,6 +410,7 @@ async function discover(ctx, o) {
             label, query, origin: 'auto', status: 'active', statusBy: 'auto', reason: '',
             evidence: { candidate: cand.label, kind: cand.kind, support: cand.support, growth: cand.growth, clueDocs: cand.clueDocs, samples: cand.samples, why: cutAtChar(oneline(it.why, null), 160) },
             validation: { count: v.count, abstracts: v.abstracts, overlap: v.overlap },
+            foundAt: o.nowIso, // 本次新增或重驗啟用之時刻(當日上限之計數;createdAt 於重驗啟用者為初見之時)
             updatedAt: o.nowIso,
         }
         if (again) await stores.areas.patch(id, { ...rec, cooldownUntil: '' })

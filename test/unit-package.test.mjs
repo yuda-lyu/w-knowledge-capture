@@ -17,6 +17,8 @@
 // ⑥ 舊名、沿革與面向使用者之字樣不出現:已不存在之套件與總組裝之名、暫存路徑、帶日期之沿革、帳本與審查代號、「此前」敘事、宿主之指令、
 //   下游工作之名(README、package.json 與原始碼逐行;字串字面與 README 另判面向使用者之字樣;判準取 test/tools/historyMarks,四套件同一份)
 // ⑦ 下游筆記記錄之資料契約:筆記欄位之讀取只經 core/stores/noteFields(下游改名時只改一處,主標籤之定義與下游同一份)
+// ⑧ 測試之共用件只定義於 test/tools:他測試檔不另宣告與其具名匯出同名之識別字(另寫副本即漂移;同名他義者改名)
+// ⑨ 讀檔之兩項慣例:路徑上有無項目經 core/util/pathEntry 之 entryExists;可由他人編輯之 JSON 檔先去檔頭之 BOM
 // 執行:在套件根 npx mocha test/unit-package.test.mjs(暫存 test/_tmp/pkg-*-<pid>,測完即刪;不連網路、不呼叫真 AI)
 
 import assert from 'node:assert/strict'
@@ -58,6 +60,46 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..').re
 
 /** 宿主之痕跡:磁碟機絕對路徑(盤符＋反斜線;字串字面中之跳脫形亦含)與使用者目錄 */
 const HOST_PATH = /\b[A-Za-z]:\\|\/Users\/|C:\/Users/
+
+// ═══════════════════════ 共用件之同名宣告(GEN-19) ═══════════════════════
+
+/** 宣告式之識別字:const／let／var 之單一識別字、function(含 async、generator)與 class 之名(於骨架上比對;解構宣告不計——其值取自他處,非另定義) */
+const DECLARED_NAME_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)|\bfunction\b\s*\*?\s*([A-Za-z_$][\w$]*)|\bclass\s+([A-Za-z_$][\w$]*)/g
+
+/** 沒有具名匯出、載入即動作之測試件(供子行程預載;不計入共用件之名) */
+const PRELOAD_TOOLS = ['headlessShellPreload.mjs', 'wpwFakeLaunch.mjs']
+
+/**
+ * 一份測試原始碼以 const／let／var／function／class 宣告之識別字(依出現序、去重;註解、字串、樣板與正規表示式字面之內容不算;
+ * 匯入——含別名——不是宣告;任何巢狀層級之宣告皆計)
+ *
+ * @param {String} src 輸入原始碼
+ * @returns {Array} 回傳識別字陣列
+ */
+const declaredNamesOf = (src) => [...new Set([...lexSource(src).skeleton.matchAll(DECLARED_NAME_RE)].map((m) => m[1] || m[2] || m[3]))]
+
+/**
+ * 共用件之名:test/tools/*.mjs 之具名匯出
+ *
+ * @returns {Promise<Map>} 回傳 名 → 匯出該名之 test/tools 檔(排序)
+ */
+async function toolHomesOf() {
+    const homes = new Map()
+    for (const f of fs.readdirSync(`${ROOT}/test/tools`).filter((x) => x.endsWith('.mjs') && !PRELOAD_TOOLS.includes(x)).sort()) {
+        const ns = await import(pathToFileURL(`${ROOT}/test/tools/${f}`).href)
+        for (const k of Object.keys(ns)) if (k !== 'default') homes.set(k, [...(homes.get(k) || []), f])
+    }
+    return homes
+}
+
+/**
+ * 測試檔另定義共用件之名者(共用件只定義於其家;他測試檔另宣告同名識別字即命中,不辨語意——同名他義者改名)
+ *
+ * @param {Array} docs 輸入 [{ file, src }](test/tools 下之檔不在其內)
+ * @param {Map} homes 輸入共用件之名 → 其家(toolHomesOf)
+ * @returns {Array} 回傳 `檔:名(家:…)` 陣列
+ */
+const sharedRedefsOf = (docs, homes) => docs.flatMap(({ file, src }) => declaredNamesOf(src).filter((n) => homes.has(n)).map((n) => `${file}:${n}(家:${homes.get(n).join('、')})`))
 
 // ═══════════════════════ 掃描工具(①⑤共用) ═══════════════════════
 
@@ -930,7 +972,7 @@ describe('unit-package', function() {
             assert.throws(build({ capture: { areas: { minFreshRate: 1.5 } } }), /settings\.capture\.areas\.minFreshRate 須為\s?0～1 之數，收到 1\.5/)
             assert.throws(build({ capture: { areas: { arxivCategories: 'cs.LG' } } }), /settings\.capture\.areas\.arxivCategories 須為字串陣列/)
             assert.throws(build({ capture: { expand: { arxivCategories: 'cs.LG' } } }), /settings\.capture\.expand\.arxivCategories 須為字串陣列/)
-            assert.throws(build({ capture: { browser: { camofox: { port: 0 } } } }), /settings\.capture\.browser\.camofox\.port 須為正整數，收到 0/)
+            assert.throws(build({ capture: { browser: { camofox: { port: 0 } } } }), /settings\.capture\.browser\.camofox\.port 須為連接埠號（1～65535 之整數），收到 （值不顯示）/)
             assert.throws(build({ capture: { services: { openAlex: { mailto: 5 } } } }), /settings\.capture\.services\.openAlex\.mailto 須為字串，收到 5/)
             assert.throws(build({ capture: { standards: { placeholderPatterns: [{ p: '(' }] } } }), /placeholderPatterns\[0\] 樣式不合法/)
             assert.throws(build({ capture: { standards: { scanEachRun: 'yes' } } }), /settings\.capture\.standards\.scanEachRun 須為布林值/)
@@ -1340,6 +1382,59 @@ describe('unit-package', function() {
                 })
             }
             assert.deepEqual(bad, [])
+        })
+    })
+
+    describe('⑧測試之共用件只定義於 test/tools(他測試檔不另宣告同名識別字;同名他義者改名)', () => {
+
+        it('判準自檢:各種宣告、任何巢狀層級皆抓到;匯入(含別名)、物件鍵、參數、解構、註解與字串不算', () => {
+            const homes = new Map([['memStore', ['memStore.mjs']], ['recLog', ['captureTestKit.mjs', 'testKit.mjs']], ['KilledError', ['faultKit.mjs']], ['rest', ['fakeRest.mjs']]])
+            const docs = [
+                { file: 'a.test.mjs', src: 'const memStore = () => {}\nfunction recLog() {}\nclass KilledError extends Error {}\ndescribe("x", () => { it("y", async () => { let rest = 1\nvar memStore = 2 }) })' },
+                { file: 'b.test.mjs', src: 'async function* rest() {}\nconst other = 1' },
+                { file: 'c.test.mjs', src: 'import { memStore, recLog as log } from "./tools/x.mjs"\n// const rest = 1\nconst s = "const rest = 1"\nconst t = `let rest = 1`\nconst o = { rest: 1, recLog }\nconst f = (rest) => rest\nconst { KilledError } = o\nconst restOf = 1' },
+            ]
+            assert.deepEqual(sharedRedefsOf(docs, homes), [
+                'a.test.mjs:memStore(家:memStore.mjs)',
+                'a.test.mjs:recLog(家:captureTestKit.mjs、testKit.mjs)',
+                'a.test.mjs:KilledError(家:faultKit.mjs)',
+                'a.test.mjs:rest(家:fakeRest.mjs)',
+                'b.test.mjs:rest(家:fakeRest.mjs)',
+            ])
+        })
+
+        it('全部測試檔皆不另定義共用件之名;不計入之預載件確無具名匯出', async () => {
+            const homes = await toolHomesOf()
+            for (const n of ['memStore', 'recLog', 'deepStore', 'startServer', 'SETTING_SAMPLES', 'lexSource']) assert.ok(homes.has(n), `前提：${n} 為共用件`)
+            const docs = fs.readdirSync(`${ROOT}/test`).filter((f) => f.endsWith('.test.mjs')).map((f) => ({ file: f, src: readText(`test/${f}`) }))
+            assert.ok(docs.length >= 40, `掃描之測試檔過少：${docs.length}`)
+            assert.deepEqual(sharedRedefsOf(docs, homes), [], '測試檔另定義共用件之名(改名;或改自共用件之家匯入)')
+            for (const f of PRELOAD_TOOLS) assert.doesNotMatch(lexSource(readText(`test/tools/${f}`)).code, /^export /m, f)
+        })
+    })
+
+    describe('⑨讀檔之兩項慣例:路徑上有無項目經 entryExists;可由他人編輯之 JSON 檔先去檔頭之 BOM', () => {
+        const EXISTS = /\bexistsSync\b/
+        const RAW_JSON = /JSON\.parse\(\s*fs\.readFileSync\(/
+        // 自己剛寫出、不經他人編輯之檔:瀏覽器抓取之子行程讀父行程所寫之設定檔
+        const OWN_FILES = ['src/fetchers/fetch_web_cli.mjs']
+        const hitsOf = (re, docs) => docs.filter((d) => re.test(lexSource(d.src).code)).map((d) => d.file)
+
+        it('判準自檢:程式抓得到,註解與已去 BOM 者不算', () => {
+            const docs = [
+                { file: 'a', src: 'if (fs.existsSync(f)) x()' },
+                { file: 'b', src: '// fs.existsSync(f)\n/** existsSync */\nentryExists(f)' },
+                { file: 'c', src: 'JSON.parse(fs.readFileSync(f, "utf8"))' },
+                { file: 'd', src: 'JSON.parse(dropBom(fs.readFileSync(f, "utf8")))' },
+            ]
+            assert.deepEqual([hitsOf(EXISTS, docs), hitsOf(RAW_JSON, docs)], [['a'], ['c']])
+        })
+
+        it('src/ 不用 existsSync(讀不到時回 false,等同說成沒有);讀 JSON 檔而未去 BOM 者只有自己剛寫出之檔', () => {
+            const docs = sourceFiles().filter((f) => f.startsWith('src/')).map((f) => ({ file: f, src: readText(f) }))
+            assert.ok(docs.length >= 60, `掃描之原始碼檔過少：${docs.length}`)
+            assert.deepEqual(hitsOf(EXISTS, docs), [])
+            assert.deepEqual(hitsOf(RAW_JSON, docs), OWN_FILES)
         })
     })
 })

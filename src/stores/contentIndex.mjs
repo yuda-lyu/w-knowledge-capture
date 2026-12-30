@@ -6,8 +6,8 @@
 // 【段落雜湊落在文件記錄】paraKeys(≤ PARA_KEYS_MAX 個 12 碼雜湊)於落 raw 時寫入——正文落盤、feed 退路、grid 摘要入庫三個入口
 //   (CS10「全部入口」;段落少之文字如 grid 摘要依共享門檻自然不比,不另立規則);索引自全部文件之 url／finalUrl／paraKeys 建立,
 //   每行程每個 docs 集合建一次(WeakMap 快取),其後以 add() 增量維護。存量 noted 文件之 paraKeys 由抓取維護子階段以 docs 或 docTexts 之原文
-//   補算(docMaintainStage mwFillParaKeys);人工匯入(無原文)不在此列。paraKeys 為陣列:集合之 patch 為深合併(陣列逐位置合併),
-//   覆寫既有陣列前須先寫 null(否則新陣列較短時殘留舊尾)。
+//   補算(docMaintainStage mwFillParaKeys);人工匯入(無原文)不在此列。paraKeys 為陣列:內建集合之 patch 對給了之欄整個取代;
+//   自備之集合若逐位置合併陣列,新陣列較短時會殘留舊尾,故覆寫既有陣列前先寫 null(兩種集合皆得正確結果)。
 // 【判定之單一實作】matchSameContent(網址代稱＋段落重疊)與 sameContentPatch(skip 之欄位)供各入口共用:入庫(ingestGate.markSameContent;
 //   含轉錄、探測)、正文落盤與 feed 退路(detailFetchStage)——同一規則不在各入口各寫一份。
 // 【錨須已取得內容】被比中而據以判「同一內容」之既有文件(錨)須真的取得過內容(isContentAnchor):
@@ -17,6 +17,7 @@
 //   索引每行程建一次,其後之狀態以各入口之 add 為準)。
 
 import { sha1 } from '../core/util/text.mjs'
+import { dropBlanks } from '../core/util/blankChars.mjs'
 import { contentKeysOfUrl } from '../standards/docStandards.mjs'
 
 /**
@@ -45,7 +46,7 @@ export const PARA_SHARED_MIN = 3
 export const PARA_SHARED_RATIO = 0.5
 
 /**
- * 段落雜湊:以空行或換行切段 → NFKC、去空白、小寫 → ≥ PARA_MIN_CHARS 字者取 sha1 前 12 碼(去重、保序、至多 PARA_KEYS_MAX 個)
+ * 段落雜湊:以空行或換行切段 → NFKC、去空白(含零寬字元)、小寫 → ≥ PARA_MIN_CHARS 字者取 sha1 前 12 碼(去重、保序、至多 PARA_KEYS_MAX 個)
  *
  * @param {*} text 輸入正文
  * @returns {Array} 回傳雜湊陣列
@@ -57,7 +58,7 @@ export function paraKeysOf(text) {
     const out = []
     const seen = new Set()
     for (const p of String(text ?? '').split(/\n+/)) {
-        const n = p.normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+        const n = dropBlanks(p.normalize('NFKC')).toLowerCase()
         if (n.length < PARA_MIN_CHARS) continue
         const k = sha1(n).slice(0, 12)
         if (seen.has(k)) continue
@@ -82,11 +83,23 @@ export function paraKeysOf(text) {
  */
 export function sharedParas(keys, other) {
     const set = new Set(Array.isArray(other) ? other : [])
-    const shared = (Array.isArray(keys) ? keys : []).filter((k) => set.has(k)).length
-    return shared >= PARA_SHARED_MIN && shared >= Math.ceil(keys.length * PARA_SHARED_RATIO) ? shared : 0
+    const list = Array.isArray(keys) ? keys : []
+    const shared = list.filter((k) => set.has(k)).length
+    return shared >= sharedNeedOf(list.length) ? shared : 0
+}
+
+/**
+ * 判為同一內容所需之共享段數(兩門檻取大者)
+ *
+ * @param {Integer} n 輸入新文件之段數
+ * @returns {Integer} 回傳段數
+ */
+function sharedNeedOf(n) {
+    return Math.max(PARA_SHARED_MIN, Math.ceil(n * PARA_SHARED_RATIO))
 }
 
 const cache = new WeakMap()
+const NO_IDS = new Set()
 
 /**
  * 取得(或建立)某 docs 集合之同一內容索引
@@ -185,15 +198,23 @@ export function buildIndex(rows) {
             }
             return null
         },
+        // 共享段數由索引累計,不逐份文件重算交集。共享達 need 段者,任取 n−need+1 段必在其中至少一段之名單內,故只以最少文件共有之 n−need+1 段
+        //   取候選,其餘各段只問候選在不在名單內:眾多文件共有之版型段落不產生候選,文件數增加時不致逐對比對
         matchParas: (keys, selfId) => {
-            const cand = new Set()
-            for (const k of Array.isArray(keys) ? keys : []) for (const id of byPara.get(k) || []) if (id !== selfId && isAnchor(id)) cand.add(id)
-            let best = null
-            for (const id of cand) {
-                const shared = sharedParas(keys, entries.get(id)?.paras)
-                if (shared && (!best || shared > best.shared)) best = { id, shared }
-            }
-            return best
+            const lists = (Array.isArray(keys) ? keys : []).map((k) => byPara.get(k) || NO_IDS)
+            const need = sharedNeedOf(lists.length)
+            if (lists.length < need) return null
+            const bySize = [...lists].sort((a, b) => a.size - b.size)
+            const cut = lists.length - need + 1
+            const counts = new Map()
+            for (const ids of bySize.slice(0, cut)) for (const id of ids) if (id !== selfId && isAnchor(id)) counts.set(id, (counts.get(id) || 0) + 1)
+            for (const ids of bySize.slice(cut)) for (const [id, c] of counts) if (ids.has(id)) counts.set(id, c + 1)
+            let shared = 0
+            for (const c of counts.values()) shared = Math.max(shared, c)
+            if (shared < need) return null
+            // 同為最多者取先遇到者(依段落次序,同一段依入庫次序)
+            for (const ids of lists) for (const id of ids) if (counts.get(id) === shared) return { id, shared }
+            return null
         },
     }
 }

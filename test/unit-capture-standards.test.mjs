@@ -120,8 +120,8 @@ describe('unit-capture-standards', function() {
         it('CS2 縮寫與翻譯標題不誤殺(確定錯頁才不合格):≤3 字母之縮寫不計詞;全稱改寫之正文只要一詞相符即合格;機器人牆頁配描述性標題 → 不合格', () => {
             assert.equal(checkTitleBody('ETF, VIX and CPI: Fed and SEC risk', WALL).status, STATUS.NA, '標題詞只有 risk 一個')
             const title = 'CAPM beta fails during FOMC weeks'
-            const article = 'The Capital Asset Pricing Model predicts that market beta explains the cross-section of expected returns. Around Federal Open Market Committee announcements the relation strengthens, while on other days the slope is flat or negative. We document this pattern across portfolios sorted on size and value.'
-            const r = checkTitleBody(title, article)
+            const articleText = 'The Capital Asset Pricing Model predicts that market beta explains the cross-section of expected returns. Around Federal Open Market Committee announcements the relation strengthens, while on other days the slope is flat or negative. We document this pattern across portfolios sorted on size and value.'
+            const r = checkTitleBody(title, articleText)
             assert.deepEqual([r.status, r.detail], [STATUS.PASS, '覆蓋 1/5'], '覆蓋 >0 不判(全稱改寫之正文仍含 beta)')
             const w = checkTitleBody(title, WALL)
             assert.deepEqual([w.status, w.detail], [STATUS.VIOLATION, '標題詞 5 個皆不見於正文'], '同一標題配錯頁(牆頁)→ 不合格,說明列標題詞數')
@@ -698,6 +698,11 @@ describe('unit-capture-standards', function() {
                 assert.equal(why.b6, '線索「」（keyword）：值空')
             })
 
+            it('CS12:站點線索之值即網址,含未編碼之簡體路徑者亦不判;關鍵詞內網址段不判、其餘文字照判', async () => {
+                const rep = await audit({ frontier: [clue('s1', 'site', 'https://example.com/简体网页/列表'), clue('k1', 'keyword', '简体网页'), clue('k2', 'keyword', '行星 https://example.com/a?b=1')] }, ['CS12'])
+                assert.deepEqual(rep.standards.CS12.violations.map((v) => v.id), ['k1'])
+            })
+
             it('範圍為全部線索(任一狀態,已完成與已淘汰者仍供領域發現取候選);與 CS12 只掃 pending 不同', async () => {
                 const rep = await audit({ frontier: [clue('d1', 'foo', 'x', 'done'), clue('f1', 'foo', 'x', 'failed'), clue('e1', 'foo', 'x', 'evicted'), clue('p1', 'foo', 'x', 'pending')] }, ['CS9', 'CS12'])
                 assert.equal(rep.standards.CS9.violation, 4)
@@ -879,7 +884,7 @@ describe('unit-capture-standards', function() {
                 assert.equal(c.at, '2026-10-06T00:00:00+08:00')
                 assert.equal(c.ms, 12)
                 assert.deepEqual(Object.keys(c.counts), [...AUDITED_STANDARD_IDS])
-                assert.deepEqual(c.counts.CS12, { v: 1, total: 1, violation: 1, undetermined: 0, waived: 0 })
+                assert.deepEqual(c.counts.CS12, { v: 2, total: 1, violation: 1, undetermined: 0, waived: 0 })
                 assert.equal(JSON.stringify(c).includes('violations'), false)
                 assert.equal('ai' in c, false)
             })

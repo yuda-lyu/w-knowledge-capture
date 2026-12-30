@@ -81,19 +81,19 @@ function handler(req, res) {
     })
 }
 
-const rest = (id, model, extra = {}) => ({ id, kind: 'api-openai-compat', baseURL: BASE, model, ...extra })
+const restEntry = (id, model, extra = {}) => ({ id, kind: 'api-openai-compat', baseURL: BASE, model, ...extra })
 const CAT = [
-    rest('c:ok', 'ok'),
-    rest('c:plain', 'plain'),
-    rest('c:plain2', 'plain'),
-    rest('c:hang', 'ok~3000', { timeoutMs: 600 }), // 收件後 3 秒才回;條目逾時 600 毫秒
-    rest('c:hangL', 'ok~8000', { timeoutMs: 4000 }), // 收件後 8 秒才回;條目逾時 4 秒(被封頂之案:預算 1.5 秒,差額遠大於 minAttemptMs,負載下仍判封頂)
-    rest('c:limit', 'limit'),
-    rest('c:dead2', 'ok', { envVar: 'C_DEAD2' }), // 兩把皆死(401)
+    restEntry('c:ok', 'ok'),
+    restEntry('c:plain', 'plain'),
+    restEntry('c:plain2', 'plain'),
+    restEntry('c:hang', 'ok~3000', { timeoutMs: 600 }), // 收件後 3 秒才回;條目逾時 600 毫秒
+    restEntry('c:hangL', 'ok~8000', { timeoutMs: 4000 }), // 收件後 8 秒才回;條目逾時 4 秒(被封頂之案:預算 1.5 秒,差額遠大於 minAttemptMs,負載下仍判封頂)
+    restEntry('c:limit', 'limit'),
+    restEntry('c:dead2', 'ok', { envVar: 'C_DEAD2' }), // 兩把皆死(401)
     { id: 'c:ctx', kind: 'api-anthropic', baseURL: `http://127.0.0.1:${PORT}`, model: 'ctx', envVar: 'C_ANT' }, // 脈絡過長
     { id: 'c:down', kind: 'api-openai-compat', baseURL: `http://127.0.0.1:${DEAD_PORT}/v1`, model: 'ok' }, // 死埠:連線被拒
 ]
-const ENV = { C_DEAD2: 'deadA,deadB', C_ANT: 'k-ant' }
+const KEY_ENVS = { C_DEAD2: 'deadA,deadB', C_ANT: 'k-ant' }
 const check = (d) => (Array.isArray(d) && d.length > 0 ? true : '須為非空陣列')
 
 /**
@@ -138,7 +138,7 @@ const memPersist = (init = {}) => {
 const mk = (o = {}, aiExtra = {}) => createAiAdapter({
     ai: { ...AI_DEFAULT, ...aiExtra },
     workspace: `${TMP}/ws-${++seq}`,
-    env: ENV,
+    env: KEY_ENVS,
     catalogue: CAT,
     ...o,
 })

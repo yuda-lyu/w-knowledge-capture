@@ -7,6 +7,7 @@
 
 import crypto from 'crypto'
 import str2sha from 'wsemi/src/str2sha.mjs'
+import { dropBlanks } from './blankChars.mjs'
 
 /**
  * SHA-1 十六進位（空輸入回 ''，fail-safe：合法雜湊會讓無鍵項目共用同一 key）
@@ -59,12 +60,12 @@ let renameMap = new Map()
 let aliasMap = new Map()
 
 /**
- * 折疊前之比對形：NFKC、去空白(\s 已涵蓋全形空白 U+3000;NFKC 亦將其轉為半形空白)
+ * 折疊前之比對形：NFKC、去空白(含全形空白與零寬字元;core/util/blankChars)
  *
  * @param {*} s 輸入任意值，null／undefined 視為空字串
  * @returns {String} 回傳比對形字串
  */
-const preFormOf = (s) => String(s ?? '').normalize('NFKC').replace(/\s+/g, '')
+const preFormOf = (s) => dropBlanks(String(s ?? '').normalize('NFKC'))
 
 /**
  * 去括號字元、英文小寫、去頭尾空白

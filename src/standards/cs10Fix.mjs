@@ -20,6 +20,7 @@
 //   皆無使用者豁免,不成立者列 stale——不改狀態,其筆記亦不列入 notesToHandle。
 // 【回退＝撤銷該次處置之效果】依帳逆序逐列以回退防護(帳協定之 rollbackPlanOf)還原:欄位＝after 者寫回 before(處置前不存在者刪除)、已＝before 者
 //   視為已完成;其後被改動之欄位或文件已不在 → 衝突(不覆寫、不記回退列;opt.acceptCurrent 記取代列);缺 after 之列即錯。
+//   所給之列於處置帳內已回退、已作廢或已接受現值者不再處置(列 skipped;帳協定之 rollbackRowsOf)。
 // 【選項從嚴】(core/captureOptions)範圍(ids、limit、material)、寫入目標(ledgerFile)、讀帳之篩選與 acceptCurrent 給了而無效、或鍵名打錯者一律拋,先於任何讀寫;
 //   ids 為空陣列＝一群都不處置(不讀集合),未給(undefined、null)才是全部。
 // 【呼叫端負責】取執行鎖、一致備份、使用者同意(正式庫)。本模組不呼叫 AI。
@@ -29,7 +30,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { mergeDupGroups, dupPlanOf } from '../ops/docStockFix.mjs'
 import { noteDocIdOf } from '../core/stores/noteFields.mjs'
-import { stockAtOf, stockLedgerRowsOf, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf } from '../core/stores/stockLedger.mjs'
+import { stockAtOf, stockLedgerRowsOf, rollbackRowsOf, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf } from '../core/stores/stockLedger.mjs'
 import { stockRunOf, valueStateOf } from '../core/stores/stockRun.mjs'
 import { strOf as str, sameValue } from '../core/util/values.mjs'
 import { strictReader, countOf, boolOf, strListOf, valueOf, ledgerFileOf, isParamObj } from '../core/captureOptions.mjs'
@@ -325,9 +326,9 @@ export function readCs10Ledger(file, opt = {}) {
  * @param {String} [opt.ledgerFile] 輸入處置帳(JSONL)絕對路徑;給了即逐件附寫回退列
  * @param {Boolean} [opt.acceptCurrent=false] 輸入衝突之列是否接受現值(記取代列 { accepted:'current', units }、不寫值)
  * @returns {Promise} 回傳 Promise,resolve 回傳 { restored:Integer, accepted:Integer(接受現值之列數), conflicts:[{ id, object:'doc', units }](其後被改動之欄位;
- *   文件已不在者 units 為 ['（記錄不在）']), errors:[{ id, object, error }] }
- * @throws {Error} stores.docs 缺 get／patch／replace 方法、opt 非物件或含不認得之鍵、opt.at 非字串、opt.ledgerFile 給了而非非空白字串、opt.acceptCurrent 給了而非布林時
- *   拋出(先於任何讀寫)
+ *   文件已不在者 units 為 ['（記錄不在）']), skipped:[{ id, object, at, seq?, kind }](不再處置之列;rollbackRowsOf), errors:[{ id, object, error }] }
+ * @throws {Error} stores.docs 缺 get／patch／replace 方法、opt 非物件或含不認得之鍵、opt.at 非字串、opt.ledgerFile 給了而非非空白字串、opt.acceptCurrent 給了而非布林、
+ *   處置帳讀不到(不存在者視為空帳)時拋出(先於任何寫入)
  * @example
  * const map = new Map([['d2', { id: 'd2', status: 'skip', skipKind: 'duplicate', dupOf: 'd1' }]])
  * const docs = {
@@ -338,7 +339,7 @@ export function readCs10Ledger(file, opt = {}) {
  * const rows = [{ at: '2026-09-01T00:00:00Z', object: 'doc', id: 'd2', stds: ['CS10'], before: { status: 'noted' }, after: { status: 'skip', skipKind: 'duplicate', dupOf: 'd1' } }]
  * const r = await rollbackCs10Fix({ docs }, rows, { at: '2026-09-02T00:00:00Z' })
  * console.log(r)
- * // => { restored: 1, accepted: 0, conflicts: [], errors: [] }
+ * // => { restored: 1, accepted: 0, conflicts: [], skipped: [], errors: [] }
  * console.log(map.get('d2'))
  * // => { id: 'd2', status: 'noted' }
  */
@@ -352,12 +353,13 @@ export async function rollbackCs10Fix(stores, rows, opt = {}) {
     const at = stockAtOf(null, { at: valueOf(rd, 'at') })
     const ledgerFile = ledgerFileOf(rd)
     const acceptCurrent = boolOf(rd, 'acceptCurrent', false)
+    const { rows: mine, skipped } = rollbackRowsOf(ledgerFile, (isarr(rows) ? rows : []).filter(isCs10Row).reverse())
     const idx = await builtIndexOf(stores.docs)
     let restored = 0
     let accepted = 0
     const conflicts = []
     const errors = []
-    for (const r of [...(isarr(rows) ? rows : [])].filter(isCs10Row).reverse()) {
+    for (const r of mine) {
         try {
             if (!isobj(r.before)) throw new Error(`文件 ${r.id} 之帳列缺 before（處置前之欄位），無從還原`)
             const cur = await stores.docs.get(r.id)
@@ -384,7 +386,7 @@ export async function rollbackCs10Fix(stores, rows, opt = {}) {
             errors.push(stockErrorOf(r.id, 'doc', e))
         }
     }
-    return { restored, accepted, conflicts, errors }
+    return { restored, accepted, conflicts, skipped, errors }
 }
 
 export default { planCs10Fix, applyCs10Fix, verifyCs10Chain, readCs10Ledger, rollbackCs10Fix }

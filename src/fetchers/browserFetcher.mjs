@@ -8,18 +8,22 @@
 //   CLI 壞了不是文件的錯,算在文件頭上會三輪內把整批可救件判 dead。
 // 【detail 抓取器 'browser'】doc.fetcher='browser'(w-data-pipeline 之指名路由欄,itemContract 保留之)者由此抓;
 //   跨輪件之階梯前置一階 curl(暫時性失敗不必動用瀏覽器)。安裝方可經 cfg.fetchers 以同 id 置換(如改用遠端渲染服務)。
+// 【設定檔與結果檔每次呼叫一個檔名】<標記>.<行程編號>.<亂碼>.opts.json／.out.json:只以文件 id 命名時,同一文件之兩次呼叫(兩輪重疊、
+//   逾時後之殘存子行程)共用同一檔——後者之結果可被前者讀走。讀回即各刪各的;行程被強制終止而留下者,於之後任一次呼叫時清除(逾 24 小時者)。
 
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
+import genID from 'wsemi/src/genID.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import { execCliJsonFile } from '../core/runnerPackage.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
 import { errText } from '../core/util/errText.mjs'
 import { gateDetectorSpecsOf } from '../core/util/injectables.mjs'
+import { patternSpecsOf } from '../core/util/patterns.mjs'
 import { BROWSER_STEPS, ladderFor } from '../stores/fetchPolicy.mjs'
 import { strictReader, funOf } from '../core/captureOptions.mjs'
 import { GATE_USES, BROWSER_USES, readSettings } from '../core/settingsUse.mjs'
@@ -89,8 +93,29 @@ export function ladderTimeoutMs(steps, cap) {
     return ms
 }
 
+/** 殘留之設定檔與結果檔之保留時間:遠長於單次呼叫之硬逾時,使用中者不會被清 */
+const LEFTOVER_MS = 24 * 3_600_000
+
 /**
- * 以子行程執行瀏覽器階梯(結果檔讀回即刪)
+ * 清除前次行程被強制終止而留下之設定檔與結果檔(檔頭;失敗略過——不影響本次呼叫)
+ *
+ * @param {String} dir 輸入暫存資料夾
+ * @returns {undefined} 無回傳
+ */
+function dropLeftovers(dir) {
+    try {
+        const before = Date.now() - LEFTOVER_MS
+        for (const name of fs.readdirSync(dir)) {
+            if (!/\.(opts|out)\.json$/.test(name)) continue
+            const f = path.join(dir, name)
+            if (fs.statSync(f).mtimeMs < before) fs.rmSync(f, { force: true })
+        }
+    }
+    catch { /* 清不掉者留待下次 */ }
+}
+
+/**
+ * 以子行程執行瀏覽器階梯(設定檔與結果檔每次呼叫一個檔名,讀回即刪;檔頭)
  *
  * @param {String} url 輸入文章網址
  * @param {Array} steps 輸入階名陣列
@@ -121,24 +146,25 @@ export async function runBrowserCli(url, steps, opt = {}) {
     const cap = opt.capture || {}
     const dir = path.join(opt.tmpDir || 'tmp', 'browser')
     const tag = String(opt.tag || 'doc').replace(/[^\w.-]/g, '_').slice(0, 60)
-    const optsFile = path.join(dir, `${tag}.opts.json`)
-    const outFile = path.join(dir, `${tag}.out.json`)
+    const once = `${tag}.${process.pid}.${genID(8)}`
+    const optsFile = path.join(dir, `${once}.opts.json`)
+    const outFile = path.join(dir, `${once}.out.json`)
     const timeoutMs = ladderTimeoutMs(steps, cap)
     // 暫存目錄與設定檔之寫入亦屬本機環境(磁碟滿、權限):失敗即 browser-env(不計 tries)。須在此 try 之內:
     //   若拋出於 try 之外,同輪升級件走逐篇鏈異常、瀏覽器佇列件被捕成 fetch-error → browser-failed 而計次
     try {
         fsCreateFolder(dir)
+        dropLeftovers(dir)
         fs.writeFileSync(optsFile, JSON.stringify({
             steps,
             skip: isarr(opt.skip) ? opt.skip : [],
             stepOpts: stepOptsOf(cap),
             // 子行程之健全閘與管線內同一組參數(閘之各類判準於子行程內同樣生效;新增參數須一併帶入);偵測器陣列化為跨行程規格
-            //   (內建記 id、自訂記 module;null＝子行程用內建),子行程依同一順序重建
-            gate: { minTextChars: cap.standards?.minTextChars, placeholderPatterns: cap.standards?.placeholderPatterns, paywallPatterns: cap.standards?.paywallPatterns, maxSaneChars: cap.standards?.maxSaneChars, detectorSpecs: gateDetectorSpecsOf(cap.standards?.detectors) },
+            //   (內建記 id、自訂記 module;null＝子行程用內建),子行程依同一順序重建;樣式之 RegExp 轉 { p, f }(patternSpecsOf)
+            gate: { minTextChars: cap.standards?.minTextChars, placeholderPatterns: patternSpecsOf(cap.standards?.placeholderPatterns), paywallPatterns: patternSpecsOf(cap.standards?.paywallPatterns), maxSaneChars: cap.standards?.maxSaneChars, detectorSpecs: gateDetectorSpecsOf(cap.standards?.detectors) },
             // 帶 module 之站台 adapter(總組裝之 siteAdapterSpecs;子行程載入後與自帶清單合併)
             adapterSpecs: isarr(opt.adapterSpecs) ? opt.adapterSpecs : [],
         }), 'utf8')
-        fs.rmSync(outFile, { force: true })
     }
     catch (e) {
         return { status: 'error', reason: 'browser-env', httpCode: 0, message: `瀏覽器暫存檔寫入失敗：${cutAtChar(errText(e), 200)}`, final: false, envBroken: [], steps: [] }
@@ -156,7 +182,7 @@ export async function runBrowserCli(url, steps, opt = {}) {
             try {
                 fs.rmSync(f, { force: true })
             }
-            catch { /* 下輪同名覆寫 */ }
+            catch { /* 檔名不重用,留者由日後之呼叫清除 */ }
         }
     }
     if (!isobj(r)) r = { status: 'error', message: '子行程回傳非物件' }

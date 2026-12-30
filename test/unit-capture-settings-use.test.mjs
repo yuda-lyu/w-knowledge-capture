@@ -43,6 +43,7 @@ const KINDS = {
     timer: [[-1, 1.5, 2147483648, ...NOT_NUM], 'a non-negative integer'],
     int1: [[0, -1, 1.5, '3', ...NOT_NUM], 'a positive integer (a number, not a string)'],
     int0: [[-1, 1.5, '3', ...NOT_NUM], 'a non-negative integer (a number, not a string)'],
+    port: [[0, -1, 1.5, '3', 65536, ...NOT_NUM], 'a port number (an integer from 1 to 65535)'],
     bool: [['false', 'true', 0, 1, '', [], {}], 'a boolean'],
     fun: [['f', 1, true, {}, []], 'a function'],
     str: [[5, true, [], {}], 'a string'],
@@ -55,7 +56,7 @@ const KINDS = {
 }
 
 const GATE = { 'standards.minTextChars': 'int0', 'standards.minFallbackChars': 'int0', 'standards.maxSaneChars': 'int1', 'standards.placeholderPatterns': 'patterns', 'standards.paywallPatterns': 'patterns', 'standards.detectors': 'detectors' }
-const BROWSER = { 'browser.perRun': 'int0', 'browser.maxMs': 'int0', 'browser.navTimeoutMs': 'int0', 'browser.camofox.enabled': 'bool', 'browser.camofox.port': 'int1' }
+const BROWSER = { 'browser.perRun': 'int0', 'browser.maxMs': 'int0', 'browser.navTimeoutMs': 'int0', 'browser.camofox.enabled': 'bool', 'browser.camofox.port': 'port' }
 const REPROBE = { 'sources.reprobeDays': 'num0', 'sources.reprobePerRun': 'count0' }
 
 /** 各段會用到之設定鍵(capture 下之路徑;'ai.' 起頭者為 settings.ai)→ 種類 */
@@ -92,7 +93,7 @@ const USES = {
         'standards.sameContent': 'bool',
         'standards.titleMismatch': 'bool',
     },
-    docMaintain: { ...GATE, 'standards.healthRecheckPerRun': 'count0', 'standards.paraKeysPerRun': 'count0', 'articles.maxTries': 'count1', 'articles.archiveText': 'bool' },
+    docMaintain: { ...GATE, 'standards.healthRecheckPerRun': 'count0', 'standards.paraKeysPerRun': 'count0', 'standards.sameContent': 'bool', 'articles.maxTries': 'count1', 'articles.archiveText': 'bool' },
     expand: {
         'expand.perRun': 'count0',
         'expand.maxPending': 'count0',
@@ -554,6 +555,7 @@ describe('unit-capture-settings-use', function() {
         /** 各型別之界限值(settingsDefault 之 SETTING_TYPES 所收) */
         const EDGE = {
             pint: [1, 4294967295],
+            port: [1, 65535],
             p0int: [0, 4294967295],
             ptimer: [1, 2147483647],
             p0num: [0, 0.5, 1e9],

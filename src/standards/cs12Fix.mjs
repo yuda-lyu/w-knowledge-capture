@@ -1,9 +1,10 @@
 // cs12Fix.mjs — 檢定標準 CS12(領域標籤與線索值為正體)之存量處置:預演(plan)→ 套用(apply;處置帳可回退)→ 連鎖斷言(verify)→ 回退(rollback)
 //
-// 【目標取自符合度掃描】與每輪掃描同一判定(standards/audit 之 CS12:全部領域標籤、pending 線索之值〔網址不計〕):只處置現行違反者
+// 【目標取自符合度掃描】與每輪掃描同一判定(standards/audit 之 CS12:全部領域標籤、pending 線索之值〔站點線索與值內之網址段不計〕):只處置現行違反者
 //   (已豁免者不在其列;豁免登錄之物件為 audit 之 CS12_HOLD_OBJECT)。
 // 【修法與判定同一定義】領域標籤 toTw(與自動領域入庫同一轉換,stages/areaStage;判定亦看整個標籤);線索值 toTwKeepLinks
 //   (網址與 [[連結]] 不轉——判定亦不計之,core/standards/textForms 之 FOREIGN_SPAN_RE)。轉換後仍違反者不寫(列 unfixable,不留半套)。
+//   站點線索之值即網址(可含未編碼之中文路徑),整個不判、不改。
 // 【種子領域不寫庫】種子領域之標籤以安裝方之種子(cfg.data.gridTopics)為準,每輪同步覆寫(stores/areaPolicy.syncSeedAreas):
 //   改庫下輪即被改回 → 列 unfixable(請改種子)。registry 之 CS12 亦明載「種子之違反由安裝方改種子」。
 // 【線索鍵不得因此改變】線索 id 為入庫時之 clueKey(型別, 值)(core/stores/frontierPolicy;鍵已含線索折疊,簡繁同鍵):轉換後之值算出之鍵
@@ -22,6 +23,7 @@
 //   fixed、held、resolved 交付。未給處置帳者無從接續。
 // 【回退＝撤銷該次處置之效果】值列以回退防護(帳協定之 rollbackPlanOf)還原:欄位＝after 者寫回 before、已＝before 者視為已完成;其後被改動或記錄
 //   已不在 → 衝突(不覆寫、不記回退列;opt.acceptCurrent 記取代列);待判列只動同一登錄(core/stores/holds 之 rollbackStockHold)。
+//   所給之列於處置帳內已回退、已作廢或已接受現值者不再處置(列 skipped;帳協定之 rollbackRowsOf)。
 // 【字形政策依語言設定】判定與修正經 opt.locale(core/locale 之 scriptOf;未給＝臺灣正體):語言設定非繁體中文時掃描列不適用、無違反可處置。
 // 【選項從嚴】(core/captureOptions)範圍(ids、limit)、寫入目標(ledgerFile)、讀帳之篩選與 acceptCurrent 給了而無效、或鍵名打錯者一律拋,先於任何讀寫;
 //   ids 為空陣列＝一件都不處置(不讀集合;已不再違反之未結登錄亦不列),未給(undefined、null)才是全部。
@@ -34,7 +36,7 @@ import { withoutForeignSpans } from '../core/standards/textForms.mjs'
 import { scriptOf } from '../core/locale.mjs'
 import { clueKey } from '../core/stores/frontierPolicy.mjs'
 import { holdKey, holdDeadlineOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems } from '../core/stores/holds.mjs'
-import { stockAtOf, stockLedgerRowsOf, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf } from '../core/stores/stockLedger.mjs'
+import { stockAtOf, stockLedgerRowsOf, rollbackRowsOf, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf } from '../core/stores/stockLedger.mjs'
 import { stockRunOf, valueStateOf, holdStateOf, holdOidOf } from '../core/stores/stockRun.mjs'
 import { strOf as str, msOfTimeTZParam } from '../core/util/values.mjs'
 import { strictReader, countOf, boolOf, strListOf, valueOf, ledgerFileOf, isParamObj } from '../core/captureOptions.mjs'
@@ -130,7 +132,7 @@ async function recordOf(stores, id) {
 }
 
 /**
- * 現值是否違反 CS12(與掃描同一定義:領域看整個標籤;線索只看 pending 且含漢字者,網址與 [[連結]] 不計)
+ * 現值是否違反 CS12(與掃描同一定義:領域看整個標籤;線索只看 pending 且含漢字者,站點線索不判,網址與 [[連結]] 不計)
  *
  * @param {String} object 輸入 'area'|'clue'
  * @param {Object} rec 輸入現值記錄
@@ -139,7 +141,7 @@ async function recordOf(stores, id) {
  */
 function violates(object, rec, fns) {
     const v = str(rec?.[KINDS[object].field])
-    if (!v || (object === 'clue' && (rec.status !== 'pending' || !/\p{Script=Han}/u.test(v)))) return false
+    if (!v || (object === 'clue' && (rec.status !== 'pending' || rec.type === 'site' || !/\p{Script=Han}/u.test(v)))) return false
     return !!fns[object].problems(v).count
 }
 
@@ -452,8 +454,10 @@ export function readCs12Ledger(file, opt = {}) {
  * @param {String} [opt.at] 輸入回退時刻 ISO(回退列之 at、待判結案時刻;預設現在)
  * @param {String} [opt.ledgerFile] 輸入處置帳(JSONL)絕對路徑;給了即逐件附寫回退列
  * @param {Boolean} [opt.acceptCurrent=false] 輸入衝突之值列是否接受現值(記取代列 { accepted:'current', units }、不寫值)
- * @returns {Promise} 回傳 Promise,resolve 回傳 { restored:Integer, accepted:Integer, conflicts:[{ id, object, units }], errors:[{ id, object, error }] }
- * @throws {Error} stores 非物件、opt 非物件或含不認得之鍵、opt.at 非字串、opt.ledgerFile 給了而非非空白字串、opt.acceptCurrent 給了而非布林時拋出(先於任何讀寫)
+ * @returns {Promise} 回傳 Promise,resolve 回傳 { restored:Integer, accepted:Integer, conflicts:[{ id, object, units }],
+ *   skipped:[{ id, object, at, seq?, kind }](不再處置之列;rollbackRowsOf), errors:[{ id, object, error }] }
+ * @throws {Error} stores 非物件、opt 非物件或含不認得之鍵、opt.at 非字串、opt.ledgerFile 給了而非非空白字串、opt.acceptCurrent 給了而非布林、
+ *   處置帳讀不到(不存在者視為空帳)時拋出(先於任何寫入)
  * @example
  * const map = new Map([['a1', { id: 'a1', label: '黑洞光譜' }]])
  * const areas = {
@@ -464,7 +468,7 @@ export function readCs12Ledger(file, opt = {}) {
  * const rows = [{ at: '2026-09-01T00:00:00Z', object: 'area', id: 'a1', stds: ['CS12'], before: { label: '黑洞光谱' }, after: { label: '黑洞光譜' } }]
  * const r = await rollbackCs12Fix({ areas }, rows, { at: '2026-09-02T00:00:00Z' })
  * console.log(r)
- * // => { restored: 1, accepted: 0, conflicts: [], errors: [] }
+ * // => { restored: 1, accepted: 0, conflicts: [], skipped: [], errors: [] }
  * console.log(map.get('a1'))
  * // => { id: 'a1', label: '黑洞光谱' }
  */
@@ -483,7 +487,8 @@ export async function rollbackCs12Fix(stores, rows, opt = {}) {
     let accepted = 0
     const conflicts = []
     const errors = []
-    for (const r of [...(isarr(rows) ? rows : [])].filter(isCs12Row).reverse()) {
+    const { rows: mine, skipped } = rollbackRowsOf(ledgerFile, (isarr(rows) ? rows : []).filter(isCs12Row).reverse())
+    for (const r of mine) {
         try {
             if (r.object === 'hold') await rollbackStockHold(stores.holds, r, at)
             else if (r.object === 'hold-resolved') await reopenStockHold(stores.holds, r)
@@ -516,7 +521,7 @@ export async function rollbackCs12Fix(stores, rows, opt = {}) {
             errors.push(stockErrorOf(r.id, r.object, e))
         }
     }
-    return { restored, accepted, conflicts, errors }
+    return { restored, accepted, conflicts, skipped, errors }
 }
 
 export default { CS12_HOLD_NEXT, CS12_HOLD_DEADLINE_DAYS, planCs12Fix, applyCs12Fix, verifyCs12Chain, readCs12Ledger, rollbackCs12Fix }

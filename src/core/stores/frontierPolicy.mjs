@@ -5,7 +5,7 @@
 //   故重複時累加 hits、消化時依 hits 優先。
 // 【去重鍵須折疊字形，hits 才有效】只做 lowercase 時「Transformer 架構」「transformer架構」「Ｔransformer 架構」
 //   「Transformer 架构」各成一筆。keyword/topic 之鍵走 normalizeClue（NFKC、去空白與括號、小寫、線索折疊）；
-//   site 型以 normalizeUrl 折疊。折疊合併之比例不高，線索的問題本質是產生量遠大於消化量，故另設上限（下）。
+//   site 型以 normalizeUrl 折疊(主機不分大小寫;路徑分大小寫,不轉小寫——只差大小寫之兩個路徑可為兩個頁面)。折疊合併之比例不高，線索的問題本質是產生量遠大於消化量，故另設上限（下）。
 // 【線索鍵與概念分群鍵脫鉤】分群政策（折疊方向、改名、別名）可調，線索鍵若跟著變，既有線索記錄會全部換鍵（去重失效、
 //   hits 歸零）。線索鍵走 normalizeClue：只用固定之線索折疊，不套改名與別名（見 util/text）。
 // 【上限與淘汰（可復活）】pending 超過 maxPending 即淘汰優先序最低者（hits 低、來自 skip 文件、最舊）：
@@ -35,7 +35,7 @@ import { strictReader, countOf, numOf, strListOf, isParamObj } from '../captureO
  * // => true
  */
 export function clueKey(type, value) {
-    const v = type === 'site' ? normalizeUrl(String(value || '')).toLowerCase() : normalizeClue(value)
+    const v = type === 'site' ? normalizeUrl(String(value || '')) : normalizeClue(value)
     return sha1(`${type}|${v}`)
 }
 

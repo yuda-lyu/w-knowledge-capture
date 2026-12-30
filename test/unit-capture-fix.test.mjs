@@ -133,10 +133,10 @@ describe('unit-capture-fix', function() {
             cliCalls.push({ url: o.args[0], steps: opts.steps })
             return (opt.cli || (() => ({ status: 'success', content: LONG('瀏覽器取得之正文'), title: 'B', method: 'playwright-headless', envBroken: [], steps: [{ step: opts.steps[0], ok: true }] })))(o.args[0], opts)
         }
-        const article = { id: 'article', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch: async (d) => outcomes[d.id] || { ok: true, text: LONG('正常正文') } }
+        const articleFetcher = { id: 'article', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch: async (d) => outcomes[d.id] || { ok: true, text: LONG('正常正文') } }
         const links = { id: 'links', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch: async (d) => (opt.links || {})[d.id] || { ok: true, links: [] } }
         const browser = createBrowserFetcher({ runCli })
-        const registry = { resolve: (role, d) => (d.fetcher === 'browser' ? browser : (d.fetcher === 'links' ? links : article)), label: () => 'x' }
+        const registry = { resolve: (role, d) => (d.fetcher === 'browser' ? browser : (d.fetcher === 'links' ? links : articleFetcher)), label: () => 'x' }
         const seen = { idOf: (u) => (String(u).includes('/dup-target') ? 'dupT' : 'zz-unknown') }
         const deps = { stores: { docs, docTexts }, registry, seen, settings: settingsOf(deepMerge(CAP, opt.cap)), clock, dirs: { tmp: TMP }, ...(opt.netGuard ? { netGuard: opt.netGuard } : {}) }
         const logger = recLog()

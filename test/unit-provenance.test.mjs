@@ -13,16 +13,15 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import * as Entry from '../src/WKnowledgeCapture.mjs'
-import { tmpRoot } from './tools/captureTestKit.mjs'
+import { PKG_ROOT, tmpRoot } from './tools/captureTestKit.mjs'
 import { removeRoots, msgOf } from './tools/testKit.mjs'
 import { FIXED_ZONES, runInZone } from './tools/tzRunner.mjs'
 
 // 以命名空間取用:未實作時各案各自失敗(TypeError),而非整檔載入失敗
 const { makeProduced, appendProduced, pkgIdOf } = Entry
 
-const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PKG_JSON = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, 'package.json'), 'utf8'))
 
 const MSG_PKG = 'invalid o.pkg: must be a package id \'name@version\''

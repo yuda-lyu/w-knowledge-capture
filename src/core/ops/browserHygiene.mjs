@@ -25,6 +25,7 @@ import execProcessKillPid from 'wsemi/src/execProcessKillPid.mjs'
 import { strictReader, boolOf, funOf } from '../captureOptions.mjs'
 import { cutAtChar } from '../util/text.mjs'
 import { errText } from '../util/errText.mjs'
+import { entryExists } from '../util/pathEntry.mjs'
 import { isParamObj } from '../util/paramObj.mjs'
 
 /** Playwright 暫存 profile 目錄名前綴 */
@@ -190,7 +191,7 @@ export async function sweepOrphanBrowsers(opt = {}) {
         if (path.dirname(abs).toLowerCase() !== tmpRoot || !path.basename(abs).startsWith(PLAYWRIGHT_PROFILE_PREFIX)) continue
         try {
             removeDir(abs)
-            if (fs.existsSync(abs)) profiles.failed.push({ dir: abs, error: '刪除後仍存在' })
+            if (entryExists(abs, '暫存設定檔夾')) profiles.failed.push({ dir: abs, error: '刪除後仍存在' })
             else profiles.removed.push(abs)
         }
         catch (e) {

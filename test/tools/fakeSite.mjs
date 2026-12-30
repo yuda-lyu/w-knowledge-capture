@@ -62,10 +62,10 @@ export const PLACEHOLDER_TEXT = `Please enable JavaScript to view this page. Thi
 /** 付費牆頁:訂閱預告(瀏覽器無帳號,救不回,須一輪即終態) */
 export const PAYWALL_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>付費文章</title></head><body><article><h1>付費文章</h1><p>This article is for subscribers only. Subscribe now to continue reading the full analysis of orbital resonance models. ${'Already a subscriber? Sign in to read. '.repeat(10)}</p></article></body></html>`
 
-/** ISO-8859-1 頁之關鍵詞(curl 以 UTF-8 解碼成 U+FFFD 亂碼;Chrome 依 charset 正確解碼) */
+/** ISO-8859-1 頁之關鍵詞(頁面未宣告編碼時,curl 以 UTF-8 解碼成 U+FFFD 亂碼、瀏覽器依內容推測而解對;有宣告者 curl 即解對) */
 export const LATIN1_WORD = 'étoiles'
 
-/** ISO-8859-1 頁(法文天文題材;以 latin1 位元組送出,重音字元密度足以過亂碼門檻) */
+/** ISO-8859-1 頁(法文天文題材;以 latin1 位元組送出,重音字元密度足以過亂碼門檻);宣告編碼者 */
 export const LATIN1_HTML = '<!doctype html><html><head><meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1"><title>Étoiles variables</title></head><body><article><h1>Étoiles variables et distances galactiques</h1>' +
     [...Array(6)].map((_, i) => para(`Les étoiles variables de type céphéide pulsent avec une période régulière : plus la période est longue, plus la luminosité intrinsèque est élevée (section ${i + 1}). Cette relation permet de déterminer la distance des galaxies lointaines, mais l'extinction interstellaire et la métallicité introduisent des écarts qu'il faut corriger avec soin.`)).join('') +
     '</article></body></html>'
@@ -162,11 +162,13 @@ export function flowPages({ H1, H2 }) {
             rssItem('佔位頁後之火星地質研究', `${H1}/ph`, '摘要'),
             rssItem('付費牆之文章', `${H1}/pw`, '摘要'),
             rssItem('Étoiles variables', `${H1}/mj`, 'résumé'),
+            rssItem('Étoiles variables, encodage déclaré', `${H1}/l1`, 'résumé'),
         ], H1)],
         '/js1': ['text/html', jsArticle('JS 渲染之木衛二研究', '木衛二冰殼下海洋之瀏覽器渲染正文')],
         '/ph': ['text/html', jsArticle('佔位頁後之火星地質研究', '火星地質研究之瀏覽器渲染正文', PLACEHOLDER_TEXT)],
         '/pw': ['text/html', PAYWALL_HTML],
-        '/mj': ['text/html', LATIN1_HTML, 'latin1'],
+        '/mj': ['text/html', LATIN1_HTML.replace(/<meta[^>]+>/, ''), 'latin1-undeclared'],
+        '/l1': ['text/html', LATIN1_HTML.replace(/ \(section/g, ' (déclaré, section'), 'latin1'],
         // ── 兩佇列(配額 1:一篇瀏覽、一篇延後)──
         '/feed-c.xml': ['application/rss+xml', rss('配額測試站', [
             rssItem('配額測試一', `${H1}/js2`, '摘要'),
@@ -263,7 +265,7 @@ export function createFakeSite(opt = {}) {
             const onRequest = (req, res) => {
                 const p = req.url.split('?')[0]
                 hits.push(p)
-                // 頁面為 [內容型別, 內容, 編碼('latin1' 或空), 狀態碼, 額外標頭] 或回傳之函數 (req) => 頁面
+                // 頁面為 [內容型別, 內容, 編碼('latin1'、'latin1-undeclared'〔標頭不宣告編碼〕或空), 狀態碼, 額外標頭] 或回傳之函數 (req) => 頁面
                 const page = typeof pages[p] === 'function' ? pages[p](req) : pages[p]
                 if (!page) {
                     res.writeHead(404, { 'Content-Type': 'text/html' })
@@ -271,8 +273,8 @@ export function createFakeSite(opt = {}) {
                     return
                 }
                 const [type, body, enc, status, headers] = page
-                if (enc === 'latin1') {
-                    res.writeHead(status || 200, { 'Content-Type': `${type}; charset=iso-8859-1`, ...(headers || {}) })
+                if (enc === 'latin1' || enc === 'latin1-undeclared') {
+                    res.writeHead(status || 200, { 'Content-Type': enc === 'latin1' ? `${type}; charset=iso-8859-1` : type, ...(headers || {}) })
                     res.end(Buffer.from(body, 'latin1'))
                     return
                 }

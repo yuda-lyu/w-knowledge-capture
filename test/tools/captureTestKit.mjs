@@ -188,7 +188,7 @@ export const browserLogOf = (logFile) => (fs.existsSync(logFile) ? fs.readFileSy
  */
 export async function assertHeadlessShellActive(logFile, tmpDir) {
     const n0 = browserLogOf(logFile).filter((r) => r.kind === 'preload' && r.cli).length
-    const r = await runBrowserCli('https://wiring.test/canary', [], { capture: {}, tmpDir, tag: 'canary' })
+    const r = await runBrowserCli('https://wiring.invalid/canary', [], { capture: {}, tmpDir, tag: 'canary' })
     const n1 = browserLogOf(logFile).filter((x) => x.kind === 'preload' && x.cli).length
     if (n1 <= n0) throw new Error(`瀏覽器子行程未掛上 headlessShellPreload，停止瀏覽器案（以免啟動安裝版瀏覽器）：${JSON.stringify(r).slice(0, 300)}`)
 }

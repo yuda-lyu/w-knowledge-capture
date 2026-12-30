@@ -273,10 +273,54 @@ describe('unit-core-text', function() {
         })
 
         it('連結與網址不算本篇文字:`[[連結]]` 與網址不檢(withoutForeignSpans)、不轉(toTwKeepLinks);連結外已合格者原樣', () => {
-            assert.equal(T.withoutForeignSpans('见 [[简体-slug]] 与 https://x.com/数据'), '见   与  ')
-            assert.equal(T.toTwKeepLinks('见 [[简体-slug]] 与 https://x.com/数据 之后'), '見 [[简体-slug]] 與 https://x.com/数据 之後')
+            assert.equal(T.withoutForeignSpans('见 [[简体-slug]] 与 https://x.com/a'), '见   与  ')
+            assert.equal(T.toTwKeepLinks('见 [[简体-slug]] 与 https://x.com/a 之后'), '見 [[简体-slug]] 與 https://x.com/a 之後')
             assert.equal(T.toTwKeepLinks('見 [[简体-slug]] 之後'), '見 [[简体-slug]] 之後', '連結外已合格 → 原樣')
-            assert.equal(T.isTw(T.withoutForeignSpans('見 [[简体-slug]] 與 https://x.com/数据')), true, '檢查與修正同一定義:含此類片段者不會「不合格而修不了」')
+            assert.equal(T.isTw(T.withoutForeignSpans('見 [[简体-slug]] 與 https://x.com/a')), true, '檢查與修正同一定義:含此類片段者不會「不合格而修不了」')
+        })
+
+        it('緊接於網址英數字之後之中文為本文:遇中文、全形標點、空白或括住網址之括號即止,其後之文字照檢照轉;查詢、片段與百分號編碼整段不動', () => {
+            // [原文, 去網址段後(網址換成一個空白), 轉正體後]
+            const cases = [
+                ['详见https://x.com/a之后', '详见 之后', '詳見https://x.com/a之後'],
+                ['https://x.com/a，由于', ' ，由于', 'https://x.com/a，由於'],
+                ['https://x.com/a。之后', ' 。之后', 'https://x.com/a。之後'],
+                ['（https://x.com/a）之后', '（ ）之后', '（https://x.com/a）之後'],
+                ['(https://x.com/a)之后', '( )之后', '(https://x.com/a)之後'],
+                ['<https://x.com/a>之后', '< >之后', '<https://x.com/a>之後'],
+                ['[说明](https://x.com/a)之后', '[说明]( )之后', '[說明](https://x.com/a)之後'],
+                ['http://x.com:8080/%E6%95%B0?q=a+b&n=1;m=2#s-1之后', ' 之后', 'http://x.com:8080/%E6%95%B0?q=a+b&n=1;m=2#s-1之後'],
+                ['https://x.com/a https://y.com/b之后', '   之后', 'https://x.com/a https://y.com/b之後'],
+                ['https://x.com/a与https://y.com/b之后', ' 与 之后', 'https://x.com/a與https://y.com/b之後'],
+                ['https://x.com/a,之后', ' 之后', 'https://x.com/a,之後'],
+                ['https://x.com/a.之后', ' 之后', 'https://x.com/a.之後'],
+            ]
+            for (const [v, without, tw] of cases) {
+                assert.equal(T.withoutForeignSpans(v), without, v)
+                assert.equal(T.toTwKeepLinks(v), tw, v)
+                assert.equal(T.isTw(T.withoutForeignSpans(v)), false, `${v}:網址後之簡體字檢得到`)
+                assert.equal(T.isTw(T.withoutForeignSpans(tw)), true, `${v}:轉後即合格`)
+            }
+        })
+
+        it('網址路徑含未編碼之中文者整段不檢不轉(改字即指向另一頁):緊接於分隔字元之後,或其後又接分隔字元與英數字;遇全形標點或空白即止', () => {
+            // [原文, 去網址段後, 轉正體後]
+            const cases = [
+                ['见 https://x.com/数据，之后', '见  ，之后', '見 https://x.com/数据，之後'],
+                ['https://x.com/数据/a第3章.html 之后', '  之后', 'https://x.com/数据/a第3章.html 之後'],
+                ['https://x.com/第3章 之后', '  之后', 'https://x.com/第3章 之後'],
+                ['https://x.com/2026年报告.pdf 之后', '  之后', 'https://x.com/2026年报告.pdf 之後'],
+                ['https://x.com/s?q=数据&n=1。之后', ' 。之后', 'https://x.com/s?q=数据&n=1。之後'],
+                ['https://x.com/s?q=数据 之后', '  之后', 'https://x.com/s?q=数据 之後'],
+                ['https://x.com/a#数据（见下）', ' （见下）', 'https://x.com/a#数据（見下）'],
+                ['https://x.com/a_数据、https://x.com/b-数据、https://x.com/c+数据、之后', ' 、 、 、之后', 'https://x.com/a_数据、https://x.com/b-数据、https://x.com/c+数据、之後'],
+                ['https://中国.example/数据 之后', '  之后', 'https://中国.example/数据 之後'],
+            ]
+            for (const [v, without, tw] of cases) {
+                assert.equal(T.withoutForeignSpans(v), without, v)
+                assert.equal(T.toTwKeepLinks(v), tw, v)
+                assert.equal(T.isTw(T.withoutForeignSpans(tw)), true, `${v}:轉後即合格`)
+            }
         })
 
         it('scriptProblems 回傳逐處明細:簡體專用字(only)、同形字誤用(practical,附臺灣寫法)、誤用詞(phrases,附臺灣寫法);count 為三類之和', () => {

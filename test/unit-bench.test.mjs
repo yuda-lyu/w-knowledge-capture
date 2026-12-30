@@ -418,8 +418,8 @@ describe('unit-bench', function() {
         for (const m of [seat.use, ...seat.fallback]) assert.ok(DEFAULT_FREE_MODELS.includes(m), `預設席位成員 ${m} 須在受測名單內`)
         // 規則:首選以外依目錄順序——以條目於內建目錄之位置逐對驗(與推得函數分開之對照),不抄 id 字面
         const at = (id) => providersAll.findIndex((p) => p.id === id)
-        const rest = DEFAULT_FREE_MODELS.slice(1)
-        for (let i = 1; i < rest.length; i++) assert.ok(at(rest[i - 1]) < at(rest[i]), `${rest[i - 1]} 須在 ${rest[i]} 之前(依目錄順序)`)
+        const otherModels = DEFAULT_FREE_MODELS.slice(1)
+        for (let i = 1; i < otherModels.length; i++) assert.ok(at(otherModels[i - 1]) < at(otherModels[i]), `${otherModels[i - 1]} 須在 ${otherModels[i]} 之前(依目錄順序)`)
         // 前提:內建目錄中首選不在免費條目之首(否則「首選前置」於本案觀察不到;合成目錄之案另驗前置)
         assert.notEqual(freeModelsOf()[0], seat.use, '前提:首選於目錄中不居免費條目之首')
         assert.deepEqual(DEFAULT_FREE_MODELS, freeModelsOf(undefined, { first: seat.use }), '名單＝freeModelsOf(內建目錄, { first: 預設席位之首選 })')

@@ -120,6 +120,25 @@ export function createNetGuard(opt = {}) {
     let probed = false // 是否已有探測結果(不以 st.at 之真假判——時刻可為 0)
     let nProbes = 0
     let inflight = null
+    const running = new Map() // 尚未落定之端點探測(網址 → Promise)
+
+    /**
+     * 探測一個端點;同一網址之前次探測仍在執行者共用其結果,不重發——任一端點連得上即先回報「通」,較慢之端點其時仍在執行
+     *
+     * @param {String} u 輸入端點網址
+     * @returns {Promise} 回傳 Promise，resolve 回傳 { url, reachable, httpCode, message }(不 reject)
+     */
+    const probeOne = (u) => {
+        const cur = running.get(u)
+        if (cur) return cur
+        const pm = Promise.resolve()
+            .then(() => probe(u, timeoutMs))
+            .then((r) => ({ url: u, reachable: r?.reachable === true, httpCode: Number(r?.httpCode) || 0, message: oneline(String(r?.message || ''), 120) }))
+            .catch((e) => ({ url: u, reachable: false, httpCode: 0, message: oneline(errText(e), 120) }))
+            .finally(() => running.delete(u))
+        running.set(u, pm)
+        return pm
+    }
 
     /**
      * 並行探測全部端點(同時只跑一次;並發之詢問共用同一次探測)
@@ -140,15 +159,11 @@ export function createNetGuard(opt = {}) {
                 const up = await new Promise((resolve) => {
                     let pending = urls.length
                     for (const u of urls) {
-                        Promise.resolve()
-                            .then(() => probe(u, timeoutMs))
-                            .then((r) => ({ url: u, reachable: r?.reachable === true, httpCode: Number(r?.httpCode) || 0, message: oneline(String(r?.message || ''), 120) }))
-                            .catch((e) => ({ url: u, reachable: false, httpCode: 0, message: oneline(errText(e), 120) }))
-                            .then((x) => {
-                                detail.push(x)
-                                if (x.reachable) resolve(true)
-                                if (--pending === 0) resolve(false)
-                            })
+                        probeOne(u).then((x) => {
+                            detail.push(x)
+                            if (x.reachable) resolve(true)
+                            if (--pending === 0) resolve(false)
+                        })
                     }
                 })
                 st = { up, at: now(), detail: [...detail] }

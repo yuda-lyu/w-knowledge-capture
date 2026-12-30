@@ -271,7 +271,7 @@ describe('unit-capture-reserve', function() {
                 const opts = JSON.parse(fs.readFileSync(x.args[1], 'utf8'))
                 return { status: 'success', content: LONG('瀏覽器取得之正文'), title: 'B', method: 'playwright-headless', envBroken: [], steps: [{ step: opts.steps[0], ok: true }] }
             }
-            const article = {
+            const articleFetcher = {
                 id: 'article',
                 retries: 0,
                 retryDelayMs: 0,
@@ -283,7 +283,7 @@ describe('unit-capture-reserve', function() {
                 }
             }
             const browser = createBrowserFetcher({ runCli })
-            const registry = o.registry || { resolve: (role, d) => (d.fetcher === 'browser' ? browser : article), label: () => 'x' }
+            const registry = o.registry || { resolve: (role, d) => (d.fetcher === 'browser' ? browser : articleFetcher), label: () => 'x' }
             const seen = { idOf: () => 'zz-unknown' }
             const settings = resolveSettings({ capture: deepMerge(CAP, o.cap) })
             const log = recLog()

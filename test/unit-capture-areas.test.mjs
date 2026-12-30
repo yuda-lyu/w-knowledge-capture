@@ -127,6 +127,17 @@ describe('unit-capture-areas', function() {
             assert.deepEqual(r.profiles.removed, [path.resolve(dead1)], '只刪已殺孤兒於暫存目錄內之 profile(引號包住之路徑亦可解析)')
             assert.equal(fs.existsSync(dead1), false)
             assert.ok(fs.existsSync(dead2) && fs.existsSync(live) && fs.existsSync(outside), '殺不掉者、存活者、暫存目錄外者皆保留')
+            // 刪除函數未拋而夾仍在:列為失敗,不當成已刪
+            let left = true
+            const kept = await sweepOrphanBrowsers({
+                listProcesses: async () => ps.filter((p) => p.pid === 311 && left),
+                killTree: async () => {
+                    left = false
+                },
+                tmpDir: tmp,
+                removeDir: () => {},
+            })
+            assert.deepEqual([kept.killed.map((x) => x.pid), kept.profiles], [[311], { removed: [], failed: [{ dir: path.resolve(dead2), error: '刪除後仍存在' }] }])
         })
 
         it('stageHygiene:預設依 settings.capture.browser.hygiene(未開即不掃);開啟時回報殺除數;殺不掉者 report.ok=false 並 WARN', async () => {
@@ -635,6 +646,82 @@ describe('unit-capture-areas', function() {
             assert.deepEqual([r2.detail.discovered, r2.detail.skipped, e.calls.ai], [false, '未到發現間隔', 1])
         })
 
+        it('每日上限以已寫入之領域與發現紀錄之大者計:領域已新增而紀錄未寫成者,同日再跑不再新增;重驗啟用者以啟用之日計', async () => {
+            const words = [['黑洞光譜', 'black hole spectra'], ['行星大氣', 'planetary atmospheres']]
+            /** 首次寫發現紀錄即失敗之環境;每次 AI 呼叫提出不同之領域 */
+            const cut = (areas = []) => {
+                let n = 0
+                const clues = words.map(([value], i) => ({ id: value, type: 'keyword', value, status: 'pending', distinctDocs: 6 - i }))
+                const e = env({
+                    noNotes: true,
+                    areas,
+                    clues,
+                    cap: { discover: { newPerDay: 1 } },
+                    ai: () => {
+                        const [label, query] = words[n++ % 2]
+                        return [{ index: 1, covered: false, label, query, why: '候選' }]
+                    },
+                })
+                const { patch } = e.areas
+                let fail = true
+                e.areas.patch = async (id, fields) => {
+                    if (id === AREA_META_ID && fail) {
+                        fail = false
+                        throw new Error('寫入失敗')
+                    }
+                    return patch(id, fields)
+                }
+                return e
+            }
+            const activeOf = async (e) => (await e.areas.select()).filter((a) => a.status === 'active').length
+
+            const e = cut()
+            await assert.rejects(() => e.st.run({ deps: e.deps, log: e.log }), /寫入失敗/)
+            assert.equal(await activeOf(e), 1)
+            const r = await e.st.run({ deps: e.deps, log: e.log })
+            assert.deepEqual([r.detail.skipped, await activeOf(e), e.calls.ai], ['已達每日新增上限', 1, 1])
+
+            // 重驗啟用者:建立時刻為初見之時,以啟用之時刻計
+            const old = { id: areaIdOf(words[0][1]), label: words[0][0], query: words[0][1], candidate: words[0][0], origin: 'auto', status: 'rejected', statusBy: 'auto', cooldownUntil: '2026-09-01T00:00:00Z', createdAt: '2026-08-01T00:00:00Z' }
+            const back = cut([old])
+            await assert.rejects(() => back.st.run({ deps: back.deps, log: back.log }), /寫入失敗/)
+            const a = await back.areas.get(old.id)
+            assert.deepEqual([a.status, a.createdAt, a.foundAt], ['active', old.createdAt, NOW])
+            assert.equal((await back.st.run({ deps: back.deps, log: back.log })).detail.skipped, '已達每日新增上限')
+        })
+
+        it('每日上限不計:當日記為已拒者、人工新增者、他日新增者;發現中途失敗者,已寫入之領域照計', async () => {
+            const row = (id, o) => ({ id, label: id, query: `${id} query words`, status: 'active', statusBy: 'auto', createdAt: NOW, ...o })
+            const e = env({
+                cap: { discover: { newPerDay: 1 } },
+                areas: [
+                    row('rej', { origin: 'auto', status: 'rejected', cooldownUntil: '2026-12-01T00:00:00Z' }),
+                    row('man', { origin: 'manual' }),
+                    row('old', { origin: 'auto', validation: { count: 500 }, createdAt: '2026-10-03T08:00:00+08:00' }),
+                ],
+            })
+            assert.equal((await e.st.run({ deps: e.deps, log: e.log })).detail.added, 1)
+            // 當日之發現紀錄已在而未新增過任何領域:名額未用
+            for (const addedToday of [0, undefined]) {
+                const none = env({ cap: { discover: { newPerDay: 1 } }, areas: [{ id: AREA_META_ID, day: NOW.slice(0, 10), addedToday }] })
+                assert.equal((await none.st.run({ deps: none.deps, log: none.log })).detail.added, 1, String(addedToday))
+            }
+
+            const half = env({
+                noNotes: true,
+                clues: ['黑洞光譜', '行星大氣'].map((value) => ({ id: value, type: 'keyword', value, status: 'pending', distinctDocs: 5 })),
+                ai: () => [{ index: 1, covered: false, label: '黑洞光譜', query: 'black hole spectra', why: '甲' }, { index: 2, covered: false, label: '行星大氣', query: 'planetary atmospheres', why: '乙' }],
+            })
+            const { insertNew } = half.areas
+            half.areas.insertNew = async (items) => {
+                if (items.some((x) => x.id === areaIdOf('planetary atmospheres'))) throw new Error('第二筆寫入失敗')
+                return insertNew(items)
+            }
+            const r = await half.st.run({ deps: half.deps, log: half.log })
+            assert.match(r.detail.error, /第二筆寫入失敗/)
+            assert.deepEqual([r.detail.added, (await half.areas.get(AREA_META_ID)).addedToday], [1, 1])
+        })
+
         it('驗證未過(計數不足／首頁已在庫過半)→ 記已拒＋冷卻、不建來源;AI 判已涵蓋者亦冷卻;AI 失敗 → 不新增、下一窗口再試(無關鍵詞退路)', async () => {
             const low = env({ oa: { meta: { count: 50 }, results: [] } })
             const r = await low.st.run({ deps: low.deps, log: low.log })
@@ -853,6 +940,32 @@ describe('unit-capture-areas', function() {
                 assert.deepEqual([a.label, a.origin, a.status], ['機器學習公平性', 'auto', 'active'])
             })
 
+            it('假伺服器之收件鉤 opt.onHit:請求送達而未作答時呼叫(該件已在 hits),等其完成才作答;拋錯者該件回 500 並記於 hit.error', async () => {
+                const seen = []
+                let n = 0
+                const onHit = async (hit) => {
+                    n++
+                    seen.push([hook.hits.length, hit.model])
+                    if (n === 2) throw new Error('鉤子失敗')
+                    await new Promise((resolve) => setImmediate(resolve))
+                    seen.push('可作答')
+                }
+                const hook = await startServer({ port: 8823, onHit })
+                try {
+                    const post = () => fetch(`${hook.base}/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'plain', messages: [{ role: 'user', content: 'x' }] }) })
+                    const ok = await post()
+                    seen.push(`收到 ${ok.status}`)
+                    await ok.text()
+                    const bad = await post()
+                    await bad.text()
+                    assert.deepEqual(seen, [[1, 'plain'], '可作答', '收到 200', [2, 'plain']])
+                    assert.deepEqual([bad.status, hook.hits[0].error, hook.hits[1].error.message], [500, undefined, '鉤子失敗'])
+                }
+                finally {
+                    await hook.close()
+                }
+            })
+
             it('整條遞補鏈之回覆皆不合契約 → 不新增、記 discoverFailAt、不作廢窗口(lastDiscoverAt 不推進);AI 判已涵蓋 → 記已拒並冷卻', async () => {
                 const bad = real([rest(srv.base, 'plain'), rest(srv.base, 'arr')], { use: 'rest:plain', fallback: ['rest:arr'] })
                 const rb = await bad.st.run({ deps: bad.deps, log: bad.log })
@@ -872,20 +985,20 @@ describe('unit-capture-areas', function() {
 
     describe('stageSeedSync(領域化)', () => {
         it('有 areas 集合:網格主題成為種子領域、grid 來源由領域派生(id 不變);rss 種子自種子檔移除 → paused,重新列入即恢復', async () => {
-            const rss = { kind: 'rss', tier: 1, name: 'R', url: 'https://r.example/feed', lang: '' }
+            const rssSource = { kind: 'rss', tier: 1, name: 'R', url: 'https://r.example/feed', lang: '' }
             const old = { kind: 'rss', tier: 1, name: 'Old', url: 'https://old.example/feed', lang: '' }
             const sources = memStore()
             const areas = memStore()
             const docs = memStore()
             const mk = (seedSources) => ({ deps: { stores: { sources, areas, docs }, data: { seedSources, gridTopics: [['甲', 'alpha beta']] }, clock: { iso8: () => NOW }, settings: resolveSettings({ capture: { sources: { cullMinJudged: 6 } } }) }, log: recLog() })
-            await stageSeedSync().run(mk([rss, old]))
+            await stageSeedSync().run(mk([rssSource, old]))
             const gid = areaIdOf('alpha beta')
             assert.equal((await areas.get(gid)).status, 'active')
             assert.equal((await sources.get(gid)).kind, 'grid')
-            await stageSeedSync().run(mk([rss]))
+            await stageSeedSync().run(mk([rssSource]))
             const oldId = sourceId('rss', old.url)
             assert.deepEqual([(await sources.get(oldId)).paused, (await sources.get(oldId)).pauseReason], [true, '種子檔已移除'])
-            await stageSeedSync().run(mk([rss, old]))
+            await stageSeedSync().run(mk([rssSource, old]))
             assert.equal((await sources.get(oldId)).paused, false)
         })
     })

@@ -17,21 +17,16 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import * as OpenCC from 'opencc-js'
 import { memStore } from './tools/memStore.mjs'
 import { tmpRoot, removeRoots } from './tools/captureTestKit.mjs'
+import { foldOn, foldOff } from './tools/stockFaultScenes.mjs'
 import { planCs12Fix, applyCs12Fix, verifyCs12Chain, rollbackCs12Fix, readCs12Ledger, CS12_HOLD_NEXT, CS12_HOLD_DEADLINE_DAYS } from '../src/standards/cs12Fix.mjs'
 import { waiveHold } from '../src/core/stores/holds.mjs'
 import { auditCaptureStandards, CS12_HOLD_OBJECT } from '../src/standards/audit.mjs'
 import { clueKey } from '../src/core/stores/frontierPolicy.mjs'
-import { setConceptFold } from '../src/core/util/text.mjs'
 import { readJsonlRows } from '../src/core/util/jsonl.mjs'
 
 const AT = '2026-10-06T12:00:00+08:00'
-const cn2tw = OpenCC.Converter({ from: 'cn', to: 'tw' })
-/** 總組裝之線索折疊(cn→tw;簡繁同鍵) */
-const foldOn = () => setConceptFold(null, { clueFold: cn2tw })
-const foldOff = () => setConceptFold(null)
 
 const SIMP = 'GJR-GARCH杠杆效应'
 const TW = 'GJR-GARCH槓桿效應'
@@ -114,11 +109,21 @@ describe('unit-cs12fix', function() {
             }
         })
 
-        it('只看線索值中網址以外之部分:site 線索之網址含簡體字不計;關鍵詞值內之網址不轉、其餘轉正體', async () => {
-            const v = '见 https://x.example.com/数据 说明'
+        it('只看線索值中網址以外之部分:site 線索之值即網址,含未編碼之簡體字亦不計;關鍵詞值內之網址不轉、其餘(含緊接網址者)轉正體', async () => {
+            const v = '见 https://x.example.com/data说明'
             const plan = await planCs12Fix(mk({ areas: [], frontier: [clue(v), clue('https://y.example.com/数据', { type: 'site' })] }))
-            assert.deepEqual(plan.items.map((x) => [x.id, x.after]), [[clueKey('keyword', v), '見 https://x.example.com/数据 說明']])
+            assert.deepEqual(plan.items.map((x) => [x.id, x.after]), [[clueKey('keyword', v), '見 https://x.example.com/data說明']])
             assert.equal(plan.counts.violations, 1, 'site 線索不計')
+        })
+
+        it('站點線索先前已登錄待判者:值即網址而不再判,預演列入結案,套用後該登錄已結、線索不動', async () => {
+            const site = clue('https://y.example.com/数据', { type: 'site' })
+            const key = `${CS12_HOLD_OBJECT}:${site.id}:CS12`
+            const st = mk({ areas: [], frontier: [site], holds: [{ id: key, object: CS12_HOLD_OBJECT, oid: site.id, std: 'CS12', status: 'open', since: AT, detail: 'x' }] })
+            const plan = await planCs12Fix(st)
+            assert.deepEqual([plan.items, plan.unfixable, plan.resolvable], [[], [], [{ key, id: site.id, std: 'CS12' }]])
+            const r = await applyCs12Fix(st, plan, { at: AT })
+            assert.deepEqual([r.errors, (await st.holds.get(key)).status, await st.frontier.get(site.id)], [[], 'resolved', site])
         })
 
         it('ids 只處置指定物件;limit 至多處置幾件(修不了者不計入,達上限即停);未給即不限、ids 為空陣列者一件都不處置、limit 給了而無效即拋', async () => {
@@ -269,7 +274,7 @@ describe('unit-cs12fix', function() {
             const rows = readCs12Ledger(file)
             assert.equal(rows.length, 2)
             const rb = await rollbackCs12Fix(st, rows, { at: '2026-10-06T13:00:00+08:00', ledgerFile: file })
-            assert.deepEqual(rb, { restored: 2, accepted: 0, conflicts: [], errors: [] })
+            assert.deepEqual(rb, { restored: 2, accepted: 0, conflicts: [], skipped: [], errors: [] })
             assert.equal(dumpOf(st), before, '集合回到處置前')
             assert.deepEqual(await planCs12Fix(st), plan0)
             assert.deepEqual(readCs12Ledger(file), [])
@@ -302,7 +307,7 @@ describe('unit-cs12fix', function() {
             assert.equal(rb.restored, 0)
             assert.match(rb.errors[0].error, /area x 還原後回驗不符/)
             assert.equal(fs.existsSync(file), false, '回驗不符不附寫回退列')
-            for (const r of [undefined, null, 'x', {}]) assert.deepEqual(await rollbackCs12Fix(st, r), { restored: 0, accepted: 0, conflicts: [], errors: [] })
+            for (const r of [undefined, null, 'x', {}]) assert.deepEqual(await rollbackCs12Fix(st, r), { restored: 0, accepted: 0, conflicts: [], skipped: [], errors: [] })
             await assert.rejects(() => rollbackCs12Fix(null, []), /rollbackCs12Fix 需要 stores/)
         })
 
@@ -313,7 +318,7 @@ describe('unit-cs12fix', function() {
             await st.areas.patch('a1', { label: '機器學習因子（使用者改名）' })
             await st.frontier.del(clueKey('keyword', SIMP))
             const rb = await rollbackCs12Fix(st, readCs12Ledger(file), { at: 'T9', ledgerFile: file })
-            assert.deepEqual(rb, { restored: 0, accepted: 0, conflicts: [{ id: clueKey('keyword', SIMP), object: 'clue', units: ['（記錄不在）'] }, { id: 'a1', object: 'area', units: ['label'] }], errors: [] })
+            assert.deepEqual(rb, { restored: 0, accepted: 0, conflicts: [{ id: clueKey('keyword', SIMP), object: 'clue', units: ['（記錄不在）'] }, { id: 'a1', object: 'area', units: ['label'] }], skipped: [], errors: [] })
             assert.deepEqual([(await st.areas.get('a1')).label, await st.frontier.get(clueKey('keyword', SIMP))], ['機器學習因子（使用者改名）', null])
             assert.equal(readCs12Ledger(file).length, 2, '衝突之列仍列於帳')
             const ac = await rollbackCs12Fix(st, readCs12Ledger(file), { at: 'T10', ledgerFile: file, acceptCurrent: true })
@@ -443,7 +448,7 @@ describe('unit-cs12fix', function() {
             const rows = readCs12Ledger(file)
             assert.deepEqual(rows.map((x) => x.object), ['area', 'clue', 'hold-resolved', 'hold'])
             const rb = await rollbackCs12Fix(st, rows, { at: '2026-10-06T13:00:00+08:00', ledgerFile: file })
-            assert.deepEqual(rb, { restored: 4, accepted: 0, conflicts: [], errors: [] })
+            assert.deepEqual(rb, { restored: 4, accepted: 0, conflicts: [], skipped: [], errors: [] })
             assert.deepEqual(await st.holds.get(hk('a3')), open3, '結案列:復原為結案前之登錄')
             const h2 = await st.holds.get(hk('a2'))
             assert.deepEqual([h2.status, h2.how], ['resolved', '存量處置回退'], '登錄列:結案(登錄本身留存供追溯)')
@@ -456,7 +461,7 @@ describe('unit-cs12fix', function() {
             const ap = await applyCs12Fix(st2, await planCs12Fix(st2), { at: AT })
             await waiveHold(st2.holds, hk('a2'), { by: '使用者', ruling: '維持', at: 'T8' })
             await st2.holds.patch(hk('a3'), { status: 'open', at: 'T8' })
-            assert.deepEqual(await rollbackCs12Fix(st2, ap.ledger.filter((x) => x.object !== 'area' && x.object !== 'clue')), { restored: 2, accepted: 0, conflicts: [], errors: [] })
+            assert.deepEqual(await rollbackCs12Fix(st2, ap.ledger.filter((x) => x.object !== 'area' && x.object !== 'clue')), { restored: 2, accepted: 0, conflicts: [], skipped: [], errors: [] })
             assert.deepEqual([(await st2.holds.get(hk('a2'))).status, (await st2.holds.get(hk('a3'))).at], ['waived', 'T8'])
             // 未開 holds 集合
             const rb3 = await rollbackCs12Fix({ areas: st2.areas }, ap.ledger.filter((x) => x.object === 'hold' || x.object === 'hold-resolved'))

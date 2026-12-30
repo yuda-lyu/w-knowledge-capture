@@ -807,6 +807,28 @@ describe('unit-bench-kit', function() {
         assert.equal(lines[lines.length - 1], benchUsageOf(groupRole))
     })
 
+    it('runBenchCli:未給 --env 者用工作目錄之 .env(沒有即不用);開始訊息列出所用之金鑰檔', async () => {
+        const dir = path.join(TMP, 'cwd')
+        fs.mkdirSync(dir, { recursive: true })
+        const casesFile = path.join(TMP, 'topic-env.json')
+        fs.writeFileSync(casesFile, JSON.stringify(TOPIC), 'utf8')
+        const firstLine = async () => {
+            const lines = []
+            await runBenchCli(groupRole, ['--models', 'good', '--cases', casesFile, '--out', path.join(TMP, 'cwd-out'), '--runs', '1'], { aiAdapter: pageStub({ good: right }), log: { info: (m) => lines.push(m), error: (m) => lines.push(m) } })
+            return lines[0]
+        }
+        const cwd = process.cwd()
+        try {
+            process.chdir(dir)
+            assert.equal((await firstLine()).includes('金鑰檔'), false)
+            fs.writeFileSync(path.join(dir, '.env'), 'DEMO=1\n', 'utf8')
+            assert.ok((await firstLine()).includes(`，金鑰檔 ${path.join(dir, '.env')}`))
+        }
+        finally {
+            process.chdir(cwd)
+        }
+    })
+
     it('領域發現角色之 --vocab:詞彙檔之稱呼進入未帶 input.vocab 之案之提示詞,帶 input.vocab 之案仍用其詞彙;不合抓取詞彙表規格之鍵即拋;opt.vocab 與 --vocab 同義', async () => {
         fs.mkdirSync(TMP, { recursive: true })
         const vf = path.join(TMP, 'area-vocab.json')
@@ -902,6 +924,30 @@ describe('unit-bench-kit', function() {
         assert.throws(() => benchModelsCsv({}, topicRole), /報表需要 runBench 之結果/)
         assert.throws(() => benchModelsCsv({}, area.areaBenchRole), /報表需要 runAreaBench 之結果/, '錯誤訊息用角色之執行器名')
         assert.deepEqual(Object.keys(BENCH_FAIL_KINDS), BENCH_FAIL_COLUMNS.map(([k]) => k))
+    })
+
+    it('報表與評比表寫入後回驗:寫了而檔案不在者拋錯,訊息指明哪一檔', async () => {
+        const r = await runBench(topicRole, { models: ['good'], cases: TOPIC, aiAdapter: pageStub({ good: right }), clock: FIXED })
+        const dir = path.join(TMP, 'gone')
+        const board = path.join(dir, 'board.csv')
+        const [write, rename] = [fs.writeFileSync, fs.renameSync]
+        try {
+            for (const tail of ['-models.csv', '-cases.csv', '.md', '.json']) {
+                fs.writeFileSync = (f, ...rest) => (String(f).endsWith(tail) ? undefined : write(f, ...rest)) // 寫入未生效
+                assert.throws(() => writeBenchReport(r, path.join(dir, `no${tail}`), { role: topicRole }), (e) => e.message.startsWith('報表寫入後不存在：') && e.message.endsWith(tail), tail)
+            }
+            fs.writeFileSync = write
+            fs.renameSync = (a, b) => {
+                rename(a, b)
+                if (path.resolve(String(b)) === board) fs.rmSync(b) // 就位後隨即不見
+            }
+            assert.throws(() => mergeBenchBoard(board, r, { role: topicRole }), (e) => e.message === `評比表寫入後不存在：${board}`)
+        }
+        finally {
+            fs.writeFileSync = write
+            fs.renameSync = rename
+        }
+        assert.equal(mergeBenchBoard(board, r, { role: topicRole }).rows, 1, '對照：未受干擾時寫得成')
     })
 
     it('Markdown 之標題與清單列:值含換行者壓成單行(標題、評比時間、題組、指紋、模型名、判準、案號、應然、依據、說明),版面與值內本為空格者逐字相同', async () => {

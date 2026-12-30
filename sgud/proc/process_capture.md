@@ -26,7 +26,7 @@
 ## 抓取(capture)之設定、維運與日誌
 
 - **子階段順序**:hygiene(孤兒瀏覽器回收)→ seedSync(種子來源＋種子領域)→ listFetch(rss 與 grid 分開取名額)→ detailFetch(curl → 健全閘 → 分流 → 瀏覽器階梯／延後 → feed 退路 → 落庫)→ docMaintain → expand(線索探測)→ areas(領域品質回饋、每日至多一次自動發現、投影 `knowledge/areas.md`)。
-- **使用端須知:容量自洽**。raw 進料上界＝`capture.articles.perRun`＋`capture.browser.perRun`(瀏覽器名額;分流停用即 `perRun` 為 0 時計 0)＋`capture.areas.perRun`×`capture.sources.itemsPerSource`(grid 摘要直入上界),由 `captureCapacityOf`(`src/stores/fetchPolicy.mjs`)推導,為唯一來源;下游每輪容量須 ≥ 此值,使用端之啟動期檢核與巡檢取用之,不另推導。**方向取偏高**:曾漏計瀏覽器名額而估低,估低會讓真實積壓通過容量檢核。改名額(`articles.perRun`、`browser.perRun`、`areas.perRun`、`itemsPerSource`)前先算此式與下游容量。
+- **使用端須知:容量自洽**。raw 進料上界＝`capture.articles.perRun`＋`capture.browser.perRun`(瀏覽器名額;分流停用即 `perRun` 為 0 時計 0)＋`capture.areas.perRun`×`capture.sources.itemsPerSource`(grid 摘要直入上界),由 `captureCapacityOf`(`src/stores/fetchPolicy.mjs`)推導,為唯一來源;`itemsPerSource` 為 0(不截斷)時上界為 `Infinity`,以 `cfg.stageOpts` 改過名額者須把同一份 `stageOpts` 交入第 2 參數,否則得到的是設定之值;下游每輪容量須 ≥ 此值,使用端之啟動期檢核與巡檢取用之,不另推導。**方向取偏高**:曾漏計瀏覽器名額而估低,估低會讓真實積壓通過容量檢核。改名額(`articles.perRun`、`browser.perRun`、`areas.perRun`、`itemsPerSource`)前先算此式與下游容量。
 - **前提(瀏覽器)**:本機須有系統 Google Chrome(Playwright,經 w-fetch-web)與 Camofox;缺任一 → 日誌 WARN「瀏覽器環境不可用」、該方法每輪斷路、可救件延後且不計失敗次數(使用端巡檢宜列為須見)。`capture.browser.camofox.port` 與同機其他 w-fetch-web 使用者之埠須錯開。`capture.browser.hygiene`(孤兒瀏覽器回收)預設關,開啟會掃整台機器之行程,且只在 Windows 動作(其餘平台回 `skipped`)。
 - **維運 API(具名匯出;命令列殼由使用端提供,本套件不附)**:唯讀者可直接對正式庫跑;寫入者由呼叫端負責取執行鎖、備份與同意。
   - **領域**:`setAreaStatus(stores, idOrLabel, 'active'|'paused', { reason, nowIso })`(`src/stores/areaPolicy.mjs`);手動狀態記 `statusBy:'manual'`,種子同步與自動回饋不覆寫(CS7)。新增領域＝改 `data.gridTopics`(下一輪種子同步生效);刪種子＝退役(可逆)。

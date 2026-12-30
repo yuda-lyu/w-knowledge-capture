@@ -421,7 +421,7 @@ describe('unit-assembly', function() {
         })
 
         it('零件庫用法:capture.discover.ai 為 null 時啟動期不檢席位(validateSeats 收空表、不拋);cfg.aiOptions 透傳內建調度層之建構選項(providerPick 含未知 id 即於組裝期拋,與 ai.providerPick 同字樣);注入 aiAdapter 時 aiOptions 只驗鍵集', () => {
-            // 規則:core/settingsDefault captureSeatsOf(seatsFrom 略過非物件之席位)、core/assemblyKit.buildAiAdapter 之 p.options、core/ai/adapter 之 providerPick
+            // 規則:core/settingsDefault captureSeatsOf(seatsFrom 不列 null 之席位)、core/assemblyKit.buildAiAdapter 之 p.options、core/ai/adapter 之 providerPick
             const seen = []
             assert.doesNotThrow(() => build({ capture: { discover: { ai: null } }, aiAdapter: { ...stubAi, validateSeats: (s) => {
                 seen.push(s)
@@ -818,8 +818,8 @@ describe('unit-assembly', function() {
             assert.deepEqual(Object.keys(sum.standards.counts), [...AUDITED_STANDARD_IDS])
             assert.match(sum.standards.at, /^\d{4}-\d{2}-\d{2}T/)
             assert.ok(Number.isFinite(sum.standards.ms) && sum.standards.ms >= 0)
-            assert.deepEqual(sum.standards.counts.CS10, { v: 2, total: 1, violation: 0, undetermined: 1, waived: 0 }, '本輪子階段寫入之 1 篇 noted 文件(無原文)被 CS10 掃到並記未能判定')
-            assert.deepEqual(sum.standards.counts.CS12, { v: 1, total: 1, violation: 1, undetermined: 0, waived: 0 })
+            assert.deepEqual(sum.standards.counts.CS10, { v: 3, total: 1, violation: 0, undetermined: 1, waived: 0 }, '本輪子階段寫入之 1 篇 noted 文件(無原文)被 CS10 掃到並記未能判定')
+            assert.deepEqual(sum.standards.counts.CS12, { v: 2, total: 1, violation: 1, undetermined: 0, waived: 0 })
             assert.ok(lg.runs[0].lines.some((l) => /^INFO 符合度掃描（\d+\.\ds）：違反 CS12 1$/.test(l)), lg.runs[0].lines.join('\n'))
         })
 

@@ -4,7 +4,7 @@
 //   CS2 記錄標題與正文相符(錯頁):標題與正文同文字系統、標題詞 ≥4 而在正文前 6,000 字之覆蓋＝0 → 不符;
 //       覆蓋 >0 者不判(翻譯標題、縮寫、錨文字等低覆蓋可為合格——判準只收「確定錯頁」);標題詞不足或文字系統不同 → 不適用
 //   CS10 同一內容只入庫一次:同一站點正準編號(MSN ar-、arXiv、DOI、SSRN abstract_id)或同一主機之網址代稱(路徑末段 ≥5 詞之 slug,
-//       去數字尾碼;限同主機)之文件視為同一內容;段落雜湊之跨文件比對另見 stores/contentIndex(跨站轉載由此判)
+//       只去結尾之長數字編號,其餘數字詞入鍵;限同主機)之文件視為同一內容;段落雜湊之跨文件比對另見 stores/contentIndex(跨站轉載由此判)
 //   CS12 領域標籤與線索值正體(core/standards/textForms;appliesTo 字形政策 zh-Hant-TW——語言設定非繁體中文時掃描列不適用,core/locale)
 // 【能證明／不能證明】CS10 之網址代稱只證明「同一篇轉載」;改寫轉載(內容相同而網址不同)須段落雜湊。
 
@@ -26,9 +26,10 @@ export const DOC_STANDARDS = [
     // CS2 v2:標題之漢字二字組改為逐段切(v1 串接全部漢字段後才切,跨空白／標點之相鄰詞產生標題中不存在之二字組,虛增「標題詞 ≥4」之門檻)
     { id: 'CS2', title: '記錄標題與正文相符(錯頁)', kind: 'program', v: 2 },
     // CS10:slug 代稱限同主機;錨須已取得內容(contentIndex.isContentAnchor)
-    { id: 'CS10', title: '同一內容只入庫一次', kind: 'program', v: 2 },
+    //   v3:slug 之數字詞(年份、集數、名次)與非拉丁詞入鍵(v2 只取含拉丁字母之詞,只差年份或集數之兩篇得同一代稱)
+    { id: 'CS10', title: '同一內容只入庫一次', kind: 'program', v: 3 },
     // CS12:只適用於臺灣正體之字形政策(語言設定 zh-TW／zh-Hant／zh-Hant-TW);其他語言之掃描逐件列不適用
-    { id: 'CS12', title: '領域標籤與線索值正體', kind: 'program', v: 1, appliesTo: ['zh-Hant-TW'] },
+    { id: 'CS12', title: '領域標籤與線索值正體', kind: 'program', v: 2, appliesTo: ['zh-Hant-TW'] },
 ]
 
 const STOP = new Set(['about', 'after', 'again', 'also', 'among', 'been', 'before', 'being', 'between', 'both', 'could', 'does', 'during', 'each', 'from', 'have', 'into', 'more', 'most', 'other', 'over', 'same', 'should', 'some', 'such', 'than', 'that', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'through', 'under', 'very', 'what', 'when', 'where', 'which', 'while', 'will', 'with', 'would', 'your'])
@@ -123,11 +124,12 @@ export function contentKeysOfUrl(url) {
     if (host.endsWith('ssrn.com') && ssrn) keys.push(`ssrn:${ssrn}`)
     // 同站 slug:路徑末段(去副檔名、去數字尾碼)≥5 個以連字號分隔之字母詞,**限同一主機**(去 www.／m.／amp. 前綴;AMP、行動版、
     //   改路徑之同一頁)。跨站同 slug 不視為同一內容:泛用標題(如 what-is-a-hash-table-and-how-to-use-it)不同站即不同文,
-    //   不帶主機會誤判重複(存量處置更會因而合併不同文章)——跨站轉載改由段落雜湊判(落盤時)
+    //   不帶主機會誤判重複(存量處置更會因而合併不同文章)——跨站轉載改由段落雜湊判(落盤時)。
+    //   只去結尾 5 位以上之數字(站方之編號);其餘數字詞(年份、集數、名次)與非拉丁詞全部入鍵——系列文只差這些詞
     const last = p.split('/').filter(Boolean).at(-1) || ''
     const slug = last.toLowerCase().replace(/\.(html?|php|aspx?)$/, '').replace(/[-_]?\d{5,}$/, '').replace(/^ar-[a-z0-9]+$/, '')
-    const words = slug.split(/[-_]+/).filter((w) => /[a-z]/.test(w))
-    if (words.length >= 5 && slug.length >= 30) keys.push(`slug:${host.replace(/^(m|amp)\./, '')}/${words.join('-')}`)
+    const words = slug.split(/[-_]+/).filter(Boolean)
+    if (words.filter((w) => /[a-z]/.test(w)).length >= 5 && slug.length >= 30) keys.push(`slug:${host.replace(/^(m|amp)\./, '')}/${words.join('-')}`)
     return keys
 }
 

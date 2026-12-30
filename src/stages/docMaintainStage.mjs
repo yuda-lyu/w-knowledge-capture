@@ -265,17 +265,20 @@ export const mwFillParaKeys = (opt = {}) => {
     const ownPer = countOf(strictReader('mwFillParaKeys', opt), 'paraKeysPerRun', null, 0)
 
     const reserveFn = stageReserveFnOf(opt, 'stageDocMaintain')
-    const read = (settings) => readSettings('mwFillParaKeys', settings, { standards: { paraKeysPerRun: ownPer === null && 'count0' } })
+    const read = (settings) => readSettings('mwFillParaKeys', settings, { standards: { paraKeysPerRun: ownPer === null && 'count0', sameContent: 'bool' } })
     return usingSettings(defineMw({
         name: 'fillParaKeys',
         handle: async (msg, ctx, next) => {
             const { stores, clock, settings } = ctx.deps
             // 每輪上限:子階段 opt ＞ settings.capture.standards.paraKeysPerRun ＞ 預設
-            const per = ownPer ?? read(settings).standards.paraKeysPerRun ?? PARA_KEYS_PER_RUN
+            const use = read(settings).standards
+            const per = ownPer ?? use.paraKeysPerRun ?? PARA_KEYS_PER_RUN
             // 扣保留(core/util/stageReserve):每件開工前須整輪未逾期,且(保留 > 0 時)扣保留後之可用 ≥ 本機逐項作業之估計;保留為 0 時只守整輪逾期(同現版)
             const gate = gateOf(msg, ctx, reserveFn)
             const nowIso = clock?.iso8?.() || ''
-            const due = (await allDocsOf(msg, stores.docs))
+            // CS10 停用(capture.standards.sameContent:false)者不判同一內容,段落雜湊無處可用:不補算、不寫入(件數皆為 0;與兩個落 raw 入口同一判準)
+            const docs = use.sameContent === false ? [] : await allDocsOf(msg, stores.docs)
+            const due = docs
                 .filter((d) => d.status === 'noted' && !Array.isArray(d.paraKeys) && !d.paraKeysNoText)
                 .sort((a, b) => cmp(String(a.notedAt || ''), String(b.notedAt || '')) || cmp(String(a.id), String(b.id)))
             let filled = 0

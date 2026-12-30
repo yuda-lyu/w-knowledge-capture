@@ -15,6 +15,8 @@
 //   ≤0 為已無時間、小數取整);各次嘗試之逾時由調度層以之封頂,使遞補不致侵入保留。
 // 【不傳 minAttemptMs】席位之 minAttemptMs 照舊由 spec 交調度層(core/ai/adapter 之 minAttemptOf);改交調度層之 minAttemptMs 會蓋過席位值,
 //   遞補鏈之預算為各條目逾時之和,續派門檻等於條目逾時時第二家永不開工。呼叫端自給之 minAttemptMs 原樣轉交(包裝不增不刪)。
+// 【席位可另給】鏈內續派門檻取本次之 callOpt.spec 之 minAttemptMs;呼叫端之 call 不收 spec 者(如下游覆寫之 AI 呼叫)改於建立包裝時給 opt.seat——只用於算門檻,不轉交。
+// 【放行之回調】opt.onSend 於確定送出、呼叫 call 之前同步呼叫一次(進門被拒者不呼叫):計實際送出之次數用。它拋出之錯誤同步往外拋,該次不送出。
 // 【不得為 async】進門不足回 Promise.resolve(…),否則直接回傳 call(…) 之回傳值——呼叫端有依「同步拋出即不呼叫下一席」之契約者
 //   (如判定小組之執行器),包成 async 會把同步拋出變成 rejected promise。
 // 【gate】只需 shouldStop(ms) 與 remainingMs():w-data-pipeline 之 reserveOf 與本套件之 stageReserveGateOf 皆合(保留 0 時兩者之語意差異另案)。
@@ -23,6 +25,7 @@ import isfun from 'wsemi/src/isfun.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import castBudgetMs from 'w-dispatch-ai/src/castBudgetMs.mjs'
 import { isParamObj } from '../util/paramObj.mjs'
+import { given } from '../util/values.mjs'
 
 /** 鏈內續派之最低所需(毫秒):席位未給 minAttemptMs 時,扣保留之剩餘不少於此數才續派遞補 */
 export const AI_CHAIN_STEP_MS = 60_000
@@ -83,9 +86,11 @@ function callerStops(fn) {
  * @param {Object} gate 輸入扣保留之閘 { shouldStop(ms):Boolean, remainingMs():Number }(w-data-pipeline 之 reserveOf 或 stageReserveGateOf 之產物)
  * @param {Object} opt 輸入設定物件
  * @param {Number} opt.firstMs 輸入段之開工門檻毫秒數(非負有限數;captureCallMsOf 之值,0＝未保留)
+ * @param {Object} [opt.seat] 輸入席位(取 minAttemptMs 算鏈內續派門檻;本次之 callOpt.spec 有給者以其為準;不轉交 call)
+ * @param {Function} [opt.onSend] 輸入 () => void,確定送出時呼叫一次(檔頭【放行之回調】)
  * @returns {Function} 回傳 (prompt, check, callOpt?) => call 之回傳值(進門不足時為 Promise,resolve 進門即中止之結果);
  *   callOpt 之 startMs(正數)為本次之進門門檻(與 firstMs 取小;不轉交 call),budgetMs 與剩餘取小、shouldStop 併入鏈內判停,其餘鍵原樣轉交
- * @throws {Error} call 非函數、gate 缺 shouldStop／remainingMs、opt.firstMs 非非負有限數時同步拋出
+ * @throws {Error} call 非函數、gate 缺 shouldStop／remainingMs、opt.firstMs 非非負有限數、opt.seat 給了而非物件、opt.onSend 給了而非函數時同步拋出
  * @example
  * let left = 220000
  * let gate = { shouldStop: (ms) => left < ms, remainingMs: () => left }
@@ -107,6 +112,13 @@ export function reservedAiCallOf(call, gate, opt) {
     if (!(typeof firstMs === 'number' && Number.isFinite(firstMs) && firstMs >= 0)) {
         throw new Error('invalid opt.firstMs: must be a non-negative finite number')
     }
+    const { seat, onSend } = opt
+    if (given(seat) && !isParamObj(seat)) {
+        throw new Error('invalid opt.seat: must be an object')
+    }
+    if (given(onSend) && !isfun(onSend)) {
+        throw new Error('invalid opt.onSend: must be a function')
+    }
 
     return (prompt, check, callOpt) => {
         const { startMs, ...rest } = isParamObj(callOpt) ? callOpt : {}
@@ -114,10 +126,11 @@ export function reservedAiCallOf(call, gate, opt) {
         const own = startMsOf(startMs)
         const enterMs = own > 0 ? Math.min(own, firstMs) : firstMs
         if (gate.shouldStop(enterMs)) return Promise.resolve(abortedResult())
-        const stepMs = aiChainStepMsOf(enterMs, rest.spec)
+        const stepMs = aiChainStepMsOf(enterMs, rest.spec ?? seat)
         const cap = castBudgetMs(rest.budgetMs)
         const left = gate.remainingMs()
         const userStop = rest.shouldStop
+        if (isfun(onSend)) onSend()
         return call(prompt, check, {
             ...rest,
             budgetMs: cap === null ? left : Math.min(cap, left),

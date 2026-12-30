@@ -159,6 +159,8 @@ export async function admitFeedItems(items, o) {
 
 /**
  * 新入庫之記錄若與既有文件為同一內容 → 改 skip(duplicate);其餘加入索引(同輪後到者亦可比對)。
+ * 同一批內彼此為同一內容者留先者、其後各份改 skip:索引首次建立時已讀到整批,尚未判定之各筆先一律不當錨(判為非重複後才當),
+ *   否則先者以後者為據、後者又以先者為據,互指為重複而一份都不留。
  * 判定與正文落盤同一函數(contentIndex.matchSameContent):網址正準代稱;入庫即有素材之記錄(status raw,如 grid 摘要)另算段落雜湊比對
  * 並寫入 paraKeys(檢定標準 CS10 全部入口;段落少者依共享門檻自然不比)
  *
@@ -184,12 +186,13 @@ export async function markSameContent(ctx, recs) {
     // capture.standards.sameContent:false → 不判(零件庫用法之選項;補全文之兩個落 raw 入口同一判準)
     if (ctx.deps.settings?.capture?.standards?.sameContent === false) return 0
     const idx = await contentIndexOf(docs)
+    for (const rec of recs) idx.add({ id: rec.id, status: 'new' })
     let n = 0
     for (const rec of recs) {
         const material = rec.status === 'raw' ? String(rec.text || '') : null
         const same = matchSameContent(idx, { id: rec.id, urls: [rec.url], text: material })
         if (!same.hit) {
-            idx.add(same.paraKeys ? { ...rec, paraKeys: same.paraKeys } : rec)
+            idx.add({ ...rec, status: rec.status ?? 'raw', ...(same.paraKeys ? { paraKeys: same.paraKeys } : {}) })
             if (same.paraKeys) {
                 await docs.patch(rec.id, { paraKeys: same.paraKeys })
                 rec.paraKeys = same.paraKeys

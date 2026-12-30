@@ -116,7 +116,7 @@ export const mwCullSources = (opt = {}) => {
             const nowIso = clock.iso8()
             const since = new Map((await stores.sources.select()).filter((s) => s.windowFrom).map((s) => [s.id, s.windowFrom]))
             const judged = judgeFromDocs(await stores.docs.select(), { since })
-            await cullZeroYieldSources(stores.sources, (s) => judged[s.id], {
+            await cullZeroYieldSources(stores.sources, (s) => (Object.hasOwn(judged, s.id) ? judged[s.id] : undefined), {
                 minJudged: ownMinJudged ?? sp.cullMinJudged,
                 nowIso,
                 log: ctx.log,

@@ -26,6 +26,39 @@ import { isParamObj } from '../core/util/paramObj.mjs'
 // 而它們永遠不可能產出知識——寧可濾嚴一點,漏掉的下一輪彙整貼文還會再出現。
 const LINK_HOST_DENY = /(^|\.)(google|gstatic|googleusercontent|letsencrypt|w3|gravatar|wordpress|paypal|amazon|apple|microsoft|cloudflare)\.[a-z.]+$/i
 const MIN_LINK_TEXT = 20 // 文章標題普遍長於此;樣板連結(Google Scholar、More、Read)短得多
+// 標籤內之一個屬性(黏著比對):名稱,其後可有值——有無引號、等號前後有無空白皆可,值內可含 > 與另一種引號
+const ATTR_RE = /[\s/]*([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/y
+
+/**
+ * 逐一取出某種標籤與其屬性。以屬性為單位走到標籤結束,不以正則由整個標籤找 `href=`:同一標籤另有 data-href 時會取到它,屬性值含 > 時標籤被提早截斷
+ *
+ * 屬性名稱轉小寫,同名者取先者(同瀏覽器);值還原 HTML 實體——原始碼之 & 多寫成 &amp;,不還原即成錯的網址而另立一筆文件
+ *
+ * @param {String} html 輸入 HTML 字串
+ * @param {String} name 輸入標籤名(英文字母)
+ * @returns {Array} 回傳 [{ attrs:Map(屬性名 → 值;沒有值者為空字串), end:Integer(標籤之 > 之次一位置) }];沒有結束之標籤不列
+ */
+function tagsOf(html, name) {
+    const out = []
+    const open = new RegExp(`<${name}(?=[\\s/>])`, 'gi')
+    for (let m = open.exec(html); m; m = open.exec(html)) {
+        const attrs = new Map()
+        let i = open.lastIndex
+        while (i < html.length && html[i] !== '>') {
+            ATTR_RE.lastIndex = i
+            const a = ATTR_RE.exec(html)
+            if (a) {
+                const key = a[1].toLowerCase()
+                if (!attrs.has(key)) attrs.set(key, decodeEntities(a[2] ?? a[3] ?? a[4] ?? ''))
+            }
+            i = a ? ATTR_RE.lastIndex : i + 1 // 標籤結尾前之空白與斜線、孤立之等號
+        }
+        if (i >= html.length) break
+        open.lastIndex = i + 1
+        out.push({ attrs, end: i + 1 })
+    }
+    return out
+}
 
 /**
  * 從 HTML 取出對外連結(彙整轉錄用)。
@@ -52,10 +85,18 @@ export function extractLinks(html, baseUrl) {
         host = new URL(baseUrl).hostname.replace(/^www\./, '')
     }
     catch { /* 無法解析就不做同站過濾 */ }
-    for (const m of String(html).matchAll(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
-        let href = m[1]
+    const s = String(html)
+    const close = /<\/a\s*>/gi
+    let done = 0 // 前一個連結結束之位置:其內之標籤不另計
+    for (const { attrs, end } of tagsOf(s, 'a')) {
+        let href = attrs.get('href')
+        if (!href || end < done) continue
+        close.lastIndex = end
+        const m = close.exec(s)
+        if (!m) break
+        done = close.lastIndex
         // 連結文字會成為轉錄文件的 title(送 AI 的素材),故須解 HTML 實體
-        const text = decodeEntities(m[2].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
+        const text = decodeEntities(s.slice(end, m.index).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
         try {
             href = new URL(href, baseUrl).toString()
         }
@@ -236,12 +277,10 @@ export async function discoverFeed(siteUrl) {
     const candidates = []
 
     if (r.status === 'success') {
-        const html = r.html
-        const linkRe = /<link[^>]+>/gi
-        for (const tag of html.match(linkRe) || []) {
-            if (!/rel=["']?alternate/i.test(tag)) continue
-            if (!/type=["']?application\/(rss|atom)\+xml/i.test(tag)) continue
-            const href = tag.match(/href=["']([^"']+)["']/i)?.[1]
+        for (const { attrs } of tagsOf(String(r.html || ''), 'link')) {
+            if (!/(^|\s)alternate(\s|$)/i.test(attrs.get('rel') || '')) continue
+            if (!/^\s*application\/(rss|atom)\+xml/i.test(attrs.get('type') || '')) continue
+            const href = attrs.get('href')
             if (href) {
                 try {
                     candidates.push(new URL(href, base).toString())

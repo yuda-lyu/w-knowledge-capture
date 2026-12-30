@@ -34,7 +34,7 @@ const DEAD_BASE = `http://127.0.0.1:${DEAD_PORT}/v1`
 
 
 // ── 假伺服器:依請求之 model 決定情境(「情境~延遲毫秒」)──
-const SCENES = {
+const REPLIES = {
     ops: '{"ops":[{"op":"add","text":"a"}]}',
     ops2: '{"ops":[{"op":"add","text":"b"},{"op":"confirm","id":"C1"}]}',
     plain: '這不是 JSON',
@@ -72,20 +72,20 @@ function handler(req, res) {
                 return
             }
             res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ id: 'fake', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: SCENES[scene] ?? SCENES.plain }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }))
+            res.end(JSON.stringify({ id: 'fake', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: REPLIES[scene] ?? REPLIES.plain }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }))
         }
         catch { /* 連線已被中止 */ }
     })
 }
 
-const rest = (id, model, extra = {}) => ({ id, kind: 'api-openai-compat', baseURL: BASE, model, ...extra })
+const restEntry = (id, model, extra = {}) => ({ id, kind: 'api-openai-compat', baseURL: BASE, model, ...extra })
 const CAT = [
-    rest('w:ops', 'ops'),
-    rest('w:ops2', 'ops2'),
-    rest('w:plain', 'plain'),
-    rest('w:limit', 'limit'),
-    rest('w:own', 'ops', { timeoutMs: 3000 }), // 條目自帶逾時
-    rest('w:slow', 'ops~400', { timeoutMs: 100 }), // 條目自帶逾時短於回應時間
+    restEntry('w:ops', 'ops'),
+    restEntry('w:ops2', 'ops2'),
+    restEntry('w:plain', 'plain'),
+    restEntry('w:limit', 'limit'),
+    restEntry('w:own', 'ops', { timeoutMs: 3000 }), // 條目自帶逾時
+    restEntry('w:slow', 'ops~400', { timeoutMs: 100 }), // 條目自帶逾時短於回應時間
     { id: 'w:dead', kind: 'api-openai-compat', baseURL: DEAD_BASE, model: 'ops' }, // 死埠:連線被拒
     { id: 'agy:x', kind: 'antigravity', model: 'x', exe: 'c:/no-such-dir/no-such-agy.exe', maxPromptChars: 30_000 }, // 條目自帶上限 30,000 字(模擬命令列型轉接器之硬上限;capability 開啟才計);exe 不存在,不呼叫真 CLI
 ]
@@ -261,7 +261,7 @@ describe('unit-ai-adapter-workflow', function() {
             // 前提(上游行為):直接用 dispatchAiWkf 時,逐次選項給了 onEvent 函數即以 { ...共用, ...逐次 } 蓋掉共用之 onEvent——此即本層須串接之原因
             // (值為 undefined 者,w-dispatch-ai 1.0.155 起依「undefined 為未給」保留共用之 onEvent;本層照樣串接,不依賴此點,見上方 r2)
             let layer = 0
-            const raw = dispatchAiWkf({ providers: { 'w:ops': rest('w:ops', 'ops') }, defaults: { onEvent: () => layer++, cwd: TMP } })
+            const raw = dispatchAiWkf({ providers: { 'w:ops': restEntry('w:ops', 'ops') }, defaults: { onEvent: () => layer++, cwd: TMP } })
             await raw.callAi('q', { spec: { use: 'w:ops' }, check: opsCheck, onEvent: () => {} })
             assert.equal(layer, 0, '前提不成立即表示上游已改合併方式,本層之串接可重新評估')
         })
@@ -352,7 +352,7 @@ describe('unit-ai-adapter-workflow', function() {
             assert.deepEqual(ad.seatSpec({ use: 'w:ops', fallback: ['w:ops2', 'w:own'] }), { use: 'w:ops', fallback: ['w:ops2', 'w:own'], timeoutMs: 3000, budgetMs: 9000, minAttemptMs: 1500 }, '②條目自帶 3000 為最大;④門檻＝逾時之一半')
             assert.deepEqual(ad.seatSpec({ use: 'w:ops', fallback: ['w:ops2', 'w:own'] }, 20), { use: 'w:ops', fallback: ['w:ops2'], timeoutMs: 2000, budgetMs: 4000, minAttemptMs: 1000 }, '②預篩剔除 w:own 後於留存者中取大')
             assert.deepEqual(ad.seatSpec({ use: 'w:ops', fallback: ['w:ops2'], timeoutMs: 600 }, 20), { use: 'w:ops', fallback: ['w:ops2'], timeoutMs: 600, budgetMs: 1200, minAttemptMs: 300 }, '①席位逾時優先;預算＝席位逾時×留存數')
-            const bare = createAiAdapter({ ai: {}, workspace: `${TMP}/ws-bare`, env: {}, catalogue: [rest('b:1', 'ops'), rest('b:2', 'ops')], workflow: true })
+            const bare = createAiAdapter({ ai: {}, workspace: `${TMP}/ws-bare`, env: {}, catalogue: [restEntry('b:1', 'ops'), restEntry('b:2', 'ops')], workflow: true })
             assert.deepEqual(bare.seatSpec({ use: 'b:1', fallback: ['b:2'] }), { use: 'b:1', fallback: ['b:2'], timeoutMs: 300_000, budgetMs: 600_000 }, '③套件統一預設;④一半 ≥ 20 秒 → 不帶(上游預設)')
             assert.deepEqual(bare.seatSpec({ use: 'b:1', timeoutMs: 40_000 }), { use: 'b:1', fallback: [], timeoutMs: 40_000, budgetMs: 40_000 }, '④40 秒之一半恰 20 秒 → 不帶')
             assert.deepEqual(bare.seatSpec({ use: 'b:1', timeoutMs: 20_000 }).minAttemptMs, 10_000, '④恰 20 秒 → 門檻 10 秒(否則末家開工時剩餘因開銷略低於 20 秒而不開工)')
@@ -361,11 +361,11 @@ describe('unit-ai-adapter-workflow', function() {
         it('④之由來(真上游實跑):逾時 5 秒而未給 minAttemptMs 之席位——經工作流之 callAi 與 callJson 皆確實送出並成交(上游預設之 20 秒門檻高於預算時,此前一次都不送出、每次皆 budget exhausted)', async () => {
             const ad = mk({ workflow: true })
             const n0 = hits.length
-            const { use, fallback, ...rest } = ad.seatSpec({ use: 'w:ops', timeoutMs: 5000 })
-            assert.equal(rest.minAttemptMs, 2500, '前提:門檻＝席位逾時之一半')
+            const { use, fallback, ...restEntry } = ad.seatSpec({ use: 'w:ops', timeoutMs: 5000 })
+            assert.equal(restEntry.minAttemptMs, 2500, '前提:門檻＝席位逾時之一半')
             // 各重複 5 次:門檻若貼近單次逾時,開工時之剩餘因毫秒級之開銷而時過時不過(間歇失敗)
             for (let i = 0; i < 5; i++) {
-                const viaWkf = await ad.getWkf().callAi('q', { spec: { use, fallback }, ...rest, check: opsCheck, acceptTruncated: false })
+                const viaWkf = await ad.getWkf().callAi('q', { spec: { use, fallback }, ...restEntry, check: opsCheck, acceptTruncated: false })
                 assert.equal(viaWkf.ok, true, JSON.stringify({ i, error: viaWkf.error, errorType: viaWkf.errorType }))
                 const viaJson = await ad.callJson('q', opsCheckJson, { spec: { use: 'w:ops', timeoutMs: 5000 } })
                 assert.equal(viaJson.ok, true, JSON.stringify({ i, errors: viaJson.errors }))

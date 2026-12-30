@@ -246,10 +246,14 @@ export function scriptProblems(text) {
 
 /**
  * 非本篇文字之片段:`[[連結]]`(他篇 id)與網址——正體之檢查不計、修正(toTwKeepLinks)不轉,同一定義
- *   (檢查與修正若定義不同,含此類片段之內容永遠「不合格而修不了」)
+ *   (檢查與修正若定義不同,含此類片段之內容永遠「不合格而修不了」)。
+ *
+ * 網址遇空白、全形標點即止。中文常不隔空白而緊接網址,路徑又可含未編碼之中文,兩者以緊鄰之字元分辨:緊接於網址之分隔字元(`/ = # - _ +`)之後者,
+ *   或其後又接網址之分隔字元與英數字者(如「2026年報告.pdf」),為網址之一部分,自該處至網址結束皆不檢不轉;緊接於英數字之後者為本篇文字。
+ *   分不出者(以 `/` 結尾之網址後緊接中文)當成網址:漏檢一處,勝於把網址改成另一個。
  * @type {RegExp}
  */
-export const FOREIGN_SPAN_RE = /\[\[[^\]\n]*\]\]|https?:\/\/[^\s)>\]」）]+/g
+export const FOREIGN_SPAN_RE = /\[\[[^\]\n]*\]\]|https?:\/\/[\w.~:/?#@!$&'(*+,;=%-]*(?:(?:(?<=[/=#_+-])|(?=[^\p{ASCII}\s\p{P}\p{S}\p{C}]+[/.=_&%-][\w%]))[^\p{ASCII}\s\p{P}\p{S}\p{C}][\w.~:/?#@!$&'(*+,;=%\p{L}\p{N}\p{M}-]*)?/gu
 
 /**
  * 去除非本篇文字之片段(以空白代之,保留前後文之分隔)
@@ -257,8 +261,11 @@ export const FOREIGN_SPAN_RE = /\[\[[^\]\n]*\]\]|https?:\/\/[^\s)>\]」）]+/g
  * @param {*} text 輸入文字
  * @returns {String} 回傳去除後之文字
  * @example
- * console.log(withoutForeignSpans('见 [[简体-slug]] 与 https://x.com/数据'))
- * // => '见   与  '
+ * console.log(withoutForeignSpans('见 [[简体-slug]] 与 https://x.com/a?b=1之后'))
+ * // => 见   与  之后
+ *
+ * console.log(withoutForeignSpans('见 https://x.com/数据，之后'))
+ * // => 见  ，之后
  */
 export function withoutForeignSpans(text) {
     return String(text ?? '').replace(FOREIGN_SPAN_RE, ' ')
@@ -290,7 +297,7 @@ export function isTw(text) {
  * @returns {String} 回傳修正後文字(本就合格者原樣回傳)
  * @example
  * console.log(toTw('之后的平台占比'))
- * // => '之後的平台占比'
+ * // => 之後的平台占比
  */
 export function toTw(text) {
     let s = String(text ?? '')
@@ -317,8 +324,11 @@ export function cnToTw(text) {
  * @param {*} text 輸入文字
  * @returns {String} 回傳修正後文字
  * @example
- * console.log(toTwKeepLinks('见 [[简体-slug]] 与 https://x.com/数据 之后'))
- * // => '見 [[简体-slug]] 與 https://x.com/数据 之後'
+ * console.log(toTwKeepLinks('见 [[简体-slug]] 与 https://x.com/a?b=1之后'))
+ * // => 見 [[简体-slug]] 與 https://x.com/a?b=1之後
+ *
+ * console.log(toTwKeepLinks('见 https://x.com/数据，之后'))
+ * // => 見 https://x.com/数据，之後
  */
 export function toTwKeepLinks(text) {
     const s = String(text ?? '')

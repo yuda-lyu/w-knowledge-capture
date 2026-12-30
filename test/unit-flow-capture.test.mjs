@@ -19,7 +19,7 @@
 //   A9  瀏覽器救回:JS 渲染頁 → curl 只見空殼 → 分流 render → 子行程 CLI 以真瀏覽器無頭渲染 → raw、textFrom browser:playwright-headless
 //   A12 健全閘 placeholder:curl 見「Please enable JavaScript…」佔位文(≥300 字)→ 轉瀏覽器 → 渲染後之正文 → raw
 //   A13 健全閘 paywall:訂閱牆預告 → 一輪即 dead(lastReason paywall),不進瀏覽器
-//   A14 健全閘 mojibake:ISO-8859-1 頁被 curl 以 UTF-8 解碼成亂碼 → 轉瀏覽器 → Chrome 依 charset 正確解碼 → raw
+//   A14 健全閘 mojibake:未宣告編碼之 ISO-8859-1 頁被 curl 以 UTF-8 解碼成亂碼 → 轉瀏覽器 → Chrome 依內容推測編碼而解對 → raw;有宣告者 curl 即解對,不進瀏覽器
 //   A11 兩佇列:capture.browser.perRun 1、兩篇可救 → 一篇瀏覽、一篇延後(fetcher=browser、fetchTries 不變)、同輪新件照常;下一輪延後件經瀏覽器佇列
 //       (跨輪階梯前置 curl)救回
 //   A15 格式雜訊:文章連結回 API 之 JSON 原文 → 健全閘 format-noise → 轉瀏覽器仍為 JSON → 不落 raw
@@ -332,11 +332,19 @@ describe('unit-flow-capture', function() {
             })
         })
 
-        it('A14 健全閘 mojibake:ISO-8859-1 頁被 curl 解成亂碼 → 轉瀏覽器 → 瀏覽器依 charset 正確解碼 → raw', async () => {
+        it('A14 健全閘 mojibake:未宣告編碼之 ISO-8859-1 頁被 curl 解成亂碼 → 轉瀏覽器 → 瀏覽器依內容推測而解對 → raw', async () => {
             await withStores(flow, async (stores) => {
                 const d = await docAt('/mj')(stores)
-                // 規則:stores/contentGate 之亂碼判準(U+FFFD 個數與每千字)→ 分流 charset → 瀏覽器依 meta charset 解碼
+                // 規則:stores/contentGate 之亂碼判準(U+FFFD 個數與每千字)→ 分流 charset → 瀏覽器
                 assert.deepEqual([d.status, d.textFrom], ['raw', 'browser:playwright-headless'], d.lastError || '')
+                assert.ok(d.text.includes(LATIN1_WORD) && !d.text.includes('�'), `正確解碼：${d.text.slice(0, 80)}`)
+            })
+        })
+
+        it('A14 對照:宣告 ISO-8859-1 之頁由 curl 依宣告解碼 → 直接 raw,不佔瀏覽器名額', async () => {
+            await withStores(flow, async (stores) => {
+                const d = await docAt('/l1')(stores)
+                assert.deepEqual([d.status, d.textFrom, d.fetchTries], ['raw', 'article', 1], d.lastError || '')
                 assert.ok(d.text.includes(LATIN1_WORD) && !d.text.includes('�'), `正確解碼：${d.text.slice(0, 80)}`)
             })
         })

@@ -239,8 +239,9 @@ export async function auditCaptureStandards(deps, opt = {}) {
                 add(f.id, result('CS12', STATUS.NA, SCRIPT_NA_DETAIL), [[CS12_HOLD_OBJECT, f.id]])
                 continue
             }
-            // 網址(站點線索)不計——與正體之修正同一定義(FOREIGN_SPAN_RE);站點線索入庫時本不轉(core/stores/frontierPolicy)
-            const pr = script.problems(withoutForeignSpans(f.value))
+            // 站點線索之值即網址(可含未編碼之中文路徑),整個不計:改字即指向另一頁;入庫時本不轉(core/stores/frontierPolicy)。其餘線索值內之網址段亦不計,
+            //   與正體之修正同一定義(FOREIGN_SPAN_RE)
+            const pr = f.type === 'site' ? { count: 0 } : script.problems(withoutForeignSpans(f.value))
             add(f.id, pr.count ? result('CS12', STATUS.VIOLATION, `線索「${f.value}」`) : result('CS12', STATUS.PASS), [[CS12_HOLD_OBJECT, f.id]])
         }
     }

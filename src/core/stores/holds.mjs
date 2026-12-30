@@ -11,12 +11,16 @@
 //   省略偏移與只給日期者)——期限不合者逾期清單不列,寫入端不擋即成永不逾期之靜默遺漏。
 // 【存量處置之待判】holdStockUnfixable(修不了者登錄使用者待判;已未結或已豁免者不重登;先記帳列再寫登錄——登錄失敗亦有帳可查:連鎖斷言報「未登錄」、
 //   回退對無登錄者為空操作)、closeStockHold(已不再違反之未結登錄結案;先記結案列再結案)、
-//   rollbackStockHold(回退登錄列:只動同一登錄——未結且登錄時刻＝帳列之時刻;有登錄前之記錄者寫回、無者結案;其後之裁示、他次登錄或已結案者不動)、
+//   rollbackStockHold(回退登錄列:只動同一登錄〔見【同一登錄之辨認】〕;有登錄前之記錄者寫回、無者結案;其後之裁示、他次登錄或已結案者不動)、
 //   reopenStockHold(回退結案列:仍為該次所結者復原為結案前之登錄)、stockHoldProblems(連鎖斷言:登錄列已登錄、結案列已結案且登錄在)——
 //   各工作之存量處置同用;帳列由呼叫端之寫帳函數記(登錄列 { object:'hold', id:鍵, stds, before:{ hold:登錄前之記錄｜null }, hold:鍵 }——
 //   登錄身分為帳列之時刻〔登錄或重開之 since＝該時刻〕;結案列 { object:'hold-resolved', id:鍵, stds, before:{ hold:結案前之登錄 }, hold:鍵 })。
 // 【形狀】{ id, object, oid, std, status:'open'|'resolved'|'waived', reason, next, owner, deadline, since, at, tries, ctx(登錄當時之版本等),
-//   retryRequestedAt?, resolvedAt?, how?, waivedAt?, waivedBy?, ruling? };值皆字串／整數(集合 patch 為深合併,不放陣列)。
+//   retryRequestedAt?, resolvedAt?, how?, waivedAt?, waivedBy?, ruling?, history?(重開前各段之處置) };本模組一律以 replace 寫整筆
+//   (集合之 patch 只取代給了之欄,刪不了鍵)。
+// 【同一登錄之辨認】(isHoldOfRow)時刻不足以辨認:同一次套用之各列時刻相同,同一時刻登錄、結案、又重開者,先前之登錄列與現在之登錄時刻亦相同。
+//   故另比登錄序號——第幾次登錄＝history 之段數(每次重開加一);帳列以其所記之登錄前(結案列為結案前)之記錄推得當時之序號。
+//   回退(rollbackStockHold、reopenStockHold)與中斷之列之判定(core/stores/stockRun)同用。
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
@@ -389,8 +393,31 @@ export async function closeStockHold(store, key, std, o = {}) {
     return true
 }
 
+/** 登錄序號:第幾次登錄(檔頭【同一登錄之辨認】) */
+const roundOf = (h) => (Array.isArray(h?.history) ? h.history.length : 0)
+
 /**
- * 存量處置之回退(登錄列;回退＝撤銷該次登錄):只動同一登錄——未結且登錄時刻(since)＝帳列之時刻;有登錄前之記錄(帳列 before.hold;
+ * 登錄之現況是否仍為某帳列所登錄或所結者(檔頭【同一登錄之辨認】)
+ *
+ * @param {Object|null} cur 輸入登錄之現值(null＝無此登錄)
+ * @param {Object} r 輸入帳列(取 at、object、before.hold;object 為 'hold-resolved' 者為結案列,其餘為登錄列)
+ * @returns {Boolean} 回傳是否仍為該次所登錄(未結)或所結(已結案)者;帳列未記 before 者只比狀態與時刻
+ * @example
+ * const row = { at: 'T1', object: 'hold', id: 'k', before: { hold: null } }
+ * console.log(isHoldOfRow({ status: 'open', since: 'T1' }, row), isHoldOfRow({ status: 'open', since: 'T1', history: [{ status: 'resolved' }] }, row))
+ * // => true false
+ */
+export function isHoldOfRow(cur, r) {
+    const closing = r?.object === 'hold-resolved'
+    if (!isobj(cur) || cur.status !== (closing ? 'resolved' : 'open') || s(closing ? cur.resolvedAt : cur.since) !== s(r?.at)) return false
+    if (!isobj(r.before)) return true
+    const was = r.before.hold
+    // 結案不改序號;登錄列為重開已結案者時,序號為其前一次加一,沒有登錄前之記錄者即第一次
+    return roundOf(cur) === (isobj(was) ? roundOf(was) + (closing ? 0 : 1) : 0)
+}
+
+/**
+ * 存量處置之回退(登錄列;回退＝撤銷該次登錄):只動同一登錄(isHoldOfRow)——未結、登錄時刻(since)＝帳列之時刻且為同一次登錄;有登錄前之記錄(帳列 before.hold;
  *   該次登錄重開了已結案者)→ 寫回之,無 → 結案(存量處置回退)。其後之裁示(豁免)、他次登錄(since 不同)或已結案者不動(不是該次登錄之效果)
  *
  * @param {Object} store 輸入 holds 集合(缺 → 拋錯)
@@ -414,14 +441,14 @@ export async function rollbackStockHold(store, r, at) {
     if (!isfun(store?.get) || !isfun(store?.replace)) throw new Error('未開 holds 集合，待判未結案')
     const key = s(r?.hold || r?.id)
     const cur = await store.get(key)
-    if (cur?.status !== 'open' || s(cur.since) !== s(r?.at)) return false
+    if (!isHoldOfRow(cur, { ...r, object: 'hold' })) return false
     if (isobj(r?.before?.hold)) await store.replace(JSON.parse(JSON.stringify(r.before.hold)))
     else await resolveHold(store, key, { at, how: '存量處置回退' })
     return true
 }
 
 /**
- * 存量處置之回退(結案列):登錄仍為該次所結者(已結案且結案時刻＝帳列之 at)復原為結案前之登錄;其後已被重開或豁免者不動
+ * 存量處置之回退(結案列):登錄仍為該次所結者(isHoldOfRow:已結案、結案時刻＝帳列之 at 且為同一次登錄)復原為結案前之登錄;其後已被重開或豁免者不動
  *
  * @param {Object} store 輸入 holds 集合(缺 → 拋錯)
  * @param {Object} r 輸入結案列
@@ -444,7 +471,7 @@ export async function reopenStockHold(store, r) {
     if (!isfun(store?.get) || !isfun(store?.replace)) throw new Error('未開 holds 集合，待判未處置')
     const key = s(r?.hold || r?.id)
     const cur = await store.get(key)
-    if (cur?.status !== 'resolved' || cur.resolvedAt !== r?.at || !isobj(r?.before?.hold)) return false
+    if (!isobj(r?.before?.hold) || !isHoldOfRow(cur, { ...r, object: 'hold-resolved' })) return false
     await store.replace(JSON.parse(JSON.stringify(r.before.hold)))
     return true
 }
@@ -471,6 +498,22 @@ export async function stockHoldProblems(store, r) {
 }
 
 export default {
-    HOLD_STATUSES, HOLD_OWNERS, holdKey, putHold, resolveHold, waiveHold, requestRetry, listHolds, overdueHolds,
-    retryRequestedOf, pipelineDueOf, holdDeadlineOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems,
+    HOLD_STATUSES,
+    HOLD_OWNERS,
+    holdKey,
+    putHold,
+    resolveHold,
+    waiveHold,
+    requestRetry,
+    listHolds,
+    overdueHolds,
+    retryRequestedOf,
+    pipelineDueOf,
+    holdDeadlineOf,
+    holdStockUnfixable,
+    closeStockHold,
+    isHoldOfRow,
+    rollbackStockHold,
+    reopenStockHold,
+    stockHoldProblems,
 }

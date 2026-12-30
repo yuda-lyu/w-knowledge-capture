@@ -43,7 +43,7 @@ const BASE = `http://127.0.0.1:${PORT}/v1`
 
 
 // ── 假伺服器之情境(以 model 選取):content 與 finish_reason ──
-const SCENES = {
+const REPLIES = {
     s1: { fr: 'length', content: '[{"index":1,"v":"a"},{"index":2,"v":"b"},{"index":3,"v":"c' }, // 2 項完整＋1 項半截
     s0: { fr: 'length', content: '[{"index":1,"v":"a"},{"index":2,"v":"b"},{"index":3,"v":"c"}]\n\n補充說明:以上三項皆依原文整理,其中第二項之' }, // JSON 完整,截在其後說明
     s2: { fr: 'length', content: '[{"index":1,"v":"a' }, // 0 項完整
@@ -117,7 +117,7 @@ function handler(req, res) {
                     return
                 }
                 res.writeHead(200, { 'Content-Type': 'application/json' })
-                res.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: p.body === 'json' ? SCENES.ok.content : SCENES.plain.content }, finish_reason: 'stop' }] }))
+                res.end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: p.body === 'json' ? REPLIES.ok.content : REPLIES.plain.content }, finish_reason: 'stop' }] }))
                 return
             }
             if (key.startsWith('dead')) {
@@ -135,7 +135,7 @@ function handler(req, res) {
                 res.end(model === 'sl500' ? 'You\'ve hit your session limit · resets 10:30am (Asia/Taipei)' : 'internal error')
                 return
             }
-            const sc = SCENES[model] || SCENES.plain
+            const sc = REPLIES[model] || REPLIES.plain
             const usage = { prompt_tokens: 10, completion_tokens: 5, ...(sc.reasoning ? { completion_tokens_details: { reasoning_tokens: sc.reasoning } } : {}) }
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ id: 'fake', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: sc.content }, finish_reason: sc.fr }], usage }))
@@ -145,32 +145,32 @@ function handler(req, res) {
 }
 
 // ── 供應商條目(安裝方自帶形狀,走 envVar 展開金鑰;以 catalogue 注入,不混入內建目錄)──
-const rest = (id, model, envVar = 'FAKE_ONE', extra = {}) => ({ id, model, kind: 'api-openai-compat', baseURL: BASE, envVar, ...extra })
+const restEntry = (id, model, envVar = 'FAKE_ONE', extra = {}) => ({ id, model, kind: 'api-openai-compat', baseURL: BASE, envVar, ...extra })
 const CAT = [
-    rest('rest:s1', 's1'),
-    rest('rest:s0', 's0'),
-    rest('rest:s2', 's2'),
-    rest('rest:cf', 'cf'),
-    rest('rest:empty', 'empty'),
-    rest('rest:ok', 'ok'),
-    rest('rest:ok2', 'ok'),
-    rest('rest:cut', 'cut'),
-    rest('rest:plain', 'plain'),
-    rest('rest:long', 'long'),
-    rest('rest:plainv', 'plain', 'FAKE_ONE', { validate: 'nonempty' }), // 單把金鑰、條目自帶 validate
-    rest('rest:rl503', 'rl503'),
-    rest('rest:sl500', 'sl500'),
-    rest('rest:x500', 'x500'),
-    rest('rest:dead2', 'ok', 'FAKE_DEAD2'), // 兩把皆死
-    rest('rest:half', 'ok', 'FAKE_HALF'), // 一死一活
-    rest('rest:plan', 'plan', 'FAKE_PLAN'), // 依排程表(兩把 ka、kb)
-    rest('rest:nokey', 'plain', null), // 無金鑰條目(不帶認證標頭;回非 JSON → 驗證失敗)
-    rest('rest:dobj', 'dobj'),
-    rest('rest:dtrunc', 'dtrunc'),
-    rest('rest:dcut', 'dcut'),
-    rest('rest:darr', 'darr'),
+    restEntry('rest:s1', 's1'),
+    restEntry('rest:s0', 's0'),
+    restEntry('rest:s2', 's2'),
+    restEntry('rest:cf', 'cf'),
+    restEntry('rest:empty', 'empty'),
+    restEntry('rest:ok', 'ok'),
+    restEntry('rest:ok2', 'ok'),
+    restEntry('rest:cut', 'cut'),
+    restEntry('rest:plain', 'plain'),
+    restEntry('rest:long', 'long'),
+    restEntry('rest:plainv', 'plain', 'FAKE_ONE', { validate: 'nonempty' }), // 單把金鑰、條目自帶 validate
+    restEntry('rest:rl503', 'rl503'),
+    restEntry('rest:sl500', 'sl500'),
+    restEntry('rest:x500', 'x500'),
+    restEntry('rest:dead2', 'ok', 'FAKE_DEAD2'), // 兩把皆死
+    restEntry('rest:half', 'ok', 'FAKE_HALF'), // 一死一活
+    restEntry('rest:plan', 'plan', 'FAKE_PLAN'), // 依排程表(兩把 ka、kb)
+    restEntry('rest:nokey', 'plain', null), // 無金鑰條目(不帶認證標頭;回非 JSON → 驗證失敗)
+    restEntry('rest:dobj', 'dobj'),
+    restEntry('rest:dtrunc', 'dtrunc'),
+    restEntry('rest:dcut', 'dcut'),
+    restEntry('rest:darr', 'darr'),
 ]
-const ENV = { FAKE_ONE: 'k1', FAKE_DEAD2: 'deadA, deadB,', FAKE_HALF: 'deadX,liveY', FAKE_PLAN: 'ka,kb' }
+const KEY_ENVS = { FAKE_ONE: 'k1', FAKE_DEAD2: 'deadA, deadB,', FAKE_HALF: 'deadX,liveY', FAKE_PLAN: 'ka,kb' }
 
 // 非空陣列才合格(調度層只認 === true;回字串＝不合格原因)
 const check = (d) => (Array.isArray(d) && d.length > 0 ? true : '須為非空陣列')
@@ -189,7 +189,7 @@ let seq = 0
 const mk = (o = {}, aiExtra = {}) => createAiAdapter({
     ai: { ...AI_DEFAULT, ...aiExtra },
     workspace: `${TMP}/ws-${++seq}`,
-    env: ENV,
+    env: KEY_ENVS,
     catalogue: CAT,
     ...o,
 })
@@ -303,7 +303,7 @@ describe('unit-ai-adapter-ext', function() {
         })
 
         it('抓取之總組裝路徑:resolveSettings 之產物(機制鍵皆預設)建出之調度層與未擴充前同形——無 health、validateSeats 無警告', () => {
-            const ad = createAiAdapter({ ai: resolveSettings({}).ai, workspace: `${TMP}/ws-asm`, env: ENV, catalogue: CAT })
+            const ad = createAiAdapter({ ai: resolveSettings({}).ai, workspace: `${TMP}/ws-asm`, env: KEY_ENVS, catalogue: CAT })
             assert.deepEqual(Object.keys(ad).sort(), ['aiUsageToday', 'available', 'callJson', 'chainFor', 'drainStats', 'recordCall', 'validateSeats'])
             assert.deepEqual(ad.validateSeats({ s: { use: 'rest:ok', fallback: ['rest:plain'] } }), { ok: true, warnings: [] })
         })
@@ -402,13 +402,13 @@ describe('unit-ai-adapter-ext', function() {
         })
 
         it('逾長失敗帶 oversize:true(呼叫端據此分辨,不比對字樣);其他失敗不帶', async () => {
-            const ad = mk({ capability: true, catalogue: [...CAT, rest('rest:tiny', 'ok', 'FAKE_ONE', { maxPromptChars: 10 })] })
+            const ad = mk({ capability: true, catalogue: [...CAT, restEntry('rest:tiny', 'ok', 'FAKE_ONE', { maxPromptChars: 10 })] })
             const r = await ad.callJson('x'.repeat(50), check, { spec: { use: 'rest:tiny' } })
             assert.deepEqual([r.ok, r.attempts, r.oversize], [false, 0, true])
             assert.match(r.error, /超過本席位全部條目之上限/)
             const r2 = await ad.callJson('q', check, { spec: { use: 'rest:plain' } })
             assert.equal('oversize' in r2, false)
-            const lifted = mk({ capability: true, catalogue: [...CAT, rest('rest:tiny', 'ok', 'FAKE_ONE', { maxPromptChars: 10 })] }, { providerLimits: { 'rest:tiny': 0 } })
+            const lifted = mk({ capability: true, catalogue: [...CAT, restEntry('rest:tiny', 'ok', 'FAKE_ONE', { maxPromptChars: 10 })] }, { providerLimits: { 'rest:tiny': 0 } })
             assert.equal((await lifted.callJson('x'.repeat(50), check, { spec: { use: 'rest:tiny' } })).ok, true, 'ai.providerLimits 給 0 即解除該條目之固有上限')
         })
     })
@@ -567,13 +567,13 @@ describe('unit-ai-adapter-ext', function() {
         it('開啟時:派送後失敗附最後一次失敗嘗試之 stdout 前 120 字;未送出即失敗(提示詞不合、席位無法解析、預算不足)為空字串;成功不附', async () => {
             const ai = mk({ preview: true })
             const r = await ai.callJson('q', check, { spec: { use: 'rest:plain' } })
-            assert.equal(r.preview, SCENES.plain.content)
+            assert.equal(r.preview, REPLIES.plain.content)
             const long = await ai.callJson('q', check, { spec: { use: 'rest:long' } })
-            assert.deepEqual([long.preview, long.preview.length], [SCENES.long.content.slice(0, 120), 120])
+            assert.deepEqual([long.preview, long.preview.length], [REPLIES.long.content.slice(0, 120), 120])
             const chain = await ai.callJson('q', check, { spec: { use: 'rest:long', fallback: ['rest:dobj'] } })
-            assert.equal(chain.preview, SCENES.dobj.content.slice(0, 120), '遞補鏈:預覽為最後一次失敗嘗試者')
+            assert.equal(chain.preview, REPLIES.dobj.content.slice(0, 120), '遞補鏈:預覽為最後一次失敗嘗試者')
             const tr = await mk({ preview: true, acceptTruncated: true }).callJson('q', check, { spec: { use: 'rest:s2' } })
-            assert.equal(tr.preview, SCENES.s2.content, '截斷內容被拒收:預覽為被拒之回覆')
+            assert.equal(tr.preview, REPLIES.s2.content, '截斷內容被拒收:預覽為被拒之回覆')
             const early = await ai.callJson('', check, { spec: { use: 'rest:ok' } })
             const noSeat = await ai.callJson('q', check, { spec: { use: 'nope:x' } })
             const budget = await ai.callJson('q', check, { spec: { use: 'rest:ok' }, budgetMs: 1 })

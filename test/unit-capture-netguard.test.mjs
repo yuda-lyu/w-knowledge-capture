@@ -87,6 +87,31 @@ describe('unit-capture-netguard', function() {
             assert.equal(n, 3, '並發共用一次探測')
         })
 
+        it('較慢之端點尚未回覆者不重發:每次詢問只重探已有結果之端點;落定(含失敗、拋錯)之後才再探', async () => {
+            const count = { fast: 0, slow: 0 }
+            const waiting = []
+            const probe = (u) => {
+                if (u.includes('fast')) {
+                    count.fast++
+                    return { reachable: true, httpCode: 200 }
+                }
+                count.slow++
+                return new Promise((resolve, reject) => waiting.push({ resolve, reject }))
+            }
+            const g = createNetGuard({ urls: ['https://fast.test', 'https://slow.test'], ttlMs: 0, probe })
+            for (let i = 0; i < 20; i++) assert.equal((await g.check()).up, true)
+            assert.deepEqual([count.fast, count.slow, waiting.length], [20, 1, 1], '同時只有一個未落定之請求')
+            waiting[0].resolve({ reachable: false })
+            await new Promise((resolve) => setImmediate(resolve))
+            await g.check()
+            assert.equal(count.slow, 2, '落定後再探')
+            waiting[1].reject(new Error('斷線'))
+            await new Promise((resolve) => setImmediate(resolve))
+            await g.check()
+            assert.equal(count.slow, 3, '拋錯者亦然')
+            for (const w of waiting) w.resolve({ reachable: false })
+        })
+
         it('探測失敗之說明為一行可讀原因:不夾 curl 指令字串與換行(否則 WARN 斷成兩行且看不出原因);真探測器對本機未監聽埠亦然', async () => {
             const curlMsg = 'Command failed: curl -s -L --compressed --max-time 3 --write-out \n%{http_code}\n%{url_effective} http://127.0.0.1:8830\n'
             assert.equal(probeFailText({ status: 'error', reason: 'curl-error', message: curlMsg }), '連線失敗（curl-error）')
@@ -101,6 +126,9 @@ describe('unit-capture-netguard', function() {
             const g = createNetGuard({ urls: ['https://a.test'], probe: async () => ({ reachable: false, message: '第一行\n第二行' }) })
             await g.check()
             assert.equal(g.describe(), 'a.test：不通（第一行 第二行）', '替身回多行訊息亦壓成一行')
+            const bare = createNetGuard({ urls: ['https://a.test'], probe: async () => ({ reachable: false }) })
+            await bare.check()
+            assert.equal(bare.describe(), 'a.test：不通（連線失敗）', '未附原因者用固定字樣')
             const real = createNetGuard({ urls: [DEAD_BASE], timeoutMs: 3000 })
             assert.equal((await real.check()).up, false)
             assert.equal(real.describe(), '127.0.0.1：不通（連線失敗（curl-error））')
@@ -169,11 +197,12 @@ describe('unit-capture-netguard', function() {
         const env = (rows, outcomes, netGuard) => {
             const docs = memStore(rows)
             const calls = []
-            const article = { id: 'article', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch: async (d) => {
+            const fetch = async (d) => {
                 calls.push(d.id)
                 return outcomes[d.id] || { ok: true, text: LONG('正常正文') }
-            } }
-            const deps = { stores: { docs }, registry: { resolve: () => article, label: () => 'x' }, seen: { idOf: () => 'zz' }, settings: S(CAP), clock, dirs: { tmp: TMP }, netGuard }
+            }
+            const articleFetcher = { id: 'article', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch }
+            const deps = { stores: { docs }, registry: { resolve: () => articleFetcher, label: () => 'x' }, seen: { idOf: () => 'zz' }, settings: S(CAP), clock, dirs: { tmp: TMP }, netGuard }
             const log = recLog()
             return { docs, calls, log, run: () => stageDetailFetch({}).run({ deps, log }) }
         }

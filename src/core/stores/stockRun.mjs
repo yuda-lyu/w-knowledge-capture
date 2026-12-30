@@ -1,11 +1,14 @@
-// stockRun.mjs — 存量處置之一次套用:先記帳列、再寫集合;寫入未生效者作廢,中斷者於再執行時接續(內部小件,不列入主入口)
+// stockRun.mjs — 存量處置之一次套用:先記帳列、再寫集合;寫入未生效者作廢,中斷者於再執行時接續(四套件之存量處置同一份)
 //
+// 【兩層】stockRunOf 為套用之骨架(標記檔＋帶序號之寫列＋作廢＋接續);只需標記檔者(如回退後補交通知)用其底層 openRunOf。
+
 // 【先記後寫】帳列先於集合之寫入(core/stores/stockLedger 檔頭【先記後寫之作廢列與 seq】):帳寫不進即不寫集合,故集合之每一處改動皆有帳可回退。
 //   帳列已記而集合未變者附作廢列(voided)——該列不再列於帳;集合已變而其後之步驟(回讀)失敗者帳列照留,列為未完,再執行時接續。
-// 【標記檔】<處置帳>.<名>-apply.json:第一次記帳前建立,正常結束而沒有未完之列即刪除,有者只留那些列;行程中止者整份留下。處置帳記的是「寫過什麼」,
+// 【標記檔】stockRunOf 者為 <處置帳>.<名>-apply.json:第一次記帳前建立,正常結束而沒有未完之列即刪除,有者只留那些列;行程中止者整份留下。處置帳記的是「寫過什麼」,
 //   看不出某次執行有沒有做完、結果有沒有交給呼叫端:沒有標記檔,中止前已寫之件於再執行時只見「已合格」,呼叫端永遠不知道它被處置過
 //   (其筆記亦無人處置)。刪除或收窄失敗不算錯:下次多接續一遍(各步皆可重複)、結果多交一次,不會少交。壞檔即拋(不得當成沒有未完之執行)。
-//   未給處置帳者沒有標記檔,亦無從接續。
+//   未給處置帳者沒有標記檔,亦無從接續。形狀 { ats:[中止之執行之時刻], rows:[未完之帳列之鍵] }。
+//   標記檔所記之列在帳上找不到者(兩檔之一被改動或換成另一本帳),stockRunOf 以 lost 回報其數:照續即漏做該列其後之各步,由呼叫端決定停下與否。
 // 【中斷之列之判定】(valueStateOf、holdStateOf)以現值比帳列之 before／after:done 已為處置後;partial 只寫了一部分;unwritten 仍為處置前;changed 其後已由
 //   他處改動,或記錄已不在——不動,帳列照留(回退時報衝突)。
 
@@ -13,9 +16,12 @@ import fs from 'fs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import { dropBom } from '../util/blankChars.mjs'
 import { errText } from '../util/errText.mjs'
 import { writeFileAtomic } from '../util/fileIo.mjs'
 import { strOf as s, sameValue } from '../util/values.mjs'
+import { readJsonlRows } from '../util/jsonl.mjs'
+import { isHoldOfRow } from './holds.mjs'
 import { stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf } from './stockLedger.mjs'
 
 /**
@@ -56,7 +62,7 @@ export function valueStateOf(cur, row) {
 }
 
 /**
- * 待判列(登錄列 hold、結案列 hold-resolved)之現況(檔頭【中斷之列之判定】)
+ * 待判列(登錄列 hold、結案列 hold-resolved)之現況(檔頭【中斷之列之判定】;是否仍為該次者取 core/stores/holds 之 isHoldOfRow)
  *
  * @param {Object|null} cur 輸入登錄之現值(null＝無此登錄)
  * @param {Object} row 輸入帳列(取 at、object、before.hold)
@@ -67,7 +73,7 @@ export function valueStateOf(cur, row) {
  * // => done unwritten changed
  */
 export function holdStateOf(cur, row) {
-    if (row.object === 'hold-resolved' ? cur?.status === 'resolved' && cur.resolvedAt === row.at : cur?.status === 'open' && cur.since === row.at) return 'done'
+    if (isHoldOfRow(cur, row)) return 'done'
     return sameValue(cur ?? null, row.before?.hold ?? null) ? 'unwritten' : 'changed'
 }
 
@@ -75,20 +81,68 @@ export function holdStateOf(cur, row) {
  * 讀標記檔(檔頭【標記檔】)
  *
  * @param {String} file 輸入標記檔路徑(空字串＝沒有)
- * @returns {Object} 回傳 { ats:Array(中止之執行之時刻), rows:Array(未完之帳列之鍵), exists:Boolean }
+ * @returns {Object} 回傳 { ats:Array, rows:Array, exists:Boolean }
  * @throws {Error} 存在而讀不到或無法解析時拋出
  */
 function readMark(file) {
     const none = { ats: [], rows: [], exists: false }
     if (!file) return none
     try {
-        const v = JSON.parse(fs.readFileSync(file, 'utf8'))
+        const v = JSON.parse(dropBom(fs.readFileSync(file, 'utf8')))
         if (!isobj(v) || !isarr(v.ats) || !isarr(v.rows)) throw new Error('形狀不符')
         return { ats: v.ats, rows: v.rows, exists: true }
     }
     catch (e) {
         if (e?.code === 'ENOENT') return none
         throw new Error(`未完之存量處置之標記檔讀不到或無法解析（${file}）：${errText(e)}`)
+    }
+}
+
+/**
+ * 讀標記檔並開一次執行(檔頭【標記檔】):只管標記檔,不記帳
+ *
+ * @param {String} file 輸入標記檔路徑(空字串＝不用標記檔:begin、end 皆不作用)
+ * @param {String} at 輸入本次執行之時刻
+ * @returns {Object} 回傳 { ats:Array(中止之執行之時刻), rows:Array(未完之帳列之鍵;rowKeyOf), begin:()=>void(第一次寫入前呼叫;重複呼叫只寫一次,失敗即拋),
+ *   end:(rows)=>void(正常結束;rows 為仍未完之帳列之鍵,沒有者刪除標記檔) }
+ * @throws {Error} 標記檔存在而讀不到或無法解析時拋出
+ * @example
+ * import fs from 'fs'
+ * fs.mkdirSync('./state', { recursive: true })
+ * const file = './state/demo-mark.json'
+ * fs.rmSync(file, { force: true }) //先清掉舊檔,範例可重複執行
+ * openRunOf(file, 'T1').begin() // 開始寫入後中止:沒有呼叫 end
+ * const run = openRunOf(file, 'T2')
+ * console.log(run.ats, run.rows)
+ * // => [ 'T1' ] []
+ * run.end([])
+ * console.log(fs.existsSync(file))
+ * // => false
+ */
+export function openRunOf(file, at) {
+    const prior = readMark(file)
+    let exists = prior.exists
+    let begun = false
+    const save = (ats, rows) => writeFileAtomic(file, JSON.stringify({ ats, rows }))
+    return {
+        ats: prior.ats,
+        rows: prior.rows,
+        begin: () => {
+            if (!file || begun) return
+            save([...prior.ats, at], prior.rows)
+            begun = true
+            exists = true
+        },
+        end: (rows) => {
+            if (!exists) return
+            try {
+                if (isarr(rows) && rows.length) save([], rows)
+                else fs.unlinkSync(file)
+            }
+            catch {
+                // 檔頭【標記檔】:留著者下次多接續一遍
+            }
+        },
     }
 }
 
@@ -101,6 +155,7 @@ function readMark(file) {
  * @param {Function} keep 輸入 (列)=>Boolean:本工作之列
  * @returns {Object} 回傳 {
  *   open:Array(前次未完之帳列;依檔內順序),
+ *   lost:Integer(標記檔所記而帳上找不到之列數;已回退、作廢者不算),
  *   rows:Array(本次之帳列:所記者與接續完成者;作廢者不在內),
  *   log:(列)=>列(記一列;失敗即拋,呼叫端不得寫集合),
  *   resumed:(列)=>void(前次之列於本次接續完成),
@@ -110,24 +165,25 @@ function readMark(file) {
  *   end:()=>void(正常結束) }
  * @throws {Error} 標記檔讀不到或無法解析、或處置帳讀不到(非不存在)時拋出(先於任何寫入)
  * @example
- * need test in nodejs.
- *
- * const run = stockRunOf(ledgerFile, 'cs10', at, isCs10Row)
- * const row = run.log({ object: 'doc', id: 'd1', stds: ['CS10'], before, after })
- * // …寫集合、回讀;失敗則 await run.settle(row, stateOf)…
- * run.end()
+ * import fs from 'fs'
+ * const file = './state/demo-ledger.jsonl'
+ * for (const f of [file, `${file}.demo-apply.json`]) fs.rmSync(f, { force: true }) //先清掉舊檔,範例可重複執行
+ * const mine = (r) => r.object === 'doc'
+ * const run = stockRunOf(file, 'demo', '2026-09-01T00:00:00Z', mine)
+ * run.log({ object: 'doc', id: 'd1', before: { status: 'noted' }, after: { status: 'skip' } })
+ * // 此後寫集合、回讀(失敗則 await run.settle(列, 判定)),最後 run.end();於此中止者,再執行時列於 open:
+ * const again = stockRunOf(file, 'demo', '2026-09-02T00:00:00Z', mine)
+ * console.log(again.open.map((r) => r.id), again.lost)
+ * // => [ 'd1' ] 0
  */
 export function stockRunOf(ledgerFile, name, at, keep) {
-    const file = isestr(ledgerFile) ? `${ledgerFile}.${name}-apply.json` : ''
-    const prior = readMark(file)
-    const open = prior.exists
-        ? stockLedgerRowsOf(ledgerFile, { allowBad: true, keep }).filter((r) => prior.ats.includes(r.at) || prior.rows.includes(rowKeyOf(r)))
+    const mark = openRunOf(isestr(ledgerFile) ? `${ledgerFile}.${name}-apply.json` : '', at)
+    const open = mark.ats.length || mark.rows.length
+        ? stockLedgerRowsOf(ledgerFile, { allowBad: true, keep }).filter((r) => mark.ats.includes(r.at) || mark.rows.includes(rowKeyOf(r)))
         : []
+    const known = new Set(mark.rows.length ? readJsonlRows(ledgerFile).filter((r) => !r.rollbackOf).map(rowKeyOf) : [])
     const w = stockLedgerWriter(ledgerFile, at, { seq: true })
     const left = new Set()
-    let begun = false
-    let exists = prior.exists
-    const save = (ats, rows) => writeFileAtomic(file, JSON.stringify({ ats, rows }))
     const drop = (row, why) => {
         appendRollbackRow(ledgerFile, row, at, { voided: why })
         const i = w.rows.indexOf(row)
@@ -138,13 +194,10 @@ export function stockRunOf(ledgerFile, name, at, keep) {
     }
     return {
         open,
+        lost: mark.rows.filter((k) => !known.has(k)).length,
         rows: w.rows,
         log: (row) => {
-            if (file && !begun) {
-                save([...prior.ats, at], prior.rows)
-                begun = true
-                exists = true
-            }
+            mark.begin()
             return w.log(row)
         },
         resumed: (row) => {
@@ -161,16 +214,7 @@ export function stockRunOf(ledgerFile, name, at, keep) {
             }
             keepOpen(row)
         },
-        end: () => {
-            if (!exists) return
-            try {
-                if (left.size) save([], [...left])
-                else fs.unlinkSync(file)
-            }
-            catch {
-                // 檔頭【標記檔】:留著者下次多接續一遍
-            }
-        },
+        end: () => mark.end([...left]),
     }
 }
 
@@ -187,4 +231,4 @@ export function holdOidOf(key) {
     return s(key).split(':').slice(1, -1).join(':')
 }
 
-export default { rowKeyOf, valueStateOf, holdStateOf, stockRunOf, holdOidOf }
+export default { rowKeyOf, valueStateOf, holdStateOf, openRunOf, stockRunOf, holdOidOf }

@@ -21,6 +21,7 @@ import { runBrowserLadder } from '../src/fetchers/browserLadder.mjs'
 import { runBrowserCli, createBrowserRound, ladderTimeoutMs, createBrowserFetcher, BROWSER_CLI } from '../src/fetchers/browserFetcher.mjs'
 import { extractLinks } from '../src/fetchers/articleParse.mjs'
 import { stageDetailFetch } from '../src/stages/detailFetchStage.mjs'
+import { stageListFetch } from '../src/stages/listFetchStage.mjs'
 import { stageDocMaintain } from '../src/stages/docMaintainStage.mjs'
 import { judgeFromDocs } from '../src/stages/collectHelpers.mjs'
 import { deadMatcher } from '../src/ops/reviveDocs.mjs'
@@ -39,8 +40,7 @@ const LATIN1_MOJI = 'Ã©'
 /** 段落(≥ 60 字)產生器:段落雜湊測試用 */
 const PARA = (s) => `${s}之量化研究段落內容說明，`.repeat(6)
 /**
- * 深合併語意之集合替身:與正式集合(w-data-pipeline openCollection.patch → w-orm-lmdb save 之 lodash merge)同一語意——陣列逐位置合併
- * (memStore 之 patch 為 Object.assign 整欄取代,測不出殘留舊尾)
+ * 逐層合併之集合替身:陣列逐位置合併(正式集合與 memStore 之 patch 皆為給了之欄整個取代,測不出殘留舊尾;注入之集合可能如此)
  *
  * @param {Array} rows 輸入初始記錄
  * @returns {Object} 回傳集合
@@ -221,6 +221,29 @@ describe('unit-capture-browser', function() {
             assert.deepEqual(captureCapacityOf(null), { articles: 0, browser: 0, browserOn: false, gridInflowMax: 0, rawInflowMax: 0, rawInflowDesc: 'capture.articles.perRun 0＋瀏覽器名額 capture.browser.perRun 0＋grid 直入上界 0＝capture.areas.perRun×capture.sources.itemsPerSource' })
         })
 
+        it('captureCapacityOf:每來源不截斷(itemsPerSource 0)時 grid 直入與 raw 進料上界為不限,說明字樣寫明;每輪不取網格者仍為 0', () => {
+            const cap = (areas, items) => ({ articles: { perRun: 90 }, browser: { perRun: 12 }, areas: { perRun: areas }, sources: { itemsPerSource: items } })
+            const c = captureCapacityOf(cap(4, 0))
+            assert.deepEqual([c.articles, c.browser, c.gridInflowMax, c.rawInflowMax], [90, 12, Infinity, Infinity])
+            assert.equal(c.rawInflowDesc, 'capture.articles.perRun 90＋瀏覽器名額 capture.browser.perRun 12＋grid 直入上界 不限（capture.sources.itemsPerSource 為 0）＝capture.areas.perRun×capture.sources.itemsPerSource')
+            assert.deepEqual([captureCapacityOf(cap(0, 0)).gridInflowMax, captureCapacityOf(cap(0, 0)).rawInflowMax], [0, 102])
+        })
+
+        it('captureCapacityOf:o.stageOpts 給了之名額優先於設定(含 0),說明字樣指出其來處;未給、null 者取設定', () => {
+            const cap = { articles: { perRun: 90 }, browser: { perRun: 12 }, areas: { perRun: 4 }, sources: { itemsPerSource: 8 } }
+            const c = captureCapacityOf(cap, { stageOpts: { listFetch: { gridPerRun: 2, itemsPerSource: 50 }, detailFetch: { articlesPerRun: 10 } } })
+            assert.deepEqual([c.articles, c.gridInflowMax, c.rawInflowMax], [10, 100, 122])
+            assert.equal(c.rawInflowDesc, 'stageOpts.detailFetch.articlesPerRun 10＋瀏覽器名額 capture.browser.perRun 12＋grid 直入上界 100＝stageOpts.listFetch.gridPerRun×stageOpts.listFetch.itemsPerSource')
+            assert.equal(captureCapacityOf(cap, { stageOpts: { listFetch: { itemsPerSource: 0 } } }).rawInflowMax, Infinity)
+            assert.equal(captureCapacityOf(cap, { stageOpts: { listFetch: { gridPerRun: 0 } } }).gridInflowMax, 0)
+            for (const o of [undefined, null, {}, { stageOpts: null }, { stageOpts: { listFetch: null, detailFetch: { articlesPerRun: null } } }]) assert.deepEqual(captureCapacityOf(cap, o), captureCapacityOf(cap))
+            // 所讀之鍵即子階段工廠所收之鍵(工廠對給了而無效者拋錯):鍵名不同者,覆寫了而容量照舊
+            for (const [stage, make, key] of [['detailFetch', stageDetailFetch, 'articlesPerRun'], ['listFetch', stageListFetch, 'gridPerRun'], ['listFetch', stageListFetch, 'itemsPerSource']]) {
+                assert.throws(() => make({ [key]: 'x' }), new RegExp(`invalid opt\\.${key}`))
+                assert.notEqual(captureCapacityOf(cap, { stageOpts: { [stage]: { [key]: 7 } } }).rawInflowMax, captureCapacityOf(cap).rawInflowMax, key)
+            }
+        })
+
         it('refetchSkipOf(依取得方式排除之方法):article → [curl]、browser:<方法> → [該方法];grid 摘要／feed／adapter／自訂抓取器／未知 → null(不換法重抓)', () => {
             assert.deepEqual(refetchSkipOf({ textFrom: 'article' }), ['curl'])
             assert.deepEqual(refetchSkipOf({ textFrom: 'browser:playwright-headless' }), ['playwright'])
@@ -308,8 +331,8 @@ describe('unit-capture-browser', function() {
             const r = g.assess({ text: tcf })
             assert.equal(r.kind, 'placeholder')
             assert.match(r.hit, /^同意聲明樣板/)
-            const article = `We use cookies; see our cookie settings or click Accept all. ${LONG('Momentum strategies earn premia across asset classes').repeat(4)}`
-            assert.equal(g.assess({ text: article }).ok, true, '只有 2 種標記(Accept all、cookie settings)之正常文章不判')
+            const articleHtmlText = `We use cookies; see our cookie settings or click Accept all. ${LONG('Momentum strategies earn premia across asset classes').repeat(4)}`
+            assert.equal(g.assess({ text: articleHtmlText }).ok, true, '只有 2 種標記(Accept all、cookie settings)之正常文章不判')
             assert.equal(CONSENT_MARKERS_DEFAULT.length >= 7, true)
         })
 
@@ -329,8 +352,8 @@ describe('unit-capture-browser', function() {
 
         it('格式雜訊:XML／RSS 原文、JSON 原文、字面標籤密度(feed 雙重跳脫)、逾合理上限 → format-noise;程式碼／公式／表格多之正常頁不判;adapter 內容亦判且分流 final', () => {
             const g = createContentGate({ minTextChars: 300 })
-            const rss = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Feed</title>${'<item><title>Momentum strategy notes</title><link>https://e.com/a</link><description>Backtest of momentum with costs</description></item>'.repeat(8)}</channel></rss>`
-            assert.equal(g.assess({ text: rss }).kind, 'format-noise')
+            const rssXml = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Feed</title>${'<item><title>Momentum strategy notes</title><link>https://e.com/a</link><description>Backtest of momentum with costs</description></item>'.repeat(8)}</channel></rss>`
+            assert.equal(g.assess({ text: rssXml }).kind, 'format-noise')
             const json = `{"data":[${Array.from({ length: 30 }, (_, i) => `{"id":${i},"title":"Factor ${i}","score":0.${i},"tags":["a","b"]}`).join(',')}],"meta":{"count":30,"page":1}}`
             assert.equal(g.assess({ text: json }).kind, 'format-noise')
             const escaped = `${'<p>Momentum portfolios earn premia across markets &amp; asset classes, but crash in rebounds.</p> '.repeat(12)}`
@@ -348,11 +371,11 @@ describe('unit-capture-browser', function() {
         })
 
         it('dedupeText:完全相同之段落／行(≥40 字)只留首次;短行不動;單行長牆以句去重;非重複內容一字不動', () => {
-            const para = '動量因子在十二減一月之形成期下有顯著之超額報酬，但於市場反轉時會出現劇烈回撤，須以波動度縮放控制風險。'
-            assert.ok(para.length >= 40)
-            const r = dedupeText([para, '短行', '短行', para, '其他不重複之段落內容足夠長，用以確認其一字不動地被保留下來。'].join('\n'))
-            assert.equal(r.text, [para, '短行', '短行', '其他不重複之段落內容足夠長，用以確認其一字不動地被保留下來。'].join('\n'))
-            assert.equal(r.removed, para.length + 1)
+            const paraText = '動量因子在十二減一月之形成期下有顯著之超額報酬，但於市場反轉時會出現劇烈回撤，須以波動度縮放控制風險。'
+            assert.ok(paraText.length >= 40)
+            const r = dedupeText([paraText, '短行', '短行', paraText, '其他不重複之段落內容足夠長，用以確認其一字不動地被保留下來。'].join('\n'))
+            assert.equal(r.text, [paraText, '短行', '短行', '其他不重複之段落內容足夠長，用以確認其一字不動地被保留下來。'].join('\n'))
+            assert.equal(r.removed, paraText.length + 1)
             const sent = 'The momentum factor earns a premium in most markets over long samples. '
             const wall = `${sent}${'Unique sentence number one about volatility scaling and turnover costs. '}${sent}${'x'.repeat(2000)}`
             const w = dedupeText(wall)
@@ -786,7 +809,7 @@ describe('unit-capture-browser', function() {
             browser: { perRun: 1, maxMs: 600000, navTimeoutMs: 20000, camofox: { enabled: true, port: 19417 } },
         }
         const doc = (id, extra = {}) => ({ id, status: 'new', title: `文章 ${id}`, url: `https://site.example/${id}`, fetchTries: 0, sourceTier: 2, collectedAt: `2026-09-0${id.length}`, ...extra })
-        /** 環境:article 抓取器依網址回傳預設之結果;browser 抓取器以注入之 runCli 執行;opt.store 可換集合替身(如深合併語意) */
+        /** 環境:article 抓取器依網址回傳預設之結果;browser 抓取器以注入之 runCli 執行;opt.store 可換集合替身(如逐層合併者) */
         function env(rows, outcomes, opt = {}) {
             const docs = (opt.store || memStore)(rows)
             const cliCalls = []
@@ -796,9 +819,9 @@ describe('unit-capture-browser', function() {
                 cliCalls.push({ url, steps: opts.steps })
                 return (opt.cli || (() => ({ status: 'success', content: LONG('瀏覽器取得之正文'), title: 'B', method: 'playwright-headless', envBroken: [], steps: [{ step: opts.steps[0], ok: true }] })))(url, opts)
             }
-            const article = { id: 'article', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch: async (d) => outcomes[d.id] || { ok: true, text: LONG('正常正文') } }
+            const articleFetcher = { id: 'article', retries: 0, retryDelayMs: 0, timeoutMs: 1000, fetch: async (d) => outcomes[d.id] || { ok: true, text: LONG('正常正文') } }
             const browser = createBrowserFetcher({ runCli })
-            const registry = { resolve: (role, d) => (d.fetcher === 'browser' ? browser : article), label: () => 'x' }
+            const registry = { resolve: (role, d) => (d.fetcher === 'browser' ? browser : articleFetcher), label: () => 'x' }
             const seen = { idOf: (u) => (String(u).includes('/dup-target') ? 'dupT' : 'zz-unknown') }
             const deps = { stores: { docs }, registry, seen, settings: resolveSettings({ capture: deepMerge(CAP, opt.cap) }), clock, dirs: { tmp: TMP } }
             const logger = recLog()
@@ -897,8 +920,8 @@ describe('unit-capture-browser', function() {
             assert.ok(e.logger.lines.some((l) => /^INFO 全文\[文章 fd\] feed 內文與既有文件同一內容（段落重疊 4／4，文件 old），記 skip（未進 AI）$/.test(l)), e.logger.lines.join('\n'))
         })
 
-        it('落盤寫段落雜湊前清除既有陣列(集合之 patch 為深合併——因素材問題而重抓之文件帶有前次 paraKeys,新陣列較短時殘留舊尾,會使同一內容索引誤配)', async () => {
-            // 對照:深合併集合不先清即殘留舊尾(證明替身確為正式集合之語意)
+        it('落盤寫段落雜湊前清除既有陣列(注入之集合可能逐位置合併陣列——因素材問題而重抓之文件帶有前次 paraKeys,新陣列較短時殘留舊尾,會使同一內容索引誤配)', async () => {
+            // 對照:此替身不先清即殘留舊尾
             const s = mergeStore([{ id: 'z', paraKeys: ['a', 'b', 'c'] }])
             await s.patch('z', { paraKeys: ['x'] })
             assert.deepEqual((await s.get('z')).paraKeys, ['x', 'b', 'c'])
@@ -1029,8 +1052,8 @@ describe('unit-capture-browser', function() {
 
         it('格式雜訊(JSON 原文)→ 同輪升級瀏覽器;去重在截斷之前:落庫正文已去重、記 dedupedChars、fullLength 為原長', async () => {
             const json = `{"data":[${Array.from({ length: 30 }, (_, i) => `{"id":${i},"title":"Factor ${i}"}`).join(',')}]}`
-            const para = '動量因子在十二減一月之形成期下有顯著之超額報酬，但於市場反轉時會出現劇烈回撤，須以波動度縮放控制風險。'
-            const dupPage = `${LONG('獨有內容甲')}\n${Array(30).fill(para).join('\n')}\n${LONG('獨有內容乙')}`
+            const paraText = '動量因子在十二減一月之形成期下有顯著之超額報酬，但於市場反轉時會出現劇烈回撤，須以波動度縮放控制風險。'
+            const dupPage = `${LONG('獨有內容甲')}\n${Array(30).fill(paraText).join('\n')}\n${LONG('獨有內容乙')}`
             const e = env([doc('fn'), doc('dp')], { fn: { ok: true, text: json }, dp: { ok: true, text: dupPage } }, { cap: { browser: { perRun: 3 }, articles: { maxTextChars: 2000 } } })
             const r = await e.run()
             const fn = await e.docs.get('fn')
@@ -1038,9 +1061,9 @@ describe('unit-capture-browser', function() {
             assert.equal(r.detail.gate['format-noise'], 1)
             const dp = await e.docs.get('dp')
             assert.equal(dp.fullLength, dupPage.length, '原長為去重前')
-            assert.equal(dp.dedupedChars, (para.length + 1) * 29)
+            assert.equal(dp.dedupedChars, (paraText.length + 1) * 29)
             assert.ok(dp.text.includes('獨有內容乙') || dp.textLength === 2000, '去重後才截斷:乙段得以進入 2,000 字窗(或已達上限)')
-            assert.equal(dp.text.split(para).length - 1, 1)
+            assert.equal(dp.text.split(paraText).length - 1, 1)
         })
 
         it('重抓後無重複段落 → dedupedChars 寫回 0(不留前次之去重量;集合 patch 只合併不刪鍵,條件式省鍵會殘留)', async () => {

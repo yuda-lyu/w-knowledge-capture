@@ -6,7 +6,8 @@
 // 【磁碟動作】改寫 node:fs 預設匯出之同步方法;被測程式與自有套件皆以預設匯入取用者才攔得到(以具名匯入取用者不在內)。只計 root 之下之路徑,
 //   故模組載入、測試執行器之讀寫不計。以檔案描述子為參數者(readSync、writeSync、closeSync)不計,只計開檔。existsSync 於 throw 時回 false(真實之
 //   existsSync 查不到狀態即回 false,不拋)。
-// 【集合】deepStore 之 patch 為深合併(陣列依索引合併)、replace 為整筆取代,同正式之集合;select、get 回複本。
+// 【集合】deepStore 之 patch 為逐層合併(陣列依索引合併)、replace 為整筆取代;select、get 回複本。正式集合之 patch 是給了之欄整個取代——此處刻意較嚴:
+//   以 patch 寫物件或陣列而指望舊內容消失者,在此會留下殘值而使測試轉紅。
 // 【逐格掃描】sweepFaults:一次做完者為基準;每一個 k × 每一種失敗 ×（同一計畫再執行｜重新預演再執行｜以帳回退）各一格,各格自全新之環境開始。
 
 import fs from 'node:fs'
@@ -27,7 +28,7 @@ export class KilledError extends Error {
 const clone = (v) => (v === undefined ? undefined : structuredClone(v))
 
 /**
- * 深合併之記憶體集合(同正式集合:patch 深合併、id 不存在則插入;replace 整筆取代)
+ * 逐層合併之記憶體集合(patch 逐層合併〔較正式集合嚴,見檔頭【集合】〕、id 不存在則插入;replace 整筆取代)
  *
  * @param {Array} [rows=[]] 輸入初始記錄
  * @returns {Object} 回傳集合物件;dump() 回全部記錄之複本(依 id 序;不計動作)

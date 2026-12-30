@@ -40,7 +40,7 @@ import { strictReader, funOf } from './captureOptions.mjs'
 import { errText } from './util/errText.mjs'
 import { promptSigText, promptSigsProblem } from './prompts.mjs'
 import { expandDirs } from './dirs.mjs'
-import { buildRunSummary, writeRunSummary, writeRunStart } from './ops/runSummary.mjs'
+import { buildRunSummary, writeRunSummary, writeRunStart, runSeqOf } from './ops/runSummary.mjs'
 import { createAiAdapter } from './ai/adapter.mjs'
 import { isParamObj } from './util/paramObj.mjs'
 
@@ -996,6 +996,28 @@ export function createRoundRunner(p) {
     }
 
     /**
+     * 同一秒開工之第 2 輪起,日誌改寫入帶序號之檔(core/ops/runSummary 檔頭):預設工廠之檔名只有 stamp,兩輪會混寫同一檔。
+     *   須於第一行寫出之前呼叫;自訂工廠(無 open 或檔名非「stamp-名稱.log」)不動,改檔失敗即沿用原檔並回 false
+     *
+     * @param {Object} log 輸入當輪日誌
+     * @param {String} stamp 輸入本輪 stamp
+     * @param {String} seq 輸入序號段('-2' 等;第一輪為空字串)
+     * @returns {Boolean} 回傳是否無誤(不需改檔者為 true)
+     */
+    const splitLogFile = (log, stamp, seq) => {
+        if (!seq || !isfun(log.open) || !isestr(log.file)) return true
+        const { name, dir } = path.parse(log.file)
+        if (!name.startsWith(`${stamp}-`)) return true
+        try {
+            log.open(stamp, path.basename(dir), `${seq.slice(1)}-${name.slice(stamp.length + 1)}`)
+            return true
+        }
+        catch {
+            return false
+        }
+    }
+
+    /**
      * 本輪各段:於各段之 when 與 run 被呼叫時,先把本輪 stamp 掛到該段收到之 ctx(ctx.stamp;與 run.json 之 stamp 同一值)——
      *   產出鏈(core/ops/provenance 之 makeProduced)取之。不改原階段物件(跨輪重用)、不改各段之簽名與回報;
      *   this 與管線傳入之其餘引數(如 run 之 { signal },逾時即中止)照原階段呼叫方式傳入;非物件或無 run 函數者原樣交給管線(由管線的契約檢查照舊報錯)。
@@ -1078,7 +1100,6 @@ export function createRoundRunner(p) {
         const log = mkLog()
         roundLog?.enter?.(log)
         try {
-            for (const w of startupWarnings) log.warn(`啟動期檢核：${w}`)
             // 本輪時間戳:與日誌檔名同一 stamp(自訂日誌工廠無 now 者取開工時刻);開工標記與執行摘要共用
             const stamp = /^\d{14}$/.test(String(log.now || '')) ? log.now : clock.stamp8()
             // 開工標記:本輪上限之宣告先落地(limitMin＝本輪宣告之上限,見 core/runtime:排程上限,否則由明給之預算推回;皆無為 null);失敗只留 warn
@@ -1087,7 +1108,11 @@ export function createRoundRunner(p) {
                 stamp,
                 start: { pid: process.pid, startedAt: clock.iso8(), limitMin: limitMin ?? scheduleLimitMin ?? null, scheduleLimitMin: scheduleLimitMin ?? null, deadlineMs, lockStaleMs },
             })
+            // 同一秒已有他輪開工:本輪之日誌與摘要隨開工標記帶序號(先於本輪之第一行日誌)
+            const logSplit = splitLogFile(log, stamp, runSeqOf(startFile, stamp))
+            for (const w of startupWarnings) log.warn(`啟動期檢核：${w}`)
             if (!startFile) log.warn?.('開工標記（run.start.json）寫入失敗——外部巡檢對本輪退用其他判界來源')
+            if (!logSplit) log.warn?.('同一秒已有另一輪開工，本輪無法另開日誌檔——兩輪之日誌同在一檔')
             const stores = openStores()
             const closer = createStoreCloser(stores, log)
             let report
@@ -1130,7 +1155,7 @@ export function createRoundRunner(p) {
                 //   AI 實績(drainStats)為「取走並歸零」,只由 buildRunSummary 取一次(落 ai.callStats),日誌由此轉記
                 const summary = buildRunSummary({ report, startedAt, endedAt: clock.iso8(), deadlineMs, ai, stamp, standards })
                 if (summary.ai?.callStats && summary.ai.callStats !== '無呼叫') log.info(`AI 實績：${summary.ai.callStats}`)
-                const file = writeRunSummary({ dir: dirs.log, stamp, summary })
+                const file = writeRunSummary({ dir: dirs.log, stamp, summary, startFile })
                 if (!file) log.warn?.('執行摘要（run.json）寫入失敗')
                 report.summaryFile = file
 

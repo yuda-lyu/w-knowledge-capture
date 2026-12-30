@@ -2,9 +2,9 @@
 //
 // 【為何需要】w-fetch-web 之成功門檻為解析後 50 字(constants MIN_CONTENT),內容契約未宣告時更只要 1 字
 //   (w-data-pipeline itemContract normalizeContent);實測曾有 159 篇 JS 提示／付費牆／佔位樣板頁以「成功」落 raw,
-//   進入下游(預篩、摘要)才被判非知識——額度與材料皆浪費。另 curl 一律以 UTF-8 解碼(fetchWebByCurl),
-//   GBK／Big5 頁成亂碼(重抓實測 U+FFFD 每千字 457～746),亂碼素材曾產出帶詳細數字之筆記(捏造風險)。
-// 【各類處置不同】too-short／placeholder／format-noise → 轉瀏覽器(渲染可救);mojibake → 轉瀏覽器(依 charset 解碼可救);
+//   進入下游(預篩、摘要)才被判非知識——額度與材料皆浪費。另 curl 依頁面宣告之編碼解碼(fetchWebByCurl),
+//   沒有宣告或宣告不實之 GBK／Big5 頁成亂碼(重抓實測 U+FFFD 每千字 457～746),亂碼素材曾產出帶詳細數字之筆記(捏造風險)。
+// 【各類處置不同】too-short／placeholder／format-noise → 轉瀏覽器(渲染可救);mojibake → 轉瀏覽器(瀏覽器會依內容推測編碼,可救);
 //   paywall → 終態(瀏覽器無帳號,救不回);not-found(頁面自述找不到,強證據、只看標題與開頭)、soft-404(轉址至站台首頁)→ 終態。
 //   處置由 fetchPolicy 決定,本檔只判類。
 // 【弱樣式一律加內容量閘門】字串樣式是對全世界頁面之猜測:正常長文提到 "enable JavaScript"／"subscribe" 者多的是,

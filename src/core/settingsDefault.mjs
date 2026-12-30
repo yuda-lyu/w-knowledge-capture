@@ -280,6 +280,8 @@ export const SETTING_TYPES = Object.freeze({
     // 逾時(進計時器):逾 2147483647 者計時器無法設定(清單抓取每輪失敗、文章抓取於建構時拋錯、AI 調度改用預設),故於啟動期拒收
     ptimer: { test: (v) => settingInt(v, { use: 'timer', min: 1 }), desc: '正整數（毫秒，至多 2147483647）' },
     p0num: { test: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0, desc: '非負數' },
+    // 連接埠號:逾 65535 者連線與監聽必敗,於用到時才失敗;不回顯所收到之值
+    port: { test: (v) => settingInt(v, { min: 1, max: 65535 }), desc: '連接埠號（1～65535 之整數）', noEcho: true },
     growth: { test: (v) => typeof v === 'number' && Number.isFinite(v) && v >= 1, desc: '≥ 1 之數' },
     ratio: { test: (v) => typeof v === 'number' && v >= 0 && v <= 1, desc: '0～1 之數' },
     bool: { test: (v) => typeof v === 'boolean', desc: '布林值' },
@@ -305,12 +307,18 @@ export const SETTING_TYPES = Object.freeze({
     detectorsOrNull: { test: (v) => v === null || gateDetectorProblems(v).length === 0, desc: '健全閘偵測器陣列（[{ id, kind, test, module?, export?, sig?, adapter? }]）或 null（內建）', why: (v) => (v === null ? '' : gateDetectorProblems(v).join('；')) },
 })
 
-/** ai 段之 schema(調度層對直接給定之 ai 物件亦以此驗 pools／healthStreak／providerLimits／cooldownGrowth／cooldownMaxMs) */
+/** ai 段之 schema(鍵序同 AI_DEFAULT:下游依之迭代;調度層對直接給定之 ai 物件亦以此驗 pools／healthStreak／providerLimits／cooldownGrowth／cooldownMaxMs) */
 export const AI_SCHEMA = {
-    timeoutMs: 'ptimer', maxRetries: 'p0int', cooldownMs: 'p0int', providerTimeouts: 'timeouts', extraProviders: 'objArr',
-    pools: 'pools', healthStreak: 'p0int', providerLimits: 'limits',
+    timeoutMs: 'ptimer',
+    maxRetries: 'p0int',
+    cooldownMs: 'p0int',
     cooldownGrowth: 'growth',
     cooldownMaxMs: 'pint',
+    providerTimeouts: 'timeouts',
+    extraProviders: 'objArr',
+    pools: 'pools',
+    healthStreak: 'p0int',
+    providerLimits: 'limits',
 }
 
 /** capture 段之 schema(與 CAPTURE_DEFAULT 同形) */
@@ -321,7 +329,7 @@ export const CAPTURE_SCHEMA = {
         isAutoSource: 'fn', extraPatchOf: 'fn',
     },
     articles: { perRun: 'p0int', timeoutMs: 'ptimer', maxTextChars: 'pint', archiveText: 'bool', maxTries: 'pint', retryBackoffHours: 'p0num', aggregatorLinksPerDoc: 'p0int', skipTitlePatterns: 'patterns' },
-    browser: { perRun: 'p0int', maxMs: 'p0int', navTimeoutMs: 'ptimer', camofox: { enabled: 'bool', port: 'pint' }, hygiene: 'bool' },
+    browser: { perRun: 'p0int', maxMs: 'p0int', navTimeoutMs: 'ptimer', camofox: { enabled: 'bool', port: 'port' }, hygiene: 'bool' },
     network: { probeUrls: 'strArrOrNull', probeTimeoutMs: 'ptimer' },
     areas: { perRun: 'p0int', maxActive: 'pint', minFreshRate: 'ratio', openAlexFields: 'str', arxivCategories: 'strArr' },
     expand: { perRun: 'p0int', maxPending: 'p0int', arxivCategories: 'strArr' },
@@ -447,11 +455,12 @@ export function seatLabelsFrom(rows) {
 }
 
 /**
- * 席位表之已設席位(設定路徑 → 席位;只列物件者——null＝沿用該工作之主席位或未啟用之空席,不列;各工作之 *SeatsOf 同一份寫法)
+ * 席位表之已設席位(設定路徑 → 席位;未設者——null＝沿用該工作之主席位或未啟用之空席,undefined＝該段未給——不列;各工作之 *SeatsOf 同一份寫法)
  *
  * @param {Array} rows 輸入席位表 [{ path, label, of:(工作段之設定) => 席位 }]
  * @param {*} section 輸入工作段之設定(如 settings.capture;非物件者各列之 of 自行處置)
  * @returns {Object} 回傳 { '<設定路徑>': 席位 }(依表之序)
+ * @throws {Error} 給了而不是合格之席位(seatProblem)時拋出(訊息含設定路徑與不合之處)——略過者,啟動期之席位檢核看不到它,到用時才失敗
  * @example
  * console.log(seatsFrom([{ path: 'a.ai', label: '甲', of: (a) => a?.ai }, { path: 'a.b.ai', label: '乙', of: (a) => a?.b?.ai }], { ai: { use: 'x:y' }, b: { ai: null } }))
  * // => { 'a.ai': { use: 'x:y' } }
@@ -460,7 +469,10 @@ export function seatsFrom(rows, section) {
     const out = {}
     for (const r of isarr(rows) ? rows : []) {
         const seat = r.of(section)
-        if (isParamObj(seat)) out[r.path] = seat
+        if (seat === undefined || seat === null) continue
+        const why = seatProblem(seat)
+        if (why) throw new Error(`settings.${r.path} 不是合格之席位：${why}`)
+        out[r.path] = seat
     }
     return out
 }

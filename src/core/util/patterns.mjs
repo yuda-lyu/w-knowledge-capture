@@ -34,4 +34,18 @@ export function toPatterns(list, name = 'patterns') {
     })
 }
 
-export default { toPatterns }
+/**
+ * 樣式設定之跨行程規格:RegExp 轉為 { p, f }(JSON 序列化會把 RegExp 變成空物件),其餘原樣;收端以 toPatterns 還原
+ *
+ * @param {*} list 輸入樣式陣列；非陣列者原樣回傳
+ * @returns {*} 回傳可寫成 JSON 之樣式陣列（非陣列者原樣）
+ * @example
+ * console.log(JSON.stringify(patternSpecsOf([/abc/i, { p: 'def' }])))
+ * // => [{"p":"abc","f":"i"},{"p":"def"}]
+ */
+export function patternSpecsOf(list) {
+    if (!isarr(list)) return list
+    return list.map((x) => (x instanceof RegExp ? { p: x.source, f: x.flags } : x))
+}
+
+export default { toPatterns, patternSpecsOf }

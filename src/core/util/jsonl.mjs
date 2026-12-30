@@ -1,7 +1,7 @@
 // jsonl.mjs — append-only JSONL 帳之讀寫(唯一一份;本套件與下游各套件之帳——存量處置帳、回溯帳、稽核帳、事件帳、影響帳——皆經此)
 //
 // 【缺檔與壞行分流】缺檔＝空帳;壞行(無法解析或非物件之列——append 中途被砍之半行、手改)略過並逐行回報行號與原因(呼叫端決定略過或拒),
-//   不把壞行當空帳、也不整檔作廢。讀取本身失敗(權限、路徑為目錄等)即拋錯:寫入大概率同樣失敗,不假裝成空帳。
+//   不把壞行當空帳、也不整檔作廢。檔首之 BOM(編輯器存檔所加)去掉後才解析,否則第一列恆為壞行。讀取本身失敗(權限、路徑為目錄等)即拋錯:寫入大概率同樣失敗,不假裝成空帳。
 // 【append 先補尾換行】前次 append 中途被砍留下之半行若無換行,直接續寫會與本列黏成一行——兩列一起變壞行;故檔尾非換行時先補一個換行,
 //   壞的只有那半行、本列完好。目錄於首次寫入時建立。
 
@@ -12,6 +12,7 @@ import isfun from 'wsemi/src/isfun.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import fsAppendLine from 'wsemi/src/fsAppendLine.mjs'
 import { cutAtChar } from './text.mjs'
+import { dropBom } from './blankChars.mjs'
 import { errText } from './errText.mjs'
 import { isParamObj } from './paramObj.mjs'
 
@@ -41,7 +42,7 @@ export function readJsonlRows(file, opt = {}) {
     }
     const onBad = isParamObj(opt) && isfun(opt.onBad) ? opt.onBad : null
     const out = []
-    text.split('\n').forEach((line, i) => {
+    dropBom(text).split('\n').forEach((line, i) => {
         if (!line.trim()) return
         try {
             const r = JSON.parse(line)

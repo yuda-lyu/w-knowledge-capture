@@ -611,8 +611,8 @@ describe('unit-capture-policies', function() {
             assert.equal(same.paraKeys.length, 1)
             assert.deepEqual(st['https://doi.org/10.1/fresh'].paraKeys.length, 1, '新摘要亦記 paraKeys')
             // 規格:new 記錄(無素材,如 rss)只比網址代稱,不寫 paraKeys(落盤時才算)
-            const rss = await ingestFeedItems([{ url: 'https://news.example/x', title: 'rss 項目', description: multi }], { source: { id: 's1', name: 'S', kind: 'rss', tier: 3 }, fetcherId: 'rss', ctx })
-            const x = await docs.get(rss.fresh[0].id)
+            const rssAdded = await ingestFeedItems([{ url: 'https://news.example/x', title: 'rss 項目', description: multi }], { source: { id: 's1', name: 'S', kind: 'rss', tier: 3 }, fetcherId: 'rss', ctx })
+            const x = await docs.get(rssAdded.fresh[0].id)
             assert.deepEqual([x.status, x.paraKeys], ['new', undefined])
         })
 

@@ -79,10 +79,10 @@ export async function reviveDeadDocs(stores, cfg) {
     const dead = await stores.docs.select({ status: 'dead' })
     const targets = dead.filter(match).sort((a, b) => cmp(String(a.deadAt || ''), String(b.deadAt || '')) || cmp(String(a.id), String(b.id)))
     const picks = targets.slice(0, limit)
-    const byClass = {}
+    const byClass = new Map() // 鍵為文件所記之類別或原因(自訂抓取器可給任何字串)
     for (const d of picks) {
         const k = String(d.deadClass || d.lastClass || d.lastReason || 'unclassified')
-        byClass[k] = (byClass[k] || 0) + 1
+        byClass.set(k, (byClass.get(k) ?? 0) + 1)
     }
     const autoRoute = !!capture && browserQueueOn(capture)
     let revived = 0
@@ -111,7 +111,7 @@ export async function reviveDeadDocs(stores, cfg) {
             revived++
         }
     }
-    return { dead: dead.length, matched: targets.length, picked: picks.length, revived, skipped, fetchTries: tries, byClass, sample: picks.slice(0, 5).map((d) => d.url) }
+    return { dead: dead.length, matched: targets.length, picked: picks.length, revived, skipped, fetchTries: tries, byClass: Object.fromEntries(byClass), sample: picks.slice(0, 5).map((d) => d.url) }
 }
 
 /**

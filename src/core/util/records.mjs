@@ -19,20 +19,51 @@ import { isParamObj } from './paramObj.mjs'
  */
 export const DEFAULT_DEDUP = Object.freeze({ keyOf: 'raw' })
 
+/** 無網址之來源之身分前綴(其後為來源名稱) */
+const NAME_KEY_PREFIX = 'name:'
+
+/**
+ * 來源身分之網址段:網址經 normalizeUrl;無網址之來源(「name:名稱」)以名稱原樣參與身分。
+ *
+ * normalizeUrl 把「name:名稱」當網址解析:「#」之後、部分「?」參數、結尾之「/」皆被去掉,名稱不同之兩來源會得同一身分。
+ * 轉換後可逐字還原出原名稱者(只有非 ASCII 字元被編碼,如中文名稱)沿用其結果;不能還原者改以「name=名稱」原樣參與——兩種前綴不同,彼此不會相同。
+ *
+ * @param {*} url 輸入網址或「name:名稱」
+ * @returns {String} 回傳參與身分之字串
+ */
+function idUrlOf(url) {
+    const key = normalizeUrl(url)
+    const raw = String(url ?? '')
+    if (!raw.startsWith(NAME_KEY_PREFIX)) return key
+    const back = key.replace(/(?:%[89A-F][0-9A-F])+/g, (m) => {
+        try {
+            return decodeURIComponent(m)
+        }
+        catch {
+            return m
+        }
+    })
+    return back === raw ? key : `name=${raw.slice(NAME_KEY_PREFIX.length)}`
+}
+
 /**
  * 來源去重鍵:依 kind 與正規化後 url 算出 SHA-1(來源清單與轉錄來源之 id 皆由此決定;見檔頭【id 由去重層決定】)
  *
+ * 無網址之來源以「name:名稱」代 url:名稱原樣參與身分,名稱不同即身分不同。
  * kind／url 非字串時 fail-safe(樣板字串化後照樣雜湊,不拋錯)——與 sha1／normalizeUrl 之容錯語意一致。
  *
  * @param {String} kind 輸入來源種類字串(如 'rss'、'grid')
- * @param {String} url 輸入來源網址字串(經 normalizeUrl 正規化後才雜湊)
+ * @param {String} url 輸入來源網址字串(經 normalizeUrl 正規化後才雜湊);無網址者為「name:名稱」
  * @returns {String} 回傳 SHA-1 十六進位字串
  * @example
  * console.log(sourceId('rss', 'https://e.com/feed?utm_source=x'))
  * // => 8c6915c8580b776455f5d25c70686284e30b1a5f
+ *
+ * console.log(sourceId('memo', 'name:公告#1') === sourceId('memo', 'name:公告#2'))
+ * // => false
  */
 export function sourceId(kind, url) {
-    return sha1(`${kind}|${normalizeUrl(url)}`)
+    return sha1(`${kind}|${idUrlOf(url)}`)
 }
 
 /** 自動擴充所得來源之 origin 前綴(其後為「線索型別:線索值」) */

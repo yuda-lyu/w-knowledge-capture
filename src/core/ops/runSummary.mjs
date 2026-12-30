@@ -10,6 +10,9 @@
 // 【失敗不影響管線】寫檔失敗只回 null,不拋——摘要是附加產物,不承擔本輪成敗。
 // 【開工標記 run.start.json】run.json 於收尾才寫,被砍的輪次沒有它;開工標記於開工即寫本輪之上限宣告
 //   (scheduleLimitMin、deadlineMs 等),外部監控對不同上限之輪次共用同一個 log 目錄時逐輪判界靠它。
+// 【同一秒開工之兩輪各有自己的檔】stamp 只到秒:開工標記以排他方式建立,已被他輪取用者改用帶序號之檔名 <stamp>-2-run.start.json(依次 -3-…),
+//   該輪之執行摘要與日誌隨之為 <stamp>-2-run.json、<stamp>-2-run.log。檔尾(-run.start.json／-run.json／-run.log)不變;
+//   檔內之 stamp 仍為 14 碼(兩輪同值)。只有一輪者之檔名不變。
 
 import fs from 'fs'
 import path from 'path'
@@ -18,6 +21,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import { dropBom } from '../util/blankChars.mjs'
 import { isParamObj } from '../util/paramObj.mjs'
 
 /**
@@ -29,6 +33,10 @@ export const RUN_SUMMARY_VERSION = 1
 
 // 開工標記之格式版本(與執行摘要分開演進)
 const RUN_START_VERSION = 1
+
+// 開工標記之檔名結尾,與同一秒內可並存之輪次數(超出即視為寫入失敗)
+const RUN_START_TAIL = '-run.start.json'
+const SAME_STAMP_MAX = 100
 
 /**
  * 深度清洗任意值為可序列化形狀:只保留純量／陣列／物件,限深度與字串長度;函數與循環參照一律剔除
@@ -149,12 +157,13 @@ export function buildRunSummary(p) {
 }
 
 /**
- * 寫入 log/<day>/<stamp>-run.json;回傳檔案路徑,失敗回 null(摘要是附加產物,不承擔本輪成敗)
+ * 寫入 log/<day>/<stamp>-run.json(同一秒之第 2 輪起為 <stamp>-<序號>-run.json;檔頭);回傳檔案路徑,失敗回 null(摘要是附加產物,不承擔本輪成敗)
  *
  * @param {Object} p 輸入來源物件
  * @param {String} p.dir 輸入 log 根目錄字串
  * @param {String} p.stamp 輸入時間戳字串(與日誌檔同一時間戳,格式須為 14 碼數字)
  * @param {*} p.summary 輸入欲寫入之摘要資料(通常為 buildRunSummary 之產出)
+ * @param {String} [p.startFile] 輸入本輪開工標記之路徑(writeRunStart 之回傳);給了而為同一 stamp 者,摘要之序號隨之
  * @returns {String} 回傳檔案路徑;p 非物件、stamp 格式不符或寫入失敗時回傳 null
  * @example
  * need test in nodejs.
@@ -173,7 +182,7 @@ export function writeRunSummary(p) {
         if (!/^\d{14}$/.test(stamp)) return null
         const folder = path.join(p.dir, stamp.slice(0, 8))
         fsCreateFolder(folder)
-        const file = path.join(folder, `${stamp}-run.json`)
+        const file = path.join(folder, `${stamp}${runSeqOf(p.startFile, stamp)}-run.json`)
         fs.writeFileSync(file, JSON.stringify(p.summary, null, 2), 'utf8')
         return file
     }
@@ -200,7 +209,7 @@ export function readRunSummary(file) {
     }
 
     try {
-        const j = JSON.parse(fs.readFileSync(file, 'utf8'))
+        const j = JSON.parse(dropBom(fs.readFileSync(file, 'utf8')))
         if (!j || typeof j !== 'object' || j.version !== RUN_SUMMARY_VERSION || !Array.isArray(j.stages)) return null
         return j
     }
@@ -210,14 +219,34 @@ export function readRunSummary(file) {
 }
 
 /**
+ * 本輪檔名之序號段(檔頭【同一秒開工之兩輪各有自己的檔】):由開工標記之檔名取
+ *
+ * @param {*} startFile 輸入開工標記之路徑(writeRunStart 之回傳;未寫成者為 null)
+ * @param {String} stamp 輸入本輪 stamp
+ * @returns {String} 回傳 '-2'、'-3'…;第一輪、未寫成或非同一 stamp 者為空字串
+ * @example
+ * console.log([runSeqOf('./log/20260921/20260921120000-2-run.start.json', '20260921120000'), runSeqOf(null, '20260921120000')])
+ * // => [ '-2', '' ]
+ */
+export function runSeqOf(startFile, stamp) {
+    if (!isestr(startFile)) return ''
+    const name = path.basename(startFile)
+    if (!name.startsWith(stamp) || !name.endsWith(RUN_START_TAIL)) return ''
+    const seq = name.slice(stamp.length, -RUN_START_TAIL.length)
+    return /^-\d+$/.test(seq) ? seq : ''
+}
+
+/**
  * 寫入開工標記 log/<day>/<stamp>-run.start.json(本輪上限之宣告,開工即寫;檔頭);回傳檔案路徑,失敗回 null(不承擔本輪成敗)
+ *
+ * 以排他方式建立:同一 stamp 之標記已存在(同一秒開工之另一輪)者不覆寫,改用帶序號之檔名(檔頭),回傳實際寫入之路徑。
  *
  * @param {Object} p 輸入來源物件
  * @param {String} p.dir 輸入 log 根目錄字串
  * @param {String} p.stamp 輸入時間戳字串(與日誌檔同一時間戳,格式須為 14 碼數字)
  * @param {Object} [p.start={}] 輸入開工資訊物件(如 { pid, startedAt, scheduleLimitMin, deadlineMs, lockStaleMs }；經 sanitize 後原樣落檔，另加 version、stamp)，
  *   供外部監控判本輪「進行中 vs 被砍」與「耗時逼近上限」
- * @returns {String} 回傳檔案路徑;p 非物件、stamp 格式不符或寫入失敗時回傳 null
+ * @returns {String} 回傳實際寫入之檔案路徑;p 非物件、stamp 格式不符或寫入失敗時回傳 null
  * @example
  * need test in nodejs.
  *
@@ -235,9 +264,18 @@ export function writeRunStart(p) {
         if (!/^\d{14}$/.test(stamp)) return null
         const folder = path.join(p.dir, stamp.slice(0, 8))
         fsCreateFolder(folder)
-        const file = path.join(folder, `${stamp}-run.start.json`)
-        fs.writeFileSync(file, JSON.stringify({ ...(isParamObj(p.start) ? sanitize(p.start) : {}), version: RUN_START_VERSION, stamp }, null, 2), 'utf8')
-        return file
+        const text = JSON.stringify({ ...(isParamObj(p.start) ? sanitize(p.start) : {}), version: RUN_START_VERSION, stamp }, null, 2)
+        for (let seq = 1; seq <= SAME_STAMP_MAX; seq++) {
+            const file = path.join(folder, `${stamp}${seq > 1 ? `-${seq}` : ''}${RUN_START_TAIL}`)
+            try {
+                fs.writeFileSync(file, text, { encoding: 'utf8', flag: 'wx' })
+                return file
+            }
+            catch (e) {
+                if (e?.code !== 'EEXIST') throw e
+            }
+        }
+        return null
     }
     catch {
         return null
@@ -262,7 +300,7 @@ export function readRunStart(file) {
     }
 
     try {
-        const j = JSON.parse(fs.readFileSync(file, 'utf8'))
+        const j = JSON.parse(dropBom(fs.readFileSync(file, 'utf8')))
         if (!isobj(j) || j.version !== RUN_START_VERSION) return null
         return j
     }
@@ -291,4 +329,4 @@ export function subReportOf(summary, stageName, subName) {
     return pick(stages.find((s) => s?.name === stageName)) || stages.map(pick).find(Boolean) || null
 }
 
-export default { buildRunSummary, writeRunSummary, readRunSummary, writeRunStart, readRunStart, subReportOf, sanitize, RUN_SUMMARY_VERSION }
+export default { buildRunSummary, writeRunSummary, readRunSummary, runSeqOf, writeRunStart, readRunStart, subReportOf, sanitize, RUN_SUMMARY_VERSION }

@@ -42,7 +42,7 @@ async function runLadder(tag, steps) {
         if (!fs.existsSync(outputPath)) return { status: 'error', message: `子行程未寫出結果(exit ${p.status})：${stderr.slice(0, 300)}` }
         return JSON.parse(fs.readFileSync(outputPath, 'utf8'))
     }
-    const r = await runBrowserCli('https://wiring.test/a', steps, { capture: {}, tmpDir: TMP, tag, runCli })
+    const r = await runBrowserCli('https://wiring.invalid/a', steps, { capture: {}, tmpDir: TMP, tag, runCli })
     const calls = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []
     return { r, calls, stderr }
 }

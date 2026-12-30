@@ -265,8 +265,8 @@ function sameContentOn(ctx) {
 }
 
 /**
- * 寫入新段落雜湊(或改判 skip)前清除文件既有之 paraKeys:集合之 patch 為深合併(陣列逐位置合併),新陣列較短時殘留舊尾
- *   (素材被下游回報有問題而重抓之文件帶有前次之 paraKeys;見 stores/contentIndex 檔頭)
+ * 寫入新段落雜湊(或改判 skip)前清除文件既有之 paraKeys(素材被下游回報有問題而重抓之文件帶有前次者;見 stores/contentIndex 檔頭):
+ *   正式集合之 patch 以給了之欄整個取代,改判 skip 者不給此欄,舊值即留著;注入之集合可能逐位置合併陣列,新陣列較短時殘留舊尾
  *
  * @param {Object} docs 輸入 docs 集合
  * @param {Object} doc 輸入文件(取 id、paraKeys)
@@ -748,7 +748,7 @@ export const mwPersistOutcome = () => usingSettings(defineMw({
                 status: 'raw',
                 fetchTries: doc._tries,
                 fetcher: doc.fetcher === 'browser' ? '' : (doc.fetcher || ''),
-                // 下游端回報之重抓已完成:清除排除方法(陣列以 patch 深合併,只能以 null 清)
+                // 下游端回報之重抓已完成:清除排除方法(patch 刪不了鍵,以 null 清)
                 ...(doc.refetchSkip ? { refetchSkip: null } : {}),
                 ...(doc.retryAt ? { retryAt: '' } : {}),
                 // 內容來源:瀏覽器階梯記 browser:<方法>;經站台 adapter 者記 adapter:<id>(如 msn 走站方 content API);否則為網頁正文

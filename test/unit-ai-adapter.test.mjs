@@ -39,7 +39,7 @@ const KEY_VAR = 'CAPTURE_TEST_KEYS_8828'
 
 
 // ── 假伺服器:依請求之 model 決定情境(「情境~延遲毫秒」);依 Bearer 金鑰決定 keyed 之成敗 ──
-const SCENES = {
+const REPLIES = {
     ok: { fr: 'stop', content: '前言\n```json\n[{"index":1,"covered":true,"why":"x"}]\n```' },
     ok2: { fr: 'stop', content: '[{"index":2,"covered":false,"why":"y"}]' },
     plain: { fr: 'stop', content: '這不是 JSON' },
@@ -108,7 +108,7 @@ function handler(req, res) {
                 res.end('{"message":"invalid key"}')
                 return
             }
-            const sc = SCENES[scene === 'keyed' ? 'ok' : scene] || SCENES.plain
+            const sc = REPLIES[scene === 'keyed' ? 'ok' : scene] || REPLIES.plain
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ id: 'fake', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: sc.content }, finish_reason: sc.fr }], usage: { prompt_tokens: 1, completion_tokens: 1 } }))
         }
@@ -116,29 +116,29 @@ function handler(req, res) {
     })
 }
 
-const rest = (id, model, extra = {}) => ({ id, kind: 'api-openai-compat', baseURL: BASE, model, ...extra })
+const restEntry = (id, model, extra = {}) => ({ id, kind: 'api-openai-compat', baseURL: BASE, model, ...extra })
 const CAT = [
-    rest('fake:ok', 'ok'),
-    rest('fake:ok2', 'ok2'),
-    rest('fake:plain', 'plain'),
-    rest('fake:obj', 'obj'),
-    rest('fake:cut', 'cut'),
-    rest('fake:trunc', 'trunc'),
-    rest('fake:limit', 'limit'),
-    rest('fake:rl503', 'rl503'),
-    rest('fake:sl500', 'sl500'),
-    rest('fake:x500', 'x500'),
-    rest('fake:ratetext', 'ratetext'),
-    rest('fake:sltext', 'sltext'),
-    rest('fake:keyed', 'keyed', { envVar: KEY_VAR }),
-    rest('fake:okkeyed', 'ok', { envVar: KEY_VAR }),
-    rest('fake:plainv', 'plain', { validate: 'nonempty' }), // 條目自帶 validate
+    restEntry('fake:ok', 'ok'),
+    restEntry('fake:ok2', 'ok2'),
+    restEntry('fake:plain', 'plain'),
+    restEntry('fake:obj', 'obj'),
+    restEntry('fake:cut', 'cut'),
+    restEntry('fake:trunc', 'trunc'),
+    restEntry('fake:limit', 'limit'),
+    restEntry('fake:rl503', 'rl503'),
+    restEntry('fake:sl500', 'sl500'),
+    restEntry('fake:x500', 'x500'),
+    restEntry('fake:ratetext', 'ratetext'),
+    restEntry('fake:sltext', 'sltext'),
+    restEntry('fake:keyed', 'keyed', { envVar: KEY_VAR }),
+    restEntry('fake:okkeyed', 'ok', { envVar: KEY_VAR }),
+    restEntry('fake:plainv', 'plain', { validate: 'nonempty' }), // 條目自帶 validate
     { id: 'fake:dead', kind: 'api-openai-compat', baseURL: DEAD_BASE, model: 'ok' }, // 死埠:連線被拒
-    rest('fake:multi', 'multi'),
-    rest('fake:pre', 'pre'),
-    rest('fake:tail', 'tail'),
-    rest('fake:twobad', 'twobad'),
-    rest('fake:fence', 'fence'),
+    restEntry('fake:multi', 'multi'),
+    restEntry('fake:pre', 'pre'),
+    restEntry('fake:tail', 'tail'),
+    restEntry('fake:twobad', 'twobad'),
+    restEntry('fake:fence', 'fence'),
 ]
 const arrCheck = (d) => (Array.isArray(d) ? true : '須為 JSON 陣列')
 // 驗到項目之形狀(至少一項帶整數 index;規則⑨:取最後一段時 check 是唯一之篩選)
@@ -295,10 +295,10 @@ describe('unit-ai-adapter', function() {
                 ai: { timeoutMs: 1000, providerTimeouts: { 'fake:ok2': 2000 } },
                 workspace: `${TMP}/ws-t`,
                 env: {},
-                catalogue: [...CAT, rest('fake:own', 'ok', { timeoutMs: 3000 }), rest('fake:both', 'ok', { timeoutMs: 100 })],
+                catalogue: [...CAT, restEntry('fake:own', 'ok', { timeoutMs: 3000 }), restEntry('fake:both', 'ok', { timeoutMs: 100 })],
             })
             assert.deepEqual(ad.chainFor({ use: 'fake:ok', fallback: ['fake:ok2', 'fake:own'] }).map((e) => e.timeoutMs), [1000, 2000, 3000])
-            const pt = createAiAdapter({ ai: { timeoutMs: 1000, providerTimeouts: { 'fake:both': 7000 } }, workspace: `${TMP}/ws-t`, env: {}, catalogue: [rest('fake:both', 'ok', { timeoutMs: 100 })] })
+            const pt = createAiAdapter({ ai: { timeoutMs: 1000, providerTimeouts: { 'fake:both': 7000 } }, workspace: `${TMP}/ws-t`, env: {}, catalogue: [restEntry('fake:both', 'ok', { timeoutMs: 100 })] })
             assert.equal(pt.chainFor({ use: 'fake:both' })[0].timeoutMs, 7000, '逐 id 優先於條目自帶值')
             const chain = ad.chainFor({ use: 'fake:ok', fallback: ['fake:ok2'], timeoutMs: 1234 })
             assert.deepEqual(chain.map((e) => e.timeoutMs), [1234, 1234], '席位 timeoutMs 覆寫鏈內各條目')
@@ -458,7 +458,7 @@ describe('unit-ai-adapter', function() {
                 ['plain', () => true, false], // 條目函數恆通過而回覆非 JSON:取交集仍不得放行
             ]
             for (const [model, validate, pass] of cases) {
-                const ad = mk({ catalogue: [rest('fake:v', model, { validate }), rest('fake:next', 'ok2')] })
+                const ad = mk({ catalogue: [restEntry('fake:v', model, { validate }), restEntry('fake:next', 'ok2')] })
                 const r = await ad.callJson('q', arrCheck, { spec: { use: 'fake:v', fallback: ['fake:next'] } })
                 assert.deepEqual([r.ok, r.providerId], [true, pass ? 'fake:v' : 'fake:next'], `${model} ${String(validate)}`)
             }
@@ -568,7 +568,7 @@ describe('unit-ai-adapter', function() {
 
         it('ai.extraProviders(搭配內建目錄):新 id 追加後可呼叫;同 id 逐欄覆蓋內建條目(可就地改 exe、baseURL 而不等套件發版)', async () => {
             const ad = createAiAdapter({
-                ai: { ...AI_DEFAULT, extraProviders: [rest('mine:new', 'ok2'), { id: 'oc:opencode/big-pickle', exe: 'c:/x/opencode.exe', timeoutMs: 4321 }] },
+                ai: { ...AI_DEFAULT, extraProviders: [restEntry('mine:new', 'ok2'), { id: 'oc:opencode/big-pickle', exe: 'c:/x/opencode.exe', timeoutMs: 4321 }] },
                 workspace: `${TMP}/ws-extra`,
                 env: {},
             })
@@ -590,7 +590,7 @@ describe('unit-ai-adapter', function() {
     describe('逾時與冷卻', function() {
 
         it('逾時三層之實際效果:ai.timeoutMs(底)被條目自帶值蓋過,又被 providerTimeouts 逐 id 蓋過;席位 timeoutMs 覆寫鏈內條目', async () => {
-            const cat = [rest('t:base', 'ok~700'), rest('t:own', 'ok~700', { timeoutMs: 5000 }), rest('t:pt', 'ok~700', { timeoutMs: 100 })]
+            const cat = [restEntry('t:base', 'ok~700'), restEntry('t:own', 'ok~700', { timeoutMs: 5000 }), restEntry('t:pt', 'ok~700', { timeoutMs: 100 })]
             const ad = createAiAdapter({ ai: { ...AI_DEFAULT, timeoutMs: 250, providerTimeouts: { 't:pt': 5000 }, cooldownMs: 0 }, workspace: `${TMP}/ws-to`, env: {}, catalogue: cat })
             const opt = (spec) => ({ spec, minAttemptMs: 10 })
             // 實際逾時＝min(該層之值, 剩餘預算);預算自呼叫開始起算,派送前之耗時會使其略少於該層之值(負載高時差數毫秒:0.199s)——
@@ -657,7 +657,7 @@ describe('unit-ai-adapter', function() {
         })
 
         it('逾時亦冷卻(該服務卡住):逾時之條目於下次呼叫降至鏈尾', async () => {
-            const cat = [rest('t:slow', 'ok~700', { timeoutMs: 150 }), rest('t:fast', 'ok')]
+            const cat = [restEntry('t:slow', 'ok~700', { timeoutMs: 150 }), restEntry('t:fast', 'ok')]
             const ad = createAiAdapter({ ai: { ...AI_DEFAULT }, workspace: `${TMP}/ws-slow`, env: {}, catalogue: cat })
             const spec = { use: 't:slow', fallback: ['t:fast'] }
             const ev = []
@@ -765,7 +765,7 @@ describe('unit-ai-adapter', function() {
         // 歸類依遞補層之結果(設計 da402 §4.2〈CA〉3;規則帳本 AI-05):被截止切斷之末家須以 budgetMs 交遞補層(被期限封頂 → budget-cut → budget),
         //   不再以呼叫端此刻之 shouldStop 回頭猜——只給 shouldStop 而末家等滿自己之逾時者,照計失敗
         it('被整輪截止切斷之最後一家:以 budgetMs 給剩餘時間 → 遞補層判被期限封頂(budget-cut)→ skipped;只給 shouldStop 而末家等滿自己之逾時 → 照計失敗(修前以 shouldStop 回頭猜為 skipped)', async () => {
-            const cat = [rest('t:last', 'ok~600', { timeoutMs: 400 })]
+            const cat = [restEntry('t:last', 'ok~600', { timeoutMs: 400 })]
             const ad = createAiAdapter({ ai: { ...AI_DEFAULT }, workspace: `${TMP}/ws-last`, env: {}, catalogue: cat })
             const cut = await ad.callJson('q', arrCheck, { spec: { use: 't:last' }, budgetMs: 150, minAttemptMs: 50 })
             assert.deepEqual([cut.ok, cut.skipped, cut.attempts], [false, true, 1])
@@ -887,7 +887,7 @@ describe('unit-ai-adapter', function() {
 
     describe('擴充 opt 預設全關(規則⑧):未給時之行為與未擴充前相同', function() {
 
-        const CATK = [...CAT, rest('fake:cutk', 'cutk'), rest('fake:trunck', 'trunck')]
+        const CATK = [...CAT, restEntry('fake:cutk', 'cutk'), restEntry('fake:trunck', 'trunck')]
         const SHAPE_KEYS = ['attempts', 'data', 'error', 'errors', 'ok', 'providerId', 'skipped']
 
         it('未給 acceptTruncated(或給 false／null):REST 截斷一律不放行、拿不到終止訊號之截斷不搶救(即使前段有完整項目);結果皆無 truncated', async () => {

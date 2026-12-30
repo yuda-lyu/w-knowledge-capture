@@ -75,9 +75,17 @@ async function preflight(role, rest, picked = null) {
  *   --help 時回 { help:true }
  * @throws {Error} 角色清單非陣列或為空、角色定義不合、id 重複、pickVocab 非函數、pickName 非非空字串或 vocabPrefix 形式不合時拋出
  * @example
- * let cli = defineBenchRoles({ roles: [roleA, roleB], pickVocab: pickRelateVocab, pickName: 'pickRelateVocab', vocabPrefix: 'relate' })
- * console.log(cli.parseArgs(['--role=a', '--runs', '1']).rest)
- * // => [ '--runs', '1' ]
+ * let roleOf = (id) => ({
+ *     id,
+ *     name: id,
+ *     expectOf: (c) => c.expect,
+ *     domainOf: () => ({}),
+ *     promptOf: () => '提示詞',
+ *     verdictOf: (data) => ({ cls: data, valid: true, problem: '', fields: {} }),
+ * })
+ * let cli = defineBenchRoles({ roles: [roleOf('a'), roleOf('b')], pickVocab: (v) => v, pickName: 'pickMyVocab', vocabPrefix: 'my' })
+ * console.log(cli.ids, cli.parseArgs(['--role=a', '--runs', '1']).rest)
+ * // => [ 'a', 'b' ] [ '--runs', '1' ]
  */
 export function defineBenchRoles(def) {
 

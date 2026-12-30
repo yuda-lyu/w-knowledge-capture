@@ -51,7 +51,8 @@ export function judgeFromDocs(docs, cfg = {}) {
     const yieldStatus = cfg.yieldStatus || 'noted'
     const skipStatus = cfg.skipStatus || 'skip'
     const since = cfg.since instanceof Map ? cfg.since : new Map()
-    const judged = {}
+    // 來源 id 為外來字串:以 Map 累計(一般物件之 constructor、__proto__ 等鍵會取到內建成員),末了轉為物件
+    const judged = new Map()
     for (const d of docs) {
         if (d.status !== yieldStatus && d.status !== skipStatus) continue
         const sid = String(d.sourceId || '').replace(/:linked$/, '')
@@ -61,16 +62,17 @@ export function judgeFromDocs(docs, cfg = {}) {
             const t = Date.parse(d.notedAt || '')
             if (!Number.isFinite(t) || t < Date.parse(from)) continue
         }
-        if (!judged[sid]) judged[sid] = { judged: 0, yielded: 0, dup: 0, routine: 0, material: 0 }
+        if (!judged.has(sid)) judged.set(sid, { judged: 0, yielded: 0, dup: 0, routine: 0, material: 0 })
+        const n = judged.get(sid)
         const other = d.status === skipStatus && Object.hasOwn(NON_JUDGING_SKIP_KINDS, String(d.skipKind)) ? NON_JUDGING_SKIP_KINDS[d.skipKind] : ''
         if (other) {
-            judged[sid][other]++
+            n[other]++
             continue
         }
-        judged[sid].judged++
-        if (d.status === yieldStatus) judged[sid].yielded++
+        n.judged++
+        if (d.status === yieldStatus) n.yielded++
     }
-    return judged
+    return Object.fromEntries(judged)
 }
 
 export default { SKIP_KIND_MATERIAL, judgeFromDocs }

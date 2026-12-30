@@ -31,9 +31,10 @@ export const SCENES = {
  * @param {Array} hits 輸入命中紀錄陣列(就地 push { model, key, t, len, prompt })
  * @param {Object} scenes 輸入情境表
  * @param {Function} [sceneOf] 輸入依請求作答之情境 (scene, prompt) => { fr, content }|undefined(undefined 者查情境表)
+ * @param {Function} [onHit] 輸入收件之回呼 async (hit) => void(該件已入 hits、尚未作答)
  * @returns {Function} 回傳 (req, res) => void
  */
-function makeHandler(hits, scenes, sceneOf) {
+function makeHandler(hits, scenes, sceneOf, onHit) {
     return (req, res) => {
         let buf = ''
         req.on('data', (c) => {
@@ -49,7 +50,22 @@ function makeHandler(hits, scenes, sceneOf) {
             const model = String(body.model || '')
             const [scene, delay] = model.split('~')
             const content = String(body.messages?.[body.messages.length - 1]?.content || '')
-            hits.push({ model, key, t: Date.now(), len: content.length, prompt: content })
+            const hit = { model, key, t: Date.now(), len: content.length, prompt: content }
+            hits.push(hit)
+            if (typeof onHit === 'function') {
+                try {
+                    await onHit(hit)
+                }
+                catch (err) {
+                    // 回呼拋錯者:該件回 500 並記於 hit.error(不懸置連線,呼叫端得以斷言)
+                    hit.error = err
+                    if (!res.destroyed) {
+                        res.writeHead(500, { 'Content-Type': 'application/json' })
+                        res.end(JSON.stringify({ error: { message: 'onHit threw' } }))
+                    }
+                    return
+                }
+            }
             await sleep(Number(delay) || 0)
             if (res.destroyed || res.writableEnded) return
             const sc = (typeof sceneOf === 'function' ? sceneOf(scene, content) : undefined) || scenes[scene] || scenes.plain
@@ -69,16 +85,18 @@ function makeHandler(hits, scenes, sceneOf) {
  * @param {Integer} opt.port 輸入固定埠(≥8000 之整數)
  * @param {Object} [opt.scenes] 輸入追加／覆蓋之情境表(同名者取代內建)
  * @param {Function} [opt.sceneOf] 輸入依提示詞作答之情境 (scene, prompt) => { fr, content }|undefined(回 undefined 者查情境表)
+ * @param {Function} [opt.onHit] 輸入收件之回呼 (hit) => void|Promise:伺服器收到一件請求、入 hits 之後且作答之前呼叫,並等其完成才作答——
+ *   以[請求確已送達]為同步點者(於呼叫進行中中止、改動資料、扣住回應)以此取代固定時間之等待;回呼拋錯或拒絕者該件回 HTTP 500 並記於 hit.error
  * @returns {Promise} 回傳 Promise，resolve 回傳 { port, base(含 /v1 之基底網址), hits(命中紀錄 { model, key, t, len, prompt },就地增長), close() }
  * @throws {Error} 埠不合規或無法監聽(被占用)時拋出
  */
 export async function startServer(opt = {}) {
-    const { port, scenes, sceneOf } = opt || {}
+    const { port, scenes, sceneOf, onHit } = opt || {}
     if (!Number.isInteger(port) || port < 8000) {
         throw new Error('startServer 需要 opt.port(≥8000 之整數;固定埠,不隨機)')
     }
     const hits = []
-    const server = http.createServer(makeHandler(hits, { ...SCENES, ...(scenes || {}) }, sceneOf))
+    const server = http.createServer(makeHandler(hits, { ...SCENES, ...(scenes || {}) }, sceneOf, onHit))
     await new Promise((resolve, reject) => {
         server.once('error', (e) => reject(new Error(`假伺服器無法監聽固定埠 ${port}(${e.code || e.message}):請確認無其他行程佔用`)))
         server.listen(port, '127.0.0.1', resolve)
