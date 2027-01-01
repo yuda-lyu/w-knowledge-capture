@@ -386,13 +386,14 @@ describe('unit-ai-adapter-workflow', function() {
 
         it('seatSpec 之規格交 callAi:逾時由席位帶入(定義表無條目逾時)——同一條目經 callJson 依條目逾時(100ms)而逾時,經工作流以席位逾時成交', async () => {
             const ad = mk({ workflow: true, ai: { cooldownMs: 0 } })
-            const viaJson = await ad.callJson('q', opsCheckJson, { spec: { use: 'w:slow' }, minAttemptMs: 10 })
+            const viaJson = await ad.callJson('q', opsCheckJson, { spec: { use: 'w:slow' }, minAttemptMs: 50 })
             assert.equal(viaJson.ok, false)
             assert.match(viaJson.error, /^TIMEOUT/)
             const { use, fallback, ...more } = ad.seatSpec({ use: 'w:slow', timeoutMs: 3000, minAttemptMs: 10 }, 1)
             const r = await ad.getWkf().callAi('q', { spec: { use, fallback }, ...more, check: opsCheck })
             assert.deepEqual([r.ok, r.providerId], [true, 'w:slow'], r.error)
-            const s2 = ad.seatSpec({ use: 'w:slow', minAttemptMs: 10 }, 1)
+            // 總預算另給而遠大於條目逾時:未給時兩者同為 100ms,開工前之開銷達 minAttemptMs 即判為預算用盡(負載高時偶發轉紅)
+            const s2 = ad.seatSpec({ use: 'w:slow', minAttemptMs: 10, budgetMs: 30_000 }, 1)
             assert.equal(s2.timeoutMs, 100, '席位未給:取條目之逾時')
             const { use: u2, fallback: f2, ...m2 } = s2
             const r2 = await ad.getWkf().callAi('q', { spec: { use: u2, fallback: f2 }, ...m2, check: opsCheck })
@@ -449,7 +450,7 @@ describe('unit-ai-adapter-workflow', function() {
             setTimeout(() => {
                 stop = true
             }, 60)
-            const cut = await callTry(ad, { use: 'w:slow' }, { timeoutMs: 200, minAttemptMs: 10, shouldStop: () => stop })
+            const cut = await callTry(ad, { use: 'w:slow' }, { timeoutMs: 200, minAttemptMs: 100, shouldStop: () => stop })
             assert.deepEqual([cut.r.ok, cut.r.errorType], [false, 'timeout'], '被整輪截止切斷之最後一家:上游回逾時')
             assert.equal(box.n, 1, '本入口不問(整輪已截止);遞補層於整鏈皆敗時以 envDown 問一次(決定 n 與連敗是否落定)')
             for (const x of [ok, unknown, budget, aborted, cut]) assert.equal('netDown' in x.r, false)

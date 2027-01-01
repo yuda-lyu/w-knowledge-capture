@@ -592,7 +592,8 @@ describe('unit-ai-adapter', function() {
         it('逾時三層之實際效果:ai.timeoutMs(底)被條目自帶值蓋過,又被 providerTimeouts 逐 id 蓋過;席位 timeoutMs 覆寫鏈內條目', async () => {
             const cat = [restEntry('t:base', 'ok~700'), restEntry('t:own', 'ok~700', { timeoutMs: 5000 }), restEntry('t:pt', 'ok~700', { timeoutMs: 100 })]
             const ad = createAiAdapter({ ai: { ...AI_DEFAULT, timeoutMs: 250, providerTimeouts: { 't:pt': 5000 }, cooldownMs: 0 }, workspace: `${TMP}/ws-to`, env: {}, catalogue: cat })
-            const opt = (spec) => ({ spec, minAttemptMs: 10 })
+            // 單一條目之預算即其逾時:開工前之開銷達 minAttemptMs 者判為預算用盡而非逾時,故門檻取 100ms 留餘裕
+            const opt = (spec) => ({ spec, minAttemptMs: 100 })
             // 實際逾時＝min(該層之值, 剩餘預算);預算自呼叫開始起算,派送前之耗時會使其略少於該層之值(負載高時差數毫秒:0.199s)——
             //   斷言判「哪一層生效」(落在該層之值以下、高於下一個候選層),不判毫秒位數
             const secOf = (e) => Number((/^TIMEOUT after ([\d.]+)s/.exec(String(e)) || [])[1])

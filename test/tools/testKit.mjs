@@ -30,10 +30,19 @@ export function pkgRootOf(metaUrl) {
 /**
  * 刪除暫存根並回驗(rm 可能因鎖定靜默失敗;殘留者只警示不拋——清理失敗不該讓測試結果翻轉)
  *
- * @param {Array} roots 輸入暫存根陣列
+ * 引數不合者於刪除任何一項之前拋錯:傳入單一字串時逐字元走訪,路徑內之每個 / 各成一次對磁碟根之遞迴刪除。
+ *
+ * @param {Array} roots 輸入暫存根陣列,各項須為絕對路徑,且位於名為 _tmp 之資料夾之下(不含該資料夾本身)
  * @returns {Array} 回傳仍殘留之路徑陣列
  */
 export function removeRoots(roots) {
+    if (!Array.isArray(roots)) throw new Error('invalid roots: must be an array of paths below a _tmp folder')
+    for (let i = 0; i < roots.length; i++) {
+        const r = roots[i]
+        if (!(typeof r === 'string' && path.isAbsolute(r) && path.resolve(r).split(path.sep).slice(0, -1).includes('_tmp'))) {
+            throw new Error(`invalid roots[${i}]: must be an absolute path below a _tmp folder`)
+        }
+    }
     const left = []
     for (const r of roots) {
         try {

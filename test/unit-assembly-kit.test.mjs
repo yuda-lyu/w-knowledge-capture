@@ -68,6 +68,31 @@ describe('unit-assembly-kit', function() {
     before(() => {
         root = tmpRoot('assembly-kit')
     })
+    //對應:testKit 之 removeRoots 之說明(只收清單;各項為 _tmp 之下之絕對路徑;不合者於刪除任何一項之前拋錯)
+    it('測試共用件 removeRoots:單一字串、非清單、不在 _tmp 之下者拋錯,且一項都不刪', () => {
+        const calls = []
+        const rmBak = fs.rmSync
+        fs.rmSync = (p) => {
+            calls.push(p) // 只記錄:本案之輸入含磁碟根,不得真的刪除
+        }
+        try {
+            const good = `${root}/rr`
+            for (const roots of [good, '/', '', undefined, null, { 0: good, length: 1 }, new Set([good])]) {
+                assert.throws(() => removeRoots(roots), { message: 'invalid roots: must be an array of paths below a _tmp folder' })
+            }
+            const bad = ['/', '', 'C:/', '.', undefined, null, 5, 'test/_tmp/x', path.dirname(root), `${root}/../..`, `${root}/../../x`]
+            for (const r of bad) {
+                assert.throws(() => removeRoots([good, r]), { message: 'invalid roots[1]: must be an absolute path below a _tmp folder' })
+            }
+            assert.throws(() => removeRoots(new Array(1)), { message: 'invalid roots[0]: must be an absolute path below a _tmp folder' })
+            assert.deepEqual(calls, [])
+            assert.deepEqual([removeRoots([]), removeRoots([good, good.replaceAll('/', path.sep)])], [[], []])
+            assert.deepEqual(calls, [good, good.replaceAll('/', path.sep)])
+        }
+        finally {
+            fs.rmSync = rmBak
+        }
+    })
     after(() => {
         resetConceptFold() // 經總組裝之案例會設定模組級之概念折疊,不留給同 worker 之他檔
         removeRoots([root])
