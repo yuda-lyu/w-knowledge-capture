@@ -15,7 +15,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { msOfTimeTZ, msOfTimeTZParam, cmp } from '../core/util/values.mjs'
+import { msOfTimeTZ, msOfTimeTZParam, cmp, timeOrderOf } from '../core/util/values.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
 import { strictReader, countOf, numOf, funOf } from '../core/captureOptions.mjs'
 import { isParamObj } from '../core/util/paramObj.mjs'
@@ -169,9 +169,10 @@ export async function pickDueSources(sources, opt = {}) {
         return !Number.isFinite(t) || now - t >= minIntervalMs
     })
     const demoted = (s) => (lowYield(s) ? 1 : 0)
+    const byLastFetchAt = timeOrderOf('lastFetchAt') // 從未抓過者(與時刻無法解析者)排同層最前
     due.sort((a, b) => ((a.tier || 2) - (b.tier || 2)) ||
     (demoted(a) - demoted(b)) ||
-    cmp(String(a.lastFetchAt || ''), String(b.lastFetchAt || '')))
+    byLastFetchAt(a, b))
     return due.slice(0, limit)
 }
 
@@ -484,7 +485,8 @@ export async function reprobeSources(sources, cfg = {}) {
         if (reprobeDue(s.disabledAt, s.reprobes, nowMs, days)) due.push(s)
     }
     out.due = due.length
-    due.sort((a, b) => cmp(String(a.disabledAt), String(b.disabledAt)) || cmp(String(a.id), String(b.id)))
+    const byDisabledAt = timeOrderOf('disabledAt')
+    due.sort((a, b) => byDisabledAt(a, b) || cmp(String(a.id), String(b.id)))
     for (const s of due.slice(0, perRun)) {
         await sources.patch(s.id, { enabled: true, ...freshWindowPatch(nowIso), reprobes: (Number(s.reprobes) || 0) + 1, reprobedAt: nowIso })
         out.reprobed.push(s.id)

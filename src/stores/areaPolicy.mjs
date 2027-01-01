@@ -14,10 +14,11 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
+import { oneline } from '../core/runnerPackage.mjs'
 import { sourceId } from '../core/util/records.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
 import { normalizeConcept, cutAtChar } from '../core/util/text.mjs'
-import { cmp } from '../core/util/values.mjs'
+import { cmp, timeOrderOf } from '../core/util/values.mjs'
 import { strictReader, countOf, numOf } from '../core/captureOptions.mjs'
 import { noteDocIdOf, noteCreatedMsOf, noteTitleOf, notePrimaryConceptOf } from '../core/stores/noteFields.mjs'
 import { gridSourceUrl, checkGridTopics } from '../fetchers/endpoints.mjs'
@@ -189,7 +190,7 @@ export async function syncAreaSources(sources, areas, opt = {}) {
  */
 export function coveringArea(label, areas) {
     const k = normalizeConcept(label)
-    const en = String(label || '').toLowerCase().replace(/\s+/g, ' ').trim()
+    const en = oneline(String(label || '').toLowerCase(), null)
     if (!k && !en) return null
     for (const a of isarr(areas) ? areas : []) {
         if (!a || a.status === 'retired' || a.status === 'rejected') continue
@@ -413,9 +414,10 @@ export function reprobeAutoAreas(areas, cfg) {
     const reprobeDays = numOf(rd, 'reprobeDays', 0)
     const nowMs = numOf(rd, 'nowMs', undefined)
     if (!(perRun > 0)) return []
+    const byPausedAt = timeOrderOf('pausedAt')
     return (isarr(areas) ? areas : [])
         .filter((a) => a?.origin === 'auto' && a.status === 'paused' && a.statusBy === 'auto' && reprobeDue(a.pausedAt, a.reprobes, nowMs, reprobeDays))
-        .sort((a, b) => cmp(String(a.pausedAt), String(b.pausedAt)) || cmp(String(a.id), String(b.id)))
+        .sort((a, b) => byPausedAt(a, b) || cmp(String(a.id), String(b.id)))
         .slice(0, perRun)
 }
 
@@ -514,7 +516,7 @@ export function renderAreasMd(areas, sourcesById, opt = {}) {
     const rows = (isarr(areas) ? areas : []).filter((a) => a && a.id !== AREA_META_ID && a.status !== 'rejected')
     const order = { active: 0, paused: 1, retired: 2 }
     rows.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || cmp(String(a.origin), String(b.origin)) || cmp(String(a.label), String(b.label)))
-    const cell = (v) => String(v ?? '').replace(/\|/g, '／').replace(/\s+/g, ' ').trim()
+    const cell = (v) => oneline(String(v ?? '').replace(/\|/g, '／'), null)
     const line = (a) => {
         const s = sourcesById?.get?.(a.id) || {}
         const yieldRate = s.judged ? (s.yielded || 0) / s.judged : null

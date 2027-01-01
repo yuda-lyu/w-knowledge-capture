@@ -45,7 +45,7 @@ const TIMER_MAX_MS = 2_147_483_647
 export function deinvertAbstract(inv) {
     const arr = []
     for (const [w, positions] of Object.entries(inv || {})) for (const p of positions) arr[p] = w
-    return arr.join(' ').replace(/\s+/g, ' ').trim()
+    return oneline(arr.join(' '), null)
 }
 
 /**
@@ -164,8 +164,8 @@ async function readGrid(src, opt, ctx) {
     const drops = { short: 0, mojibake: 0, noUrl: 0 }
     for (const [, e] of String(r2.html || '').matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
         const id = (e.match(/<id>([^<]+)<\/id>/) || [])[1] || ''
-        const title = decodeEntities((e.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || '').replace(/\s+/g, ' ').trim()
-        const summary = decodeEntities((e.match(/<summary>([\s\S]*?)<\/summary>/) || [])[1] || '').replace(/\s+/g, ' ').trim()
+        const title = oneline(decodeEntities((e.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || ''), null)
+        const summary = oneline(decodeEntities((e.match(/<summary>([\s\S]*?)<\/summary>/) || [])[1] || ''), null)
         const published = ((e.match(/<published>([^<]+)<\/published>/) || [])[1] || '').slice(0, 10)
         if (!id) {
             drops.noUrl++

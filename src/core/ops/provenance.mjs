@@ -29,7 +29,6 @@
 //
 // 【node 內建模組一律無前綴引用(fs、path、url)】與 toolg/gDistRollup.mjs 之 external 寫法一致(見該檔盤點原則 2)。
 
-import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
@@ -37,7 +36,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import istimeTZ from 'wsemi/src/istimeTZ.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
-import { dropBom } from '../util/blankChars.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 
 /**
  * produced 之結構版本(規格 §2.1 之 v)
@@ -324,20 +323,9 @@ const PKG_CACHE = new Map()
  *   或 { kind:'bad'(讀不了或壞 JSON;不再上溯) }
  */
 function readPkgFile(file) {
-    let text
-    try {
-        text = fs.readFileSync(file, 'utf8')
-    }
-    catch (e) {
-        return { kind: ['ENOENT', 'ENOTDIR', 'EISDIR'].includes(e?.code) ? 'none' : 'bad' }
-    }
-    let j
-    try {
-        j = JSON.parse(dropBom(text))
-    }
-    catch {
-        return { kind: 'bad' }
-    }
+    const r = fsReadJson(file)
+    if (r.error !== undefined) return { kind: r.state === 'missing' || r.error?.code === 'EISDIR' ? 'none' : 'bad' } // 同名之資料夾亦視為無檔
+    const j = r.success
     if (isPlainObj(j) && isTextual(j.name) && isTextual(j.version)) return { kind: 'id', id: `${j.name}@${j.version}` }
     return { kind: 'none' }
 }

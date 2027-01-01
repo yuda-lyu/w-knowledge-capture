@@ -18,6 +18,7 @@ import isfun from 'wsemi/src/isfun.mjs'
 // 詞彙檔之讀取(準備期之檢核;內容之規格交角色之 domainOf 驗)與單角色之命令列同一份
 import { defineBenchRole, parseBenchArgs, loadBenchCases, planBench, runBench, runBenchCli, benchUsageOf, readBenchVocabFile as readVocabFile } from './benchKit.mjs'
 import { isParamObj } from '../core/util/paramObj.mjs'
+import { uniquePathOf } from '../core/uniquePath.mjs'
 
 /** 子集檔名主幹之形式 */
 const PREFIX_RE = /^[a-z][a-z0-9-]*$/
@@ -221,7 +222,7 @@ export function defineBenchRoles(def) {
         let base = args.rest
         if (picked) {
             fs.mkdirSync(shared.out, { recursive: true })
-            const file = path.join(shared.out, `${vocabPrefix}-vocab-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+            const file = uniquePathOf(path.join(shared.out, `${vocabPrefix}-vocab-${new Date().toISOString().replace(/[:.]/g, '-')}`), '.json')
             fs.writeFileSync(file, `${JSON.stringify(picked, null, 2)}\n`, 'utf8')
             log.info(`--vocab-pick：自 ${shared.vocab} 取本套件之鍵（${Object.keys(picked).join('、')}）→ ${file}`)
             base = withArg(args.rest, '--vocab', file)

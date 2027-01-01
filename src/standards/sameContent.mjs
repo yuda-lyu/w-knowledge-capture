@@ -9,7 +9,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import { docTextOf } from '../core/stores/docTexts.mjs'
 import { holdKey } from '../core/stores/holds.mjs'
-import { cmp, strOf as s } from '../core/util/values.mjs'
+import { cmp, strOf as s, timeOrderOf } from '../core/util/values.mjs'
 import { buildIndex, paraKeysOf } from '../stores/contentIndex.mjs'
 import { duplicateGroups } from './docStandards.mjs'
 
@@ -42,7 +42,8 @@ export function sameContentGroups(rows) {
     const groups = duplicateGroups(rows)
     const idx = buildIndex([])
     const withKeys = rows.filter((x) => isarr(x.paraKeys) && x.paraKeys.length)
-    for (const d of withKeys.sort((a, b) => cmp(String(a.notedAt || ''), String(b.notedAt || '')) || cmp(String(a.id), String(b.id)))) {
+    const byNotedAt = timeOrderOf('notedAt')
+    for (const d of withKeys.sort((a, b) => byNotedAt(a, b) || cmp(String(a.id), String(b.id)))) {
         const hit = idx.matchParas(d.paraKeys, d.id)
         if (hit) groups.push({ key: `para:${hit.shared}`, ids: [hit.id, d.id] })
         idx.add({ id: d.id, paraKeys: d.paraKeys })

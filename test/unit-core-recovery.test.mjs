@@ -24,6 +24,13 @@ import { entryExists } from '../src/core/util/pathEntry.mjs'
 import { planCs10Fix, applyCs10Fix, rollbackCs10Fix, readCs10Ledger } from '../src/standards/cs10Fix.mjs'
 import { planCs12Fix, applyCs12Fix, rollbackCs12Fix, readCs12Ledger } from '../src/standards/cs12Fix.mjs'
 
+// 時刻之代號(寫入端拒收非帶時差之時刻字串)
+const T0 = '2026-10-05T00:00:00+08:00'
+const T3 = '2026-10-05T03:00:00+08:00'
+const T4 = '2026-10-05T04:00:00+08:00'
+const T5 = '2026-10-05T05:00:00+08:00'
+const T9 = '2026-10-05T09:00:00+08:00'
+
 const T1 = '2026-10-06T12:00:00+08:00'
 const T2 = '2026-10-06T13:00:00+08:00'
 
@@ -59,39 +66,39 @@ describe('unit-core-recovery', function() {
 
         it('中止者下次開工列出其時刻,連續中止者皆在;結束而有未完之列者只留那些列;沒有者刪除', () => {
             const f = fileOf('mark.json')
-            const a = openRunOf(f, 'T1')
+            const a = openRunOf(f, T1)
             assert.deepEqual([a.ats, a.rows, fs.existsSync(f)], [[], [], false], '開工本身不寫檔')
             a.end([])
             assert.equal(fs.existsSync(f), false, '沒有寫入過者不留檔')
-            openRunOf(f, 'T1').begin()
-            const b = openRunOf(f, 'T2')
+            openRunOf(f, T1).begin()
+            const b = openRunOf(f, T2)
             b.begin()
             b.begin()
-            assert.deepEqual(openRunOf(f, 'T3').ats, ['T1', 'T2'], '重複 begin 只記一次')
-            const c = openRunOf(f, 'T3')
+            assert.deepEqual(openRunOf(f, T3).ats, [T1, T2], '重複 begin 只記一次')
+            const c = openRunOf(f, T3)
             c.begin()
             c.end(['k1'])
-            const d = openRunOf(f, 'T4')
+            const d = openRunOf(f, T4)
             assert.deepEqual([d.ats, d.rows], [[], ['k1']])
             d.begin()
-            assert.deepEqual([openRunOf(f, 'T5').ats, openRunOf(f, 'T5').rows], [['T4'], ['k1']], '其後中止者不丟失未完之列')
-            openRunOf(f, 'T5').end([])
+            assert.deepEqual([openRunOf(f, T5).ats, openRunOf(f, T5).rows], [[T4], ['k1']], '其後中止者不丟失未完之列')
+            openRunOf(f, T5).end([])
             assert.equal(fs.existsSync(f), false, '前次留下者於正常結束時刪除')
         })
 
         it('壞檔即拋;未給路徑者不作用;建立失敗即拋(呼叫端不得寫集合)', async () => {
             const f = fileOf('mark.json')
             fs.writeFileSync(f, '{"ats":["T1"')
-            assert.throws(() => openRunOf(f, 'T2'))
-            assert.throws(() => openRunOf(`${f}/..`, 'T2'), '路徑為資料夾:讀不到')
-            const r = openRunOf('', 'T1')
+            assert.throws(() => openRunOf(f, T2))
+            assert.throws(() => openRunOf(`${f}/..`, T2), '路徑為資料夾:讀不到')
+            const r = openRunOf('', T1)
             r.begin()
             r.end(['x'])
             assert.deepEqual([r.ats, r.rows], [[], []])
             const g = fileOf('mark.json')
             await withFs('renameSync', () => () => {
                 throw Object.assign(new Error('磁碟已滿'), { code: 'ENOSPC' })
-            }, async () => assert.throws(() => openRunOf(g, 'T1').begin()))
+            }, async () => assert.throws(() => openRunOf(g, T1).begin()))
         })
     })
 
@@ -246,7 +253,7 @@ describe('unit-core-recovery', function() {
             const f = fileOf()
             const w = stockLedgerWriter(f, T1)
             w.log({ object: 'doc', id: 'd1' })
-            const other = `${JSON.stringify({ at: 'T9', object: 'doc', id: 'x' })}\n`
+            const other = `${JSON.stringify({ at: T9, object: 'doc', id: 'x' })}\n`
             let once = false
             await withFs('writeSync', partial(5, () => {
                 if (once) return
@@ -270,7 +277,7 @@ describe('unit-core-recovery', function() {
             assert.deepEqual(r.rows, [d])
             assert.deepEqual(r.skipped, [['c', 2, 'accepted'], ['b', 1, 'voided'], ['a', 0, 'rolledBack'], ['d', 3, 'duplicate']].map(([id, seq, kind]) => ({ id, object: 'doc', at: T1, seq, kind })))
             assert.deepEqual(rollbackRowsOf('', [a, a, b]).skipped.map((x) => [x.id, x.kind]), [['a', 'duplicate']])
-            const gone = { at: 'T0', object: 'doc', id: 'z' }
+            const gone = { at: T0, object: 'doc', id: 'z' }
             assert.deepEqual(rollbackRowsOf(f, [gone, 5, null]), { rows: [gone], skipped: [] }, '帳上沒有之列照列須處置;非物件者略過')
             for (const v of [undefined, null, 'x', []]) assert.deepEqual(rollbackRowsOf(f, v), { rows: [], skipped: [] })
         })

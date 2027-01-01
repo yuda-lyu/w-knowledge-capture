@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { defineMw, defineFirstMw, applyTaps, makeMsg, count, composeChain, runChainOverMsgs, stdReport, whenPasses, MwContractError } from '../src/core/kernel.mjs'
 import { resolveRuntime, positiveNumber, limitMinOfDeadline } from '../src/core/runtime.mjs'
-import { normalizeWorkDir, expandDirs } from '../src/core/dirs.mjs'
+import { absPathOf, normalizeWorkDir, expandDirs } from '../src/core/dirs.mjs'
 import { genClockTZ } from '../src/core/runnerPackage.mjs'
 import { toPatterns } from '../src/core/util/patterns.mjs'
 import { normalizeConcept, sha1, contentSha1 } from '../src/core/util/text.mjs'
@@ -555,10 +555,11 @@ describe('unit-core', function() {
         })
 
         // ── 路徑與值域 ──
-        it('cfg.lock:false → null;未給／null／true／空字串 → 預設 <dirs.tmp>/run.lock;字串 → 原樣;其餘型別建構期拋錯', () => {
+        it('cfg.lock:false → null;未給／null／true／空字串 → 預設 <dirs.tmp>/run.lock;字串 → 以當下之工作目錄轉為絕對路徑(絕對者原樣);其餘型別建構期拋錯', () => {
             assert.equal(rr({ lock: false }).lockFile, null)
             for (const v of [undefined, null, true, '']) assert.equal(rr({ lock: v }).lockFile, 'c:/kb/tmp/run.lock', `值 ${String(v)}`)
-            assert.equal(rr({ lock: 'x/my.lock' }).lockFile, 'x/my.lock')
+            assert.equal(rr({ lock: 'x/my.lock' }).lockFile, path.resolve('x/my.lock').replace(/\\/g, '/'))
+            assert.equal(rr({ lock: 'c:/other/my.lock' }).lockFile, 'c:/other/my.lock')
             for (const bad of [1, {}, [], () => 1]) assert.throws(() => rr({ lock: bad }), /^Error: cfg\.lock 須為 false（不上鎖）、true 或未給/)
         })
 
@@ -571,9 +572,9 @@ describe('unit-core', function() {
             assert.throws(() => rr({ envFile: 123 }), /cfg\.envFile 須為路徑字串/)
         })
 
-        it('aiWorkspace:未給 → workDir/tmp/ai-workspace;給了取之;注入 aiAdapter 時為 null(不使用);給了非字串拋錯', () => {
+        it('aiWorkspace:未給 → workDir/tmp/ai-workspace;給了取之(相對者以當下之工作目錄轉為絕對路徑);注入 aiAdapter 時為 null(不使用);給了非字串拋錯', () => {
             assert.equal(rr({}).aiWorkspace, 'c:/kb/tmp/ai-workspace')
-            assert.equal(rr({ aiWorkspace: 'w/ai' }).aiWorkspace, 'w/ai')
+            assert.equal(rr({ aiWorkspace: 'w/ai' }).aiWorkspace, path.resolve('w/ai').replace(/\\/g, '/'))
             assert.equal(rr({ aiAdapter: {}, aiWorkspace: 'w/ai' }).aiWorkspace, null)
             assert.throws(() => rr({ aiWorkspace: {} }), /cfg\.aiWorkspace 須為路徑字串/)
         })
@@ -624,9 +625,15 @@ describe('unit-core', function() {
             assert.throws(() => normalizeWorkDir(123), /normalizeWorkDir 需要 workDir/)
         })
 
-        it('normalizeWorkDir 有效字串 → 反斜線轉正斜線、去尾斜線', () => {
+        it('normalizeWorkDir 有效字串 → 絕對路徑(相對者以呼叫當下之工作目錄為基準)、反斜線轉正斜線、去尾斜線;磁碟根照指磁碟根', () => {
+            const cwd = process.cwd().replace(/\\/g, '/')
+            assert.deepEqual(['kb', './kb/', 'kb/sub/../x'].map((p) => path.posix.normalize(normalizeWorkDir(p))), [`${cwd}/kb`, `${cwd}/kb`, `${cwd}/kb/x`])
+            if (process.platform !== 'win32') return
             assert.equal(normalizeWorkDir('C:\\kb\\'), 'C:/kb')
             assert.equal(normalizeWorkDir('c:/kb'), 'c:/kb')
+            assert.equal(normalizeWorkDir('c:/a/../kb'), 'c:/a/../kb', '已為完整路徑者原樣')
+            assert.deepEqual(['C:\\', 'C:/', 'C:'].map(normalizeWorkDir), ['C:', 'C:', 'C:'], '不得依該磁碟之目前資料夾解析')
+            assert.equal(expandDirs('C:/').db, 'C:/db')
         })
 
         it('expandDirs overrides 非物件 → 視為{}(回退全預設目錄,不拋錯);目錄鍵只有 db／log／tmp／state／knowledge', () => {
@@ -634,15 +641,27 @@ describe('unit-core', function() {
             assert.deepEqual(d, { db: 'c:/kb/db', log: 'c:/kb/log', tmp: 'c:/kb/tmp', state: 'c:/kb/state', knowledge: 'c:/kb/knowledge' })
         })
 
-        it('expandDirs overrides 為有效物件 → 逐鍵覆寫、其餘鍵照預設;覆寫物件之其餘鍵原樣帶入', () => {
-            const d = expandDirs('c:/kb', { db: 'c:/other/db', extra: 'x' })
+        it('expandDirs overrides 為有效物件 → 逐鍵覆寫、其餘鍵照預設;相對路徑以呼叫當下之工作目錄為基準(不是 workDir);覆寫物件之其餘鍵同樣帶入,非字串者原樣', () => {
+            const cwd = process.cwd().replace(/\\/g, '/')
+            const d = expandDirs('c:/kb', { db: 'c:/other/db', tmp: 'my/tmp', extra: 'x', n: 5, none: undefined })
             assert.equal(d.db, 'c:/other/db')
             assert.equal(d.log, 'c:/kb/log')
-            assert.equal(d.extra, 'x')
+            assert.deepEqual([d.tmp, d.extra, d.n, d.none], [`${cwd}/my/tmp`, `${cwd}/x`, 5, undefined])
+            assert.deepEqual(expandDirs('kb'), Object.fromEntries(['db', 'log', 'tmp', 'state', 'knowledge'].map((k) => [k, `${cwd}/kb/${k}`])))
+        })
+
+        it('absPathOf:相對者接呼叫當下之工作目錄、以 / 分隔;已為完整路徑者原樣(分隔字元亦不改);非字串、空字串、只有空白者原樣', () => {
+            const cwd = process.cwd().replace(/\\/g, '/')
+            assert.deepEqual([absPathOf('a/b'), absPathOf('./a')], [`${cwd}/a/b`, `${cwd}/a`])
+            const own = path.resolve('a', 'b')
+            assert.equal(absPathOf(own), own)
+            const o = {}
+            for (const v of ['', '  ', undefined, null, 5, true, o]) assert.equal(absPathOf(v), v)
         })
 
         it('expandDirs 之 workDir 先正規化(反斜線、尾斜線)再展開', () => {
             assert.equal(expandDirs('C:\\kb\\').knowledge, 'C:/kb/knowledge')
+            assert.equal(expandDirs('C:/kb', {}, { ref: '/a\\b/' }).ref, 'C:/kb/a/b', 'extra 之相對路徑:反斜線轉正斜線、去首尾斜線')
             assert.throws(() => expandDirs(''), /normalizeWorkDir 需要 workDir/)
         })
     })
@@ -729,7 +748,7 @@ describe('unit-core', function() {
             assert.doesNotThrow(() => checkKeys({ db: 'x' }, ['db'], 'cfg.dirs'))
         })
 
-        it('isDirectRun(util/cli):process.argv[1] 與 metaUrl 同一實際檔才為 true(經符號連結／junction 執行亦認得;Windows 不分大小寫;檔不存在者以路徑比);被載入之模組(argv[1] 為他檔)、metaUrl 非字串或非 file URL、argv[1] 缺 → false', () => {
+        it('isDirectRun(util/cli):process.argv[1] 與 metaUrl 同一實際檔才為 true(經符號連結／junction、硬連結執行亦認得;Windows 不分大小寫;檔不存在者以路徑比);被載入之模組(argv[1] 為他檔)、metaUrl 非字串或非 file URL、argv[1] 缺 → false', () => {
             const self = process.argv[1]
             assert.equal(isDirectRun(pathToFileURL(self).href), true)
             assert.equal(isDirectRun(import.meta.url), false, '本測試檔由測試執行器載入,非直接執行')
@@ -745,6 +764,11 @@ describe('unit-core', function() {
             try {
                 process.argv[1] = path.join(linkDir, 'x.mjs')
                 assert.equal(isDirectRun(realUrl), true, '經連結執行亦認得')
+                fs.linkSync(path.join(realDir, 'x.mjs'), path.join(realDir, 'hard.mjs'))
+                process.argv[1] = path.join(realDir, 'hard.mjs')
+                assert.equal(isDirectRun(realUrl), true, '硬連結為同一實體檔')
+                process.argv[1] = 5
+                assert.equal(isDirectRun(realUrl), false, 'argv[1] 非字串不拋')
                 process.argv[1] = path.join(realDir, 'y.mjs')
                 assert.equal(isDirectRun(realUrl), false, '同目錄之他檔')
                 assert.equal(isDirectRun(pathToFileURL(path.join(realDir, 'y.mjs')).href), true, '檔不存在者以路徑比')

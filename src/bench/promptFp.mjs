@@ -24,8 +24,10 @@
 
 import isfun from 'wsemi/src/isfun.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import pm2resolve from 'wsemi/src/pm2resolve.mjs'
 import { planBench, defineBenchRole } from './benchKit.mjs'
 import { isParamObj } from '../core/captureOptions.mjs'
+import { given } from '../core/util/values.mjs'
 
 /**
  * 穩定序列化(物件鍵排序;undefined 值視同無此鍵)
@@ -67,8 +69,9 @@ function stableKeyOf(v) {
  *
  * promptFpOf(role, opt):
  * - role:評比角色(defineBenchRole 之產物;定義物件亦可但每次重算)——必須參數,無效即拋
- * - opt.vocab:現行詞彙(物件;給了以角色之 domainOf(vocab) 建 domain 組提示詞,與正式管線同源);非物件視為未給
- * - opt.roleOpt:角色參數(物件;交角色之 promptOf 的 ctx.roleOpt);非物件視為未給
+ * - opt.vocab:現行詞彙(物件;給了以角色之 domainOf(vocab) 建 domain 組提示詞,與正式管線同源);未給＝undefined、null
+ * - opt.roleOpt:角色參數(物件;交角色之 promptOf 的 ctx.roleOpt);未給同上
+ * - 兩者給了而非物件即拋(invalid opt.<鍵>: must be an object):當成未給即以預設詞彙算出指紋,記下的是沒有用過之提示詞
  * - 其餘鍵不轉傳(指紋只依「題組＋詞彙＋角色參數」)
  * - 回傳:16 碼十六進位字串;無內建題組者、算不出者回 null
  *
@@ -117,8 +120,12 @@ export function createPromptFpCache(opt = {}) {
         if (!isParamObj(o)) {
             o = {}
         }
-        const vocab = isParamObj(o.vocab) ? o.vocab : undefined
-        const roleOpt = isParamObj(o.roleOpt) ? o.roleOpt : undefined
+        const [vocab, roleOpt] = ['vocab', 'roleOpt'].map((k) => {
+            const v = o[k]
+            if (!given(v)) return undefined
+            if (!isParamObj(v)) throw new Error(`invalid opt.${k}: must be an object`)
+            return v
+        })
 
         // 無內建題組:無從算起(常態,非失敗)
         if (!r.casesFile) return null
@@ -131,7 +138,7 @@ export function createPromptFpCache(opt = {}) {
         try {
             const plan = planBench(r, { ...(vocab ? { vocab } : {}), ...(roleOpt ? { roleOpt } : {}) })
             if (isfun(plan.then)) {
-                plan.then(() => {}, () => {}) // 不取其結果;其失敗不得成為未處理之拒絕
+                pm2resolve(() => plan)() // 不取其結果;其失敗不得成為未處理之拒絕
                 throw new Error('角色之提示詞為非同步組出，指紋須同步取得')
             }
             fp = plan.promptFp

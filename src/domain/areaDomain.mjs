@@ -11,6 +11,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import { oneline } from '../core/runnerPackage.mjs'
 import { resolveVocab, kbLabelOf } from '../core/vocab/vocabDefault.mjs'
 import { promptSigText } from '../core/prompts.mjs'
 import { resolveLocale } from '../core/locale.mjs'
@@ -37,12 +38,10 @@ export const AREA_PROMPT_SIGS = Object.freeze({ area: Object.freeze({ params: '(
  * // => graph neural networks survey
  */
 export function sanitizeAreaQuery(q) {
-    const s = String(q ?? '')
+    const s = oneline(String(q ?? '')
         .replace(/["'`()[\]{}|&:;*?\\/]/g, ' ')
         .replace(/\b(AND|OR|NOT)\b/g, ' ')
-        .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
+        .replace(/[^\p{L}\p{N}\s-]/gu, ' '), null)
     const words = s.split(' ').filter(Boolean)
     if (words.length < AREA_CONTRACT.queryMinWords || words.length > AREA_CONTRACT.queryMaxWords || s.length > AREA_CONTRACT.queryMaxChars) return ''
     if (!/^[A-Za-z0-9 -]+$/.test(s) || !/[A-Za-z]/.test(s)) return '' // OpenAlex 英文查詢

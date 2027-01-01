@@ -18,6 +18,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import genID from 'wsemi/src/genID.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import W from 'w-data-pipeline/src/WDataPipeline.mjs'
 import { execCliJsonFile } from '../core/runnerPackage.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
@@ -97,21 +98,26 @@ export function ladderTimeoutMs(steps, cap) {
 const LEFTOVER_MS = 24 * 3_600_000
 
 /**
- * 清除前次行程被強制終止而留下之設定檔與結果檔(檔頭;失敗略過——不影響本次呼叫)
+ * 清除前次行程被強制終止而留下之設定檔與結果檔(檔頭;逐檔隔離:一檔讀不到或刪不掉者留待下次,不影響其餘各檔與本次呼叫)
  *
  * @param {String} dir 輸入暫存資料夾
  * @returns {undefined} 無回傳
  */
 function dropLeftovers(dir) {
+    const before = Date.now() - LEFTOVER_MS
+    let names = []
     try {
-        const before = Date.now() - LEFTOVER_MS
-        for (const name of fs.readdirSync(dir)) {
-            if (!/\.(opts|out)\.json$/.test(name)) continue
-            const f = path.join(dir, name)
+        names = fs.readdirSync(dir)
+    }
+    catch { /* 列不出者留待下次 */ }
+    for (const name of names) {
+        if (!/\.(opts|out)\.json$/.test(name)) continue
+        const f = path.join(dir, name)
+        try {
             if (fs.statSync(f).mtimeMs < before) fs.rmSync(f, { force: true })
         }
+        catch { /* 清不掉者留待下次 */ }
     }
-    catch { /* 清不掉者留待下次 */ }
 }
 
 /**
@@ -144,7 +150,7 @@ export async function runBrowserCli(url, steps, opt = {}) {
     const run = funOf(strictReader('runBrowserCli', opt), 'runCli') || execCliJsonFile
     opt = opt ?? {}
     const cap = opt.capture || {}
-    const dir = path.join(opt.tmpDir || 'tmp', 'browser')
+    const dir = fsGetAbsPath(path.join(opt.tmpDir || 'tmp', 'browser')) // 子行程讀寫與其後之清除皆用之
     const tag = String(opt.tag || 'doc').replace(/[^\w.-]/g, '_').slice(0, 60)
     const once = `${tag}.${process.pid}.${genID(8)}`
     const optsFile = path.join(dir, `${once}.opts.json`)

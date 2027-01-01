@@ -28,6 +28,7 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import { mergeDupGroups, dupPlanOf } from '../ops/docStockFix.mjs'
 import { noteDocIdOf } from '../core/stores/noteFields.mjs'
 import { stockAtOf, stockLedgerRowsOf, rollbackRowsOf, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf } from '../core/stores/stockLedger.mjs'
@@ -351,7 +352,7 @@ export async function rollbackCs10Fix(stores, rows, opt = {}) {
     }
     const rd = strictReader('rollbackCs10Fix', opt, 'opt', ['at', 'ledgerFile', 'acceptCurrent'])
     const at = stockAtOf(null, { at: valueOf(rd, 'at') })
-    const ledgerFile = ledgerFileOf(rd)
+    const ledgerFile = fsGetAbsPath(ledgerFileOf(rd)) // 附寫隔著集合之等待
     const acceptCurrent = boolOf(rd, 'acceptCurrent', false)
     const { rows: mine, skipped } = rollbackRowsOf(ledgerFile, (isarr(rows) ? rows : []).filter(isCs10Row).reverse())
     const idx = await builtIndexOf(stores.docs)

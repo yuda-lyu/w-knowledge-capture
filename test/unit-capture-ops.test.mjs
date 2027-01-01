@@ -116,21 +116,21 @@ describe('unit-capture-ops', function() {
 
         it('dupPlanOf:留存序＝已消化(extractedAt) > 有筆記 > 較早成筆記;他份之筆記與是否已消化列於 others', () => {
             const notes = { d1: { id: 'n1' }, d2: { id: 'n2', extractedAt: 't' }, d3: null }
-            const p = dupPlanOf(['d1', 'd2', 'd3'], { docOf: (id) => ({ id, notedAt: { d1: '1', d2: '2', d3: '0' }[id] }), noteOfDoc: (id) => notes[id] })
+            const p = dupPlanOf(['d1', 'd2', 'd3'], { docOf: (id) => ({ id, notedAt: { d1: '2026-01-02T00:00:00Z', d2: '2026-01-03T00:00:00Z', d3: '2026-01-01T00:00:00Z' }[id] }), noteOfDoc: (id) => notes[id] })
             assert.deepEqual([p.keeper, p.keeperNote, p.others.map((o) => [o.doc, o.note])], ['d2', 'n2', [['d1', 'n1'], ['d3', null]]])
             assert.deepEqual(p.others.map((o) => o.consumed), [false, false])
             assert.deepEqual(p.deferred, [], '未給 edges 時全群視為互連')
         })
 
         it('dupPlanOf:無筆記集合(noteOfDoc 恆回 null)時只剩較早成筆記(notedAt,缺則取 createdAt)與 id 決定留哪一份', () => {
-            const docs = { d1: { notedAt: '2026-02-01' }, d2: { notedAt: '2026-01-01' }, d3: { createdAt: '2026-01-01' } }
+            const docs = { d1: { notedAt: '2026-02-01T00:00:00Z' }, d2: { notedAt: '2026-01-01T00:00:00Z' }, d3: { createdAt: '2026-01-01T00:00:00Z' } }
             const p = dupPlanOf(['d1', 'd3', 'd2'], { docOf: (id) => docs[id], noteOfDoc: () => null })
             assert.deepEqual([p.keeper, p.keeperNote, p.others.map((o) => o.doc)], ['d2', null, ['d3', 'd1']], '同 notedAt 者依 id')
             assert.deepEqual(dupPlanOf([], { docOf: () => null, noteOfDoc: () => null }), { keeper: '', keeperNote: null, others: [], deferred: [] })
         })
 
         it('dupPlanOf:只處置與留存者同屬一個原始群者,其餘列 deferred(段落重疊不具傳遞性,不連坐刪除不同之文章)', () => {
-            const docOf = (id) => ({ id, notedAt: `2026-0${id === 'A' ? 1 : 2}-01` })
+            const docOf = (id) => ({ id, notedAt: `2026-0${id === 'A' ? 1 : 2}-01T00:00:00Z` })
             const noteOfDoc = (id) => ({ id: `n${id}`, ...(id === 'A' ? { extractedAt: '2026-03-01' } : {}) })
             const p = dupPlanOf(['A', 'B', 'C'], { docOf, noteOfDoc, edges: [['A', 'B'], ['B', 'C']] })
             assert.deepEqual([p.keeper, p.others.map((o) => o.doc), p.deferred], ['A', ['B'], ['C']], '留 A(已消化);C 與 A 無直接重疊 → 不處置')

@@ -580,7 +580,7 @@ describe('unit-capture-stages', function() {
             assert.match(b.lastError, /逐篇鏈異常：無可用內文抓取器/)
             // 排序:tries＋鏈異常次數(a:0＋1=1 排在無異常之新件之後)
             const order = byRetryTierFifo('fetchTries', { plus: 'fetchChainFails' })
-            const rows = [{ id: 'x', fetchTries: 0, fetchChainFails: 1, collectedAt: '2026-01-01' }, { id: 'y', fetchTries: 0, collectedAt: '2026-06-01' }].sort(order)
+            const rows = [{ id: 'x', fetchTries: 0, fetchChainFails: 1, collectedAt: '2026-01-01T00:00:00Z' }, { id: 'y', fetchTries: 0, collectedAt: '2026-06-01T00:00:00Z' }].sort(order)
             assert.deepEqual(rows.map((x) => x.id), ['y', 'x'], '鏈異常者排隊尾(不擋隊頭)')
         })
 
@@ -720,11 +720,11 @@ describe('unit-capture-stages', function() {
             const P = (s) => `${s}之研究段落內容說明，`.repeat(7)
             const text = [P('甲'), P('乙'), P('丙')].join('\n')
             const docs = memStore([
-                { id: 'live', status: 'noted', notedAt: '2026-10-01', text },
-                { id: 'arch', status: 'noted', notedAt: '2026-10-02', text: '' },
-                { id: 'gone', status: 'noted', notedAt: '2026-10-03', text: '' },
-                { id: 'done', status: 'noted', notedAt: '2026-09-01', paraKeys: ['x'] },
-                { id: 'later', status: 'noted', notedAt: '2026-10-04', text },
+                { id: 'live', status: 'noted', notedAt: '2026-10-01T00:00:00Z', text },
+                { id: 'arch', status: 'noted', notedAt: '2026-10-02T00:00:00Z', text: '' },
+                { id: 'gone', status: 'noted', notedAt: '2026-10-03T00:00:00Z', text: '' },
+                { id: 'done', status: 'noted', notedAt: '2026-09-01T00:00:00Z', paraKeys: ['x'] },
+                { id: 'later', status: 'noted', notedAt: '2026-10-04T00:00:00Z', text },
                 { id: 'raw1', status: 'raw', text },
             ])
             const docTexts = memStore([{ id: 'arch', gz: packText(text), feedGz: '', sha1: 'h' }])
@@ -753,7 +753,7 @@ describe('unit-capture-stages', function() {
         it('段落雜湊補算之每輪名額取自 settings.capture.standards.paraKeysPerRun;子階段 opt.paraKeysPerRun 優先', async () => {
             const P = (s) => `${s}之研究段落內容說明，`.repeat(7)
             const text = [P('甲'), P('乙'), P('丙')].join('\n')
-            const mk = () => memStore([1, 2, 3].map((i) => ({ id: `n${i}`, status: 'noted', notedAt: `2026-10-0${i}`, text })))
+            const mk = () => memStore([1, 2, 3].map((i) => ({ id: `n${i}`, status: 'noted', notedAt: `2026-10-0${i}T00:00:00Z`, text })))
             const run = async (settings, opt = {}) => (await stageDocMaintain({ terminalStatuses: [], ...opt }).run({ deps: { stores: { docs: mk(), docTexts: memStore() }, settings, clock: { iso8: () => NOW } }, log })).detail.paraKeys
             assert.deepEqual(await run(S({ standards: { paraKeysPerRun: 2 } })), { due: 3, filled: 2, noText: 0, left: 1 })
             assert.deepEqual(await run(S({ standards: { paraKeysPerRun: 2 } }), { paraKeysPerRun: 3 }), { due: 3, filled: 3, noText: 0, left: 0 })

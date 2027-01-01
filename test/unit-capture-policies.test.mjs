@@ -301,10 +301,10 @@ describe('unit-capture-policies', function() {
 
         it('選取順序 byRetryTierFifo：tries 升冪 → tier 升冪 → collectedAt 升冪（補全文與下游處理共用一份比較器）', () => {
             const rows = [
-                { id: 't1-tried', sourceTier: 1, fetchTries: 2, collectedAt: '2026-06-01' },
-                { id: 't3-new', sourceTier: 3, fetchTries: 0, collectedAt: '2026-08-01' },
-                { id: 't1-new-late', sourceTier: 1, fetchTries: 0, collectedAt: '2026-08-02' },
-                { id: 't1-new-early', sourceTier: 1, fetchTries: 0, collectedAt: '2026-07-01' },
+                { id: 't1-tried', sourceTier: 1, fetchTries: 2, collectedAt: '2026-06-01T00:00:00Z' },
+                { id: 't3-new', sourceTier: 3, fetchTries: 0, collectedAt: '2026-08-01T00:00:00Z' },
+                { id: 't1-new-late', sourceTier: 1, fetchTries: 0, collectedAt: '2026-08-02T00:00:00Z' },
+                { id: 't1-new-early', sourceTier: 1, fetchTries: 0, collectedAt: '2026-07-01T00:00:00Z' },
             ]
             assert.deepEqual(rows.slice().sort(byRetryTierFifo('fetchTries')).map((r) => r.id), ['t1-new-early', 't1-new-late', 't3-new', 't1-tried'])
             assert.deepEqual(rows.slice().sort(byRetryTierFifo('summarizeTries')).map((r) => r.id), ['t1-tried', 't1-new-early', 't1-new-late', 't3-new'], '換欄位名即下游處理側語意(此處 summarizeTries 皆 0 → 只剩 tier→collectedAt)')

@@ -3,11 +3,13 @@
 // 規則(出自 core/stores/holds 檔頭與 JSDoc):
 //   ①鍵＝物件:id:標準;同鍵未結案再登錄 → tries＋1、since 不變;已結案者再登錄 → 重開(前一段之處置存入 history)
 //   ②欄位不全、負責者不在清單 → 拋錯;豁免須記裁示者與內容;requestRetry 只對未結案者;逾期以時刻比較
-//   ③retryRequestedOf:要求晚於登錄之最後更新(以時刻比較,時區表示可不同;無法解析者依字面);pipelineDueOf:負責者為管線或要求了重試
+//   ③retryRequestedOf:要求晚於登錄之最後更新(以時刻比較,時區表示可不同;要求時刻無法解析者不算要求,登錄之時刻無法解析而有要求者算);
+//     pipelineDueOf:負責者為管線或要求了重試
 //   ④holdDeadlineOf:登錄時刻起若干天(時刻無法解析、天數非正數即拋)
 //   ⑤存量待判:holdStockUnfixable(已未結或已豁免者不重登;登錄即記帳列——含登錄前之記錄;缺集合即拋;原因未給者以 detail 組成同一格式)、closeStockHold(已不再違反之未結登錄結案、記結案列)、
 //     rollbackStockHold(回退登錄列:只動同一登錄——未結且 since＝帳列時刻;有登錄前之記錄者寫回、無者結案)、reopenStockHold(回退結案列:仍為該次所結者復原)、
 //     stockHoldProblems(登錄列已登錄、結案列之登錄在且已結案)
+//   ⑥寫入之時刻給了而非帶時差之時刻字串即拋 RangeError(先於讀寫),未給補現在;listHolds 依時刻排序,無法解析之舊值一律排最前並經 onUndated 列出
 // 執行:自套件根 npx mocha test/unit-holds.test.mjs(暫存 test/_tmp/holds-<pid>,測完即刪;不連網)
 
 import assert from 'node:assert/strict'
@@ -17,7 +19,7 @@ import { memStore } from './tools/memStore.mjs'
 import { tmpRoot, removeRoots } from './tools/captureTestKit.mjs'
 import {
     HOLD_STATUSES, HOLD_OWNERS, holdKey, putHold, resolveHold, waiveHold, requestRetry, listHolds, overdueHolds,
-    retryRequestedOf, pipelineDueOf, holdDeadlineOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems,
+    retryRequestedOf, pipelineDueOf, holdDeadlineOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems, undatedHoldsOf,
 } from '../src/core/stores/holds.mjs'
 
 describe('unit-holds', function() {
@@ -59,8 +61,9 @@ describe('unit-holds', function() {
         await putHold(st, H({ oid: 'n1' }), '2026-10-03T10:00:00+08:00')
         await putHold(st, H({ oid: 'n3', std: 'RS8', object: 'edges' }), T1)
         await assert.rejects(() => waiveHold(st, holdKey('notes', 'n2', 'ES15'), { by: '使用者' }), /須記裁示者與裁示內容/)
+        const before = { ...await st.get(holdKey('notes', 'n1', 'ES15')) }
         const r = await requestRetry(st, holdKey('notes', 'n1', 'ES15'), { at: T2 })
-        assert.equal(r.retryRequestedAt, T2)
+        assert.deepEqual(r, { ...before, retryRequestedAt: T2 }, '其餘各欄不變')
         assert.deepEqual((await listHolds(st, { status: 'open', object: 'notes' })).map((h) => h.oid), ['n1', 'n2'], '依 since 升冪')
         assert.deepEqual(overdueHolds(await listHolds(st), T2).map((h) => h.oid), ['n2'])
         const w = await waiveHold(st, holdKey('notes', 'n2', 'ES15'), { by: '使用者', ruling: '此篇為目錄頁,不提煉', at: T2 })
@@ -122,16 +125,113 @@ describe('unit-holds', function() {
         assert.throws(() => overdueHolds(h, ''), RangeError, '現在時刻必給;靜默回 [] 會使逾期者不被看見')
     })
 
-    it('retryRequestedOf:要求晚於登錄之最後更新才算(以時刻比較——時區表示不同之同一時刻不算晚);未要求、非物件為 false;無法解析者依字面', () => {
+    it('retryRequestedOf:要求晚於登錄之最後更新才算(以時刻比較——時區表示不同之同一時刻不算晚);未要求、非物件、要求時刻無法解析者為 false;登錄之 at 無法解析而有要求者為 true', () => {
         const at = '2026-10-05T02:00:00.000Z' // ＝ 10:00+08:00
         assert.equal(retryRequestedOf({ at, retryRequestedAt: '2026-10-05T10:00:01+08:00' }), true)
         assert.equal(retryRequestedOf({ at, retryRequestedAt: '2026-10-05T10:00:00+08:00' }), false, '同一時刻不算晚')
         assert.equal(retryRequestedOf({ at, retryRequestedAt: '2026-10-05T09:00:00+08:00' }), false, '+08:00 之字面較大但時刻較早——字串比較會誤判為晚')
         assert.equal(retryRequestedOf({ at: '2026-10-05T10:00:00+08:00', retryRequestedAt: '2026-10-05T03:00:00.000Z' }), true, '時刻較晚而字面較小')
-        assert.equal(retryRequestedOf({ at: 'T1', retryRequestedAt: 'T2' }), true, '無法解析 → 依字面')
+        // 無法解析者不比字面:要求時刻不合者不算要求;登錄之 at 不合(或無)而有要求者算
+        for (const x of ['昨天', 'T2', '2026-10-06', '2026-10-06T10:00:00', 5]) assert.equal(retryRequestedOf({ at, retryRequestedAt: x }), false, String(x))
+        for (const x of ['昨天', 'T1', '9999', '2026-10-05', 5, null]) assert.equal(retryRequestedOf({ at: x, retryRequestedAt: T1 }), true, String(x))
         assert.equal(retryRequestedOf({ at, retryRequestedAt: '' }), false)
         assert.equal(retryRequestedOf({ retryRequestedAt: T1 }), true, '登錄無 at 而有要求')
         for (const x of [null, undefined, 'x', [], {}]) assert.equal(retryRequestedOf(x), false)
+    })
+
+    it('寫入之時刻(登錄、結案、豁免、重試、存量之登錄與結案與回退):給了而非帶時差之時刻字串即拋 RangeError、不讀寫集合;未給補現在', async () => {
+        const BAD = ['昨天', 'T1', '2026-10-05', '2026-10-05T10:00:00', ' ', 5, true, {}, new Date(0)]
+        const row = { at: T1, object: 'hold', id: 'notes:n1:ES15', before: { hold: null } }
+        const WRITES = {
+            putHold: ['nowIso', (st, at) => putHold(st, H(), at)],
+            resolveHold: ['o.at', (st, at) => resolveHold(st, 'notes:n1:ES15', { at, how: 'h' })],
+            waiveHold: ['o.at', (st, at) => waiveHold(st, 'notes:n1:ES15', { at, by: '使用者', ruling: '照用' })],
+            requestRetry: ['o.at', (st, at) => requestRetry(st, 'notes:n1:ES15', { at })],
+            holdStockUnfixable: ['o.at', (st, at) => holdStockUnfixable(st, { ...H({ oid: 'n9' }), owner: 'user' }, { at, log: () => assert.fail('先記了帳列') })],
+            closeStockHold: ['o.at', (st, at) => closeStockHold(st, 'notes:n1:ES15', 'ES15', { at, log: () => assert.fail('先記了帳列') })],
+            rollbackStockHold: ['at', (st, at) => rollbackStockHold(st, row, at)],
+        }
+        for (const [name, [param, write]] of Object.entries(WRITES)) {
+            for (const at of BAD) {
+                const mem = memStore()
+                await putHold(mem, H(), T1)
+                const calls = []
+                const spy = Object.fromEntries(['get', 'replace', 'select', 'patch', 'del'].map((k) => [k, async (...a) => {
+                    calls.push(k)
+                    return mem[k](...a)
+                }]))
+                await assert.rejects(() => write(spy, at), (e) => e instanceof RangeError && e.message.startsWith(`invalid ${param}: must be a time string with timezone`), `${name} ${String(at)}`)
+                assert.deepEqual(calls, [], `${name} ${String(at)}`)
+            }
+        }
+        // 未給:補現在(帶時差;不寫入空白而使其後無從比先後)
+        for (const none of [undefined, null, '']) {
+            const st = memStore()
+            const t0 = Date.now()
+            const near = (v) => Date.parse(v) >= t0 - 1 && Date.parse(v) <= Date.now() + 1
+            const a = await putHold(st, H(), none)
+            const b = await requestRetry(st, a.id, { at: none })
+            const c = await resolveHold(st, a.id, { at: none })
+            await putHold(st, H(), T1)
+            const d = await waiveHold(st, a.id, { at: none, by: '使用者', ruling: '照用' })
+            assert.deepEqual([a.since === a.at, ...[a.at, b.retryRequestedAt, c.resolvedAt, d.waivedAt].map(near)], [true, true, true, true, true], String(none))
+        }
+    })
+
+    it('存量之登錄與結案:寫入完成才回傳;寫入失敗者拋出,不成未處理之拒絕', async () => {
+        const mem = memStore()
+        await putHold(mem, H(), T1)
+        const late = async (r) => {
+            await new Promise((resolve) => setImmediate(resolve))
+            await mem.replace(r)
+        }
+        const slow = { ...mem, replace: late }
+        assert.equal(await closeStockHold(slow, 'notes:n1:ES15', 'ES15', { at: T2 }), true)
+        assert.equal((await mem.get('notes:n1:ES15')).status, 'resolved')
+        await holdStockUnfixable(slow, { ...H({ oid: 'n9' }), owner: 'user' }, { at: T2 })
+        assert.equal((await mem.get('notes:n9:ES15')).since, T2)
+        const fail = async () => {
+            throw new Error('寫入失敗')
+        }
+        const bad = { ...mem, replace: fail }
+        await assert.rejects(() => closeStockHold(bad, 'notes:n9:ES15', 'ES15', { at: T2 }), /寫入失敗/)
+        await assert.rejects(() => holdStockUnfixable(bad, { ...H({ oid: 'n8' }), owner: 'user' }, { at: T2 }), /寫入失敗/)
+        // 回退登錄列(登錄前無記錄者):寫入失敗即拋、登錄不動;寫入完成才回 true
+        const row = { at: T2, object: 'hold', id: 'notes:n9:ES15', before: { hold: null } }
+        await assert.rejects(() => rollbackStockHold(bad, row, T2), /寫入失敗/)
+        assert.equal((await mem.get('notes:n9:ES15')).status, 'open')
+        assert.equal(await rollbackStockHold(slow, row, T2), true)
+        assert.equal((await mem.get('notes:n9:ES15')).status, 'resolved')
+    })
+
+    it('listHolds 依 since 之時刻(時區表示可不同)再依 id;無法解析之舊值一律排最前(不隨其字面而異)並經 onUndated 列出;undatedHoldsOf 列出各登錄無法解析之時刻欄', async () => {
+        const at = T1
+        const rows = [
+            { id: 'late', since: '2026-09-01T01:00:00Z', at },
+            { id: 'early', since: '2026-09-01T08:30:00+08:00', at }, // ＝ 00:30Z:時刻較早而字面較大
+            { id: 'b-same', since: '2026-09-01T02:00:00Z', at },
+            { id: 'a-same', since: '2026-09-01T10:00:00+08:00', at },
+            { id: 'z-old', since: '昨天', at }, // 字面大於各時刻
+            { id: 'y-old', since: '2026-08-01', at }, // 字面小於各時刻
+            { id: 'x-none', at },
+        ]
+        const want = ['x-none', 'y-old', 'z-old', 'early', 'late', 'a-same', 'b-same']
+        for (const list of [rows, [...rows].reverse()]) {
+            const seen = []
+            assert.deepEqual((await listHolds(memStore(list), {}, { onUndated: (x) => seen.push(x) })).map((h) => h.id), want)
+            assert.deepEqual(seen.map((x) => x.map((h) => [h.id, h.fields]).sort()), [[['x-none', ['since']], ['y-old', ['since']], ['z-old', ['since']]]])
+        }
+        // 篩選後沒有者不通知;未給回呼者照排
+        await listHolds(memStore(rows), { status: 'open' }, { onUndated: () => assert.fail('不在篩選結果內') })
+        for (const opt of [undefined, null, {}, { onUndated: 'x' }]) assert.equal((await listHolds(memStore(rows), {}, opt)).length, 7)
+        assert.deepEqual(undatedHoldsOf([
+            { id: 'ok', status: 'open', since: T1, at: T1 },
+            { id: 'ok2', status: 'open', since: T1, at: T1, deadline: '', retryRequestedAt: T2 },
+            { id: 'd', status: 'open', since: T1, at: T1, deadline: '2026-11-01' },
+            { id: 'all', status: 'resolved', since: '昨天', at: '', deadline: 'x', retryRequestedAt: 'y' },
+            null,
+        ]), [{ id: 'd', status: 'open', fields: ['deadline'] }, { id: 'all', status: 'resolved', fields: ['since', 'at', 'deadline', 'retryRequestedAt'] }])
+        for (const v of [undefined, null, 'x', {}]) assert.deepEqual(undatedHoldsOf(v), [])
     })
 
     it('pipelineDueOf:負責者為管線,或使用者要求了重試', () => {

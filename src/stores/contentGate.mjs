@@ -20,6 +20,7 @@
 //   文件落 raw 時記 healthV,存量由 stores/healthRecheck 依版本重判(長度條件以落庫時記之原長 fullLength 判)。
 
 import isestr from 'wsemi/src/isestr.mjs'
+import { oneline } from '../core/runnerPackage.mjs'
 import { toPatterns } from '../core/util/patterns.mjs'
 import { sha1, cutAtChar } from '../core/util/text.mjs'
 import { gateDetectorProblems } from '../core/util/injectables.mjs'
@@ -214,7 +215,7 @@ export function dedupeText(text, opt = {}) {
     const s = String(text || '')
     const minLen = Number.isInteger(opt?.minLen) && opt.minLen > 0 ? opt.minLen : 40
     const seen = new Set()
-    const keyOf = (u) => u.replace(/\s+/g, ' ').trim()
+    const keyOf = (u) => oneline(u, null)
     const keep = (u) => {
         const k = keyOf(u)
         if (k.length < minLen) return true

@@ -20,6 +20,10 @@ import { openRunOf } from '../src/core/stores/stockRun.mjs'
 import { stockLedgerRowsOf } from '../src/core/stores/stockLedger.mjs'
 import { readBenchVocabFile, loadBenchCases, defineBenchRole } from '../src/bench/benchKit.mjs'
 
+// 時刻之代號(寫入端拒收非帶時差之時刻字串)
+const T1 = '2026-10-05T01:00:00+08:00'
+const T2 = '2026-10-05T02:00:00+08:00'
+
 const BOM = String.fromCodePoint(0xFEFF)
 
 describe('unit-capture-run-files', function() {
@@ -277,7 +281,7 @@ describe('unit-capture-run-files', function() {
                 promptOf: () => 'p',
                 verdictOf: () => ({ cls: 'yes', valid: true, problem: '', fields: {} }),
             })
-            const row = { at: 'T1', object: 'doc', id: 'd1' }
+            const row = { at: T1, object: 'doc', id: 'd1' }
             const cases = [
                 ['a.jsonl', `${JSON.stringify({ id: 'd1' })}\n${JSON.stringify({ id: 'd2' })}\n`, (f) => {
                     const bad = []
@@ -288,8 +292,8 @@ describe('unit-capture-run-files', function() {
                 ['led.jsonl', `${JSON.stringify(row)}\n`, (f) => stockLedgerRowsOf(f)],
                 ['run.json', JSON.stringify({ version: 1, stages: [{ name: 's' }] }), (f) => readRunSummary(f)],
                 ['start.json', JSON.stringify({ version: 1, stamp: '20261006120000' }), (f) => readRunStart(f)],
-                ['mark.json', JSON.stringify({ ats: ['T1'], rows: ['T1||doc|d1'] }), (f) => {
-                    const r = openRunOf(f, 'T2')
+                ['mark.json', JSON.stringify({ ats: [T1], rows: [`${T1}||doc|d1`] }), (f) => {
+                    const r = openRunOf(f, T2)
                     return [r.ats, r.rows]
                 }],
                 ['vocab.json', JSON.stringify({ domain: '天文' }), (f) => readBenchVocabFile(f)],

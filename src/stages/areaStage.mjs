@@ -24,6 +24,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import fetchWebByCurl from 'w-fetch-web/src/fetchWebByCurl.mjs'
 import { stdReport, rejectChainOpts, stageFields } from '../core/kernel.mjs'
 import { oneline } from '../core/runnerPackage.mjs'
@@ -72,10 +73,11 @@ const VALIDATE_USES = Object.freeze({ 'services.openAlex': { base: 'str', mailto
  * // => 1 0 true
  */
 export async function writeAreasProjection(stores, dirs, opt = {}) {
+    const dir = fsGetAbsPath(dirs.knowledge) // 先於讀集合之等待定案
     const areas = (await stores.areas.select()).filter((a) => a.id !== AREA_META_ID)
     const sourcesById = new Map((await stores.sources.select({ kind: 'grid' })).map((s) => [s.id, s]))
-    fsCreateFolder(dirs.knowledge)
-    const file = path.resolve(dirs.knowledge, 'areas.md')
+    fsCreateFolder(dir)
+    const file = path.resolve(dir, 'areas.md')
     fs.writeFileSync(file, renderAreasMd(areas, sourcesById, { nowIso: isParamObj(opt) ? opt.nowIso : undefined }), 'utf8')
     return { file, areas, sourcesById }
 }

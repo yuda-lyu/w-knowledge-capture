@@ -13,13 +13,14 @@
 //   他處改動,或記錄已不在——不動,帳列照留(回退時報衝突)。
 
 import fs from 'fs'
+import path from 'path'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { dropBom } from '../util/blankChars.mjs'
-import { errText } from '../util/errText.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import { writeFileAtomic } from '../util/fileIo.mjs'
-import { strOf as s, sameValue } from '../util/values.mjs'
+import { strOf as s, sameValue, timeTZOrNow } from '../util/values.mjs'
 import { readJsonlRows } from '../util/jsonl.mjs'
 import { isHoldOfRow } from './holds.mjs'
 import { stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf } from './stockLedger.mjs'
@@ -30,8 +31,9 @@ import { stockLedgerRowsOf, stockLedgerWriter, appendRollbackRow, rollbackPlanOf
  * @param {Object} r 輸入帳列 { at, seq?, object, id }
  * @returns {String} 回傳鍵
  * @example
- * console.log(rowKeyOf({ at: 'T', seq: 0, object: 'doc', id: 'd1' }), rowKeyOf({ at: 'T', object: 'doc', id: 'd1' }))
- * // => T|0|doc|d1 T||doc|d1
+ * let at = '2026-09-01T00:00:00Z'
+ * console.log(rowKeyOf({ at, seq: 0, object: 'doc', id: 'd1' }), rowKeyOf({ at, object: 'doc', id: 'd1' }))
+ * // => 2026-09-01T00:00:00Z|0|doc|d1 2026-09-01T00:00:00Z||doc|d1
  */
 export function rowKeyOf(r) {
     return `${r?.at}|${r?.seq ?? ''}|${r?.object}|${r?.id}`
@@ -68,8 +70,9 @@ export function valueStateOf(cur, row) {
  * @param {Object} row 輸入帳列(取 at、object、before.hold)
  * @returns {String} 回傳 'done'(仍為該次所登錄或所結者)、'unwritten'(與登錄前相同)或 'changed'
  * @example
- * const row = { at: 'T1', object: 'hold', id: 'k', before: { hold: null } }
- * console.log(holdStateOf({ status: 'open', since: 'T1' }, row), holdStateOf(null, row), holdStateOf({ status: 'waived', since: 'T1' }, row))
+ * const at = '2026-09-01T00:00:00Z'
+ * const row = { at, object: 'hold', id: 'k', before: { hold: null } }
+ * console.log(holdStateOf({ status: 'open', since: at }, row), holdStateOf(null, row), holdStateOf({ status: 'waived', since: at }, row))
  * // => done unwritten changed
  */
 export function holdStateOf(cur, row) {
@@ -78,7 +81,7 @@ export function holdStateOf(cur, row) {
 }
 
 /**
- * 讀標記檔(檔頭【標記檔】)
+ * 讀標記檔(檔頭【標記檔】)。不存在才當成沒有未完之執行;訊息只記檔名與原因之種類,不帶檔案內容
  *
  * @param {String} file 輸入標記檔路徑(空字串＝沒有)
  * @returns {Object} 回傳 { ats:Array, rows:Array, exists:Boolean }
@@ -87,21 +90,18 @@ export function holdStateOf(cur, row) {
 function readMark(file) {
     const none = { ats: [], rows: [], exists: false }
     if (!file) return none
-    try {
-        const v = JSON.parse(dropBom(fs.readFileSync(file, 'utf8')))
-        if (!isobj(v) || !isarr(v.ats) || !isarr(v.rows)) throw new Error('形狀不符')
-        return { ats: v.ats, rows: v.rows, exists: true }
-    }
-    catch (e) {
-        if (e?.code === 'ENOENT') return none
-        throw new Error(`未完之存量處置之標記檔讀不到或無法解析（${file}）：${errText(e)}`)
-    }
+    const r = fsReadJson(file)
+    if (r.state === 'missing') return none
+    const v = r.success
+    if (isobj(v) && isarr(v.ats) && isarr(v.rows)) return { ats: v.ats, rows: v.rows, exists: true }
+    const why = r.error === undefined ? '形狀不符' : (r.state === 'corrupt' ? '內容不是合法之 JSON' : `讀不到（${r.error?.code ?? r.state}）`)
+    throw new Error(`未完之存量處置之標記檔讀不到或無法解析（${path.basename(file)}）：${why}`)
 }
 
 /**
  * 讀標記檔並開一次執行(檔頭【標記檔】):只管標記檔,不記帳
  *
- * @param {String} file 輸入標記檔路徑(空字串＝不用標記檔:begin、end 皆不作用)
+ * @param {String} file 輸入標記檔路徑(相對者以呼叫當下之工作目錄為基準;空字串＝不用標記檔:begin、end 皆不作用)
  * @param {String} at 輸入本次執行之時刻
  * @returns {Object} 回傳 { ats:Array(中止之執行之時刻), rows:Array(未完之帳列之鍵;rowKeyOf), begin:()=>void(第一次寫入前呼叫;重複呼叫只寫一次,失敗即拋),
  *   end:(rows)=>void(正常結束;rows 為仍未完之帳列之鍵,沒有者刪除標記檔) }
@@ -111,24 +111,25 @@ function readMark(file) {
  * fs.mkdirSync('./state', { recursive: true })
  * const file = './state/demo-mark.json'
  * fs.rmSync(file, { force: true }) //先清掉舊檔,範例可重複執行
- * openRunOf(file, 'T1').begin() // 開始寫入後中止:沒有呼叫 end
- * const run = openRunOf(file, 'T2')
+ * openRunOf(file, '2026-09-01T00:00:00Z').begin() // 開始寫入後中止:沒有呼叫 end
+ * const run = openRunOf(file, '2026-09-02T00:00:00Z')
  * console.log(run.ats, run.rows)
- * // => [ 'T1' ] []
+ * // => [ '2026-09-01T00:00:00Z' ] []
  * run.end([])
  * console.log(fs.existsSync(file))
  * // => false
  */
 export function openRunOf(file, at) {
-    const prior = readMark(file)
+    const abs = fsGetAbsPath(file) // begin、end 隔著集合之等待才呼叫
+    const prior = readMark(abs)
     let exists = prior.exists
     let begun = false
-    const save = (ats, rows) => writeFileAtomic(file, JSON.stringify({ ats, rows }))
+    const save = (ats, rows) => writeFileAtomic(abs, JSON.stringify({ ats, rows }))
     return {
         ats: prior.ats,
         rows: prior.rows,
         begin: () => {
-            if (!file || begun) return
+            if (!abs || begun) return
             save([...prior.ats, at], prior.rows)
             begun = true
             exists = true
@@ -137,7 +138,7 @@ export function openRunOf(file, at) {
             if (!exists) return
             try {
                 if (isarr(rows) && rows.length) save([], rows)
-                else fs.unlinkSync(file)
+                else fs.unlinkSync(abs)
             }
             catch {
                 // 檔頭【標記檔】:留著者下次多接續一遍
@@ -151,7 +152,7 @@ export function openRunOf(file, at) {
  *
  * @param {String} ledgerFile 輸入處置帳絕對路徑(空字串＝不落檔、無從接續)
  * @param {String} name 輸入標記檔之名(各工作不同,如 'cs10')
- * @param {String} at 輸入本次處置之時刻
+ * @param {String} [at] 輸入本次處置之時刻(帶時差之時刻字串;未給補現在)
  * @param {Function} keep 輸入 (列)=>Boolean:本工作之列
  * @returns {Object} 回傳 {
  *   open:Array(前次未完之帳列;依檔內順序),
@@ -163,7 +164,7 @@ export function openRunOf(file, at) {
  *   keepOpen:(列)=>void(仍未完,留待再執行),
  *   settle:async (列, 判定)=>void(記帳後失敗之列:判定〔async (列) => 現況〕為 unwritten 者作廢,其餘及作廢不成者留待再執行),
  *   end:()=>void(正常結束) }
- * @throws {Error} 標記檔讀不到或無法解析、或處置帳讀不到(非不存在)時拋出(先於任何寫入)
+ * @throws {Error} 時刻給了而非帶時差之時刻字串(invalid at: …)、標記檔讀不到或無法解析、或處置帳讀不到(非不存在)時拋出(先於任何寫入)
  * @example
  * import fs from 'fs'
  * const file = './state/demo-ledger.jsonl'
@@ -177,15 +178,17 @@ export function openRunOf(file, at) {
  * // => [ 'd1' ] 0
  */
 export function stockRunOf(ledgerFile, name, at, keep) {
-    const mark = openRunOf(isestr(ledgerFile) ? `${ledgerFile}.${name}-apply.json` : '', at)
+    const when = timeTZOrNow(at, 'at') // 標記檔、帳列與作廢列同一時刻
+    ledgerFile = fsGetAbsPath(ledgerFile) // 各方法隔著集合之等待才呼叫
+    const mark = openRunOf(isestr(ledgerFile) ? `${ledgerFile}.${name}-apply.json` : '', when)
     const open = mark.ats.length || mark.rows.length
         ? stockLedgerRowsOf(ledgerFile, { allowBad: true, keep }).filter((r) => mark.ats.includes(r.at) || mark.rows.includes(rowKeyOf(r)))
         : []
     const known = new Set(mark.rows.length ? readJsonlRows(ledgerFile).filter((r) => !r.rollbackOf).map(rowKeyOf) : [])
-    const w = stockLedgerWriter(ledgerFile, at, { seq: true })
+    const w = stockLedgerWriter(ledgerFile, when, { seq: true })
     const left = new Set()
     const drop = (row, why) => {
-        appendRollbackRow(ledgerFile, row, at, { voided: why })
+        appendRollbackRow(ledgerFile, row, when, { voided: why })
         const i = w.rows.indexOf(row)
         if (i >= 0) w.rows.splice(i, 1)
     }

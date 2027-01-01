@@ -16,6 +16,7 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import { isTargetReplyCode } from '../core/util/httpCode.mjs'
 import { isParamObj } from '../core/util/paramObj.mjs'
 
@@ -119,7 +120,7 @@ export function ladderFor(cls, opt = {}) {
  * // => true false
  */
 export function browserQueueOn(capture) {
-    return Number(capture?.browser?.perRun) > 0
+    return isenum(capture?.browser?.perRun, { use: 'positive' })
 }
 
 /**

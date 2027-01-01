@@ -194,8 +194,7 @@ describe('unit-capture-strict-range', function() {
         return k === 'openalexTitle' ? [] : k === 'article' ? { ok: false, reason: 'timeout', message: '' } : new Map()
     }]))
     const TIME_TEXT = 'a time string with timezone: YYYY-MM-DDTHH:mm:ss[.sss] followed by Z or ±hh:mm'
-    const AT_BAD = [[5, true, {}, ['x']], 'a non-empty string']
-    const AT12_BAD = [[5, true, {}, ['x'], '2026-10-06', '2026-10-06T00:00:00'], TIME_TEXT] // 處置時刻另為待判期限之起點
+    const AT_BAD = [[5, true, {}, ['x'], '昨天', '2026-10-06', '2026-10-06T00:00:00'], TIME_TEXT]
     const LEDGER_ROWS10 = [{ at: AT, object: 'doc', id: 'd2', stds: ['CS10'], before: { status: 'noted' }, after: { status: 'noted' } }]
     const PLAN10 = { groups: [{ id: 'g', keeper: 'd1', others: [{ doc: 'd2' }] }] }
     const PLAN12 = { items: [{ object: 'area', id: 'a1', field: 'label', before: '机器学习', after: '機器學習' }] }
@@ -205,7 +204,7 @@ describe('unit-capture-strict-range', function() {
         ['applyCs10Fix', (st, opt) => applyCs10Fix(st, PLAN10, opt), { at: AT_BAD, ledgerFile: 'path' }],
         ['rollbackCs10Fix', (st, opt) => rollbackCs10Fix(st, LEDGER_ROWS10, opt), { at: AT_BAD, ledgerFile: 'path', acceptCurrent: 'bool' }],
         ['planCs12Fix', (st, opt) => planCs12Fix(st, opt), { ids: 'list', limit: 'count1', locale: null }],
-        ['applyCs12Fix', (st, opt) => applyCs12Fix(st, PLAN12, opt), { at: AT12_BAD, ledgerFile: 'path', locale: null }],
+        ['applyCs12Fix', (st, opt) => applyCs12Fix(st, PLAN12, opt), { at: AT_BAD, ledgerFile: 'path', locale: null }],
         ['rollbackCs12Fix', (st, opt) => rollbackCs12Fix(st, [], opt), { at: AT_BAD, ledgerFile: 'path', acceptCurrent: 'bool' }],
         ['auditCaptureStandards', (st, opt) => auditCaptureStandards({ stores: st }, opt), { material: 'bool', only: 'list', maxIds: 'count0', clueTypes: 'list' }],
         ['refetchSources', (st, opt) => refetchSources(REFETCH_DEPS(st), opt), { apply: 'bool', limit: 'count1', ids: 'list', methods: 'list', retry: [['ALL', 'true', 1, 0, [], {}], 'a boolean or \'all\''] }],

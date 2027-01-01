@@ -7,7 +7,9 @@
 //   帳列與寫入之先後屬各工作:一律先記帳列再寫(見【先記後寫之作廢列與 seq】)——先寫後記者,於兩步之間中止即留下帳上沒有之改動,無從回退。
 // 【壞行即拒(fail-closed)】讀帳回報無法解析或非物件之列(行號與原因;含檔尾截斷——截斷之列其處置前之值已失,略過即無從還原、亦無人知道)。
 //   各工作之讀帳(stockLedgerRowsOf)遇壞行即拋,呼叫端確認後明給 allowBad 才略過。
-// 【時刻】since 以時刻比較(時區表示可不同;任一無法解析時依字面);at 取某次套用之列(字面相等:同一次套用之列 at 相同)。
+// 【時刻】寫入端(stockAtOf、stockLedgerWriter、appendRollbackRow)之時刻給了而非帶時差之時刻字串即拒,未給者補現在。since 以時刻比較(時區表示
+//   可不同);列之 at 無法解析之舊值不與 since 比先後,亦不退回比字面——列於 undated,stockLedgerRowsOf 比照壞行即拋(allowBad 才略過)。
+//   at 取某次套用之列(字面相等:同一次套用之列 at 相同)。
 // 【逐件錯誤列】預演、套用、回退逐件隔離,失敗之件記 { id, object, error } 而續處置他件——列之形狀與訊息之上限只在 stockErrorOf
 //   (四工作與使用端同用;原各寫一份)。
 // 【回退＝撤銷該次處置之效果(回退防護;rollbackPlanOf)】值列記該次處置所動之單位之處置前(before)與處置後(after)——處置前不存在之單位
@@ -35,8 +37,9 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
-import { strOf as s, canonOf, sameValue, msOfTimeTZ, msOfTimeTZParam } from '../util/values.mjs'
+import { strOf as s, canonOf, sameValue, msOfTimeTZ, msOfTimeTZParam, timeTZOrNow } from '../util/values.mjs'
 import { cutAtChar } from '../util/text.mjs'
 import { readJsonlRows, appendJsonlRow } from '../util/jsonl.mjs'
 import { strictReader, funOf, boolOf, valueOf, ledgerFileOf } from '../captureOptions.mjs'
@@ -55,16 +58,16 @@ export const STOCK_LEDGER_FILE = 'stock-fix.jsonl'
  * @param {Object} deps 輸入依賴物件(讀 dirs.state)
  * @param {Object} opt 輸入設定物件(讀 ledgerFile)
  * @param {String} where 輸入呼叫處之名稱(錯誤訊息用)
- * @returns {String} 回傳處置帳路徑
+ * @returns {String} 回傳處置帳之絕對路徑(相對者以呼叫當下之工作目錄為基準:其後之讀寫隔著集合之等待)
  * @throws {Error} 兩者皆未給時拋出(寫入須可回退與稽核);opt.ledgerFile 給了而非非空白字串時拋出(invalid opt.ledgerFile: …)——退回預設之帳檔,帳列即不在呼叫端所指之處
  * @example
- * console.log(stockLedgerFileOf({ dirs: { state: '/kb/state' } }, {}, 'apply').replace(/\\/g, '/'))
- * // => /kb/state/stock-fix.jsonl
+ * console.log(stockLedgerFileOf({ dirs: { state: 'c:/kb/state' } }, {}, 'apply').replace(/\\/g, '/'))
+ * // => c:/kb/state/stock-fix.jsonl
  */
 export function stockLedgerFileOf(deps, opt, where) {
     const own = ledgerFileOf(strictReader('stockLedgerFileOf', opt))
-    if (own) return own
-    if (isestr(deps?.dirs?.state)) return path.join(deps.dirs.state, STOCK_LEDGER_FILE)
+    if (own) return fsGetAbsPath(own)
+    if (isestr(deps?.dirs?.state)) return fsGetAbsPath(path.join(deps.dirs.state, STOCK_LEDGER_FILE))
     throw new Error(`${where} 需要處置帳之路徑（opt.ledgerFile 或 deps.dirs.state）——寫入須記帳，否則無從回退與稽核`)
 }
 
@@ -74,7 +77,7 @@ export function stockLedgerFileOf(deps, opt, where) {
  * @param {Object} deps 輸入依賴物件(讀 clock.iso8;回 undefined、null、空字串者取現在)
  * @param {Object} opt 輸入設定物件(讀 at)
  * @returns {String} 回傳 ISO 時刻
- * @throws {Error} opt.at 給了而非字串(invalid opt.at: …)、或未給 opt.at 而 deps.clock.iso8() 回其他而非帶時差之時刻字串(invalid deps.clock.iso8(): …)時拋出——
+ * @throws {Error} opt.at 給了而非帶時差之時刻字串(invalid opt.at: …)、或未給 opt.at 而 deps.clock.iso8() 回其他而非帶時差之時刻字串(invalid deps.clock.iso8(): …)時拋出——
  *   改取主機之時間會使帳列之時刻與呼叫端所知者不同,其後以時刻取列即對不上
  * @example
  * console.log(stockAtOf({}, { at: '2026-09-01T00:00:00Z' }), stockAtOf({ clock: { iso8: () => '2026-09-02T08:00:00+08:00' } }, {}))
@@ -82,27 +85,8 @@ export function stockLedgerFileOf(deps, opt, where) {
  */
 export function stockAtOf(deps, opt) {
     const own = opt?.at
-    if (own !== undefined && own !== null && own !== '') {
-        if (!isestr(own)) throw new Error('invalid opt.at: must be a non-empty string')
-        return own
-    }
-    const now = deps?.clock?.iso8?.()
-    msOfTimeTZParam(now, 'deps.clock.iso8()')
-    return isestr(now) ? now : new Date().toISOString()
-}
-
-/**
- * 兩個時刻之先後(兩者皆帶時差者以時刻比較;任一不是——代號時刻、省略偏移之舊值——依字面比較,不依主機時區解讀)
- *
- * @param {String} a 輸入時刻
- * @param {String} b 輸入時刻
- * @returns {Boolean} 回傳 a 是否不早於 b
- */
-function notBefore(a, b) {
-    const ta = msOfTimeTZ(a)
-    const tb = msOfTimeTZ(b)
-    if (Number.isFinite(ta) && Number.isFinite(tb)) return ta >= tb
-    return a >= b
+    if (Number.isFinite(msOfTimeTZParam(own, 'opt.at'))) return own
+    return timeTZOrNow(deps?.clock?.iso8?.(), 'deps.clock.iso8()')
 }
 
 /**
@@ -143,9 +127,9 @@ function undoneRowsOf(all) {
  * @param {String} file 輸入處置帳絕對路徑(不存在或非字串 → 無列)
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Function} [opt.keep] 輸入 (列) => Boolean,只留本工作之列(未給＝全部)
- * @param {String} [opt.since] 輸入只取此時刻起之列(帶時差之時刻字串;以時刻比較,列之 at 非帶時差者依字面;未給〔undefined、null、空字串〕不篩)
+ * @param {String} [opt.since] 輸入只取此時刻起之列(帶時差之時刻字串;以時刻比較,列之 at 無法解析者不列於 rows 而列於 undated;未給〔undefined、null、空字串〕不篩)
  * @param {String} [opt.at] 輸入只取此時刻之列(某次套用;字面相等;未給〔undefined、null〕不篩)
- * @returns {Object} 回傳 { rows:Array(依檔內順序), bad:[{ line:行號(1 起), error }] }
+ * @returns {Object} 回傳 { rows:Array(依檔內順序), bad:[{ line:行號(1 起), error }], undated:Array(給了 since 而時刻無法解析、無從比先後之列;依檔內順序) }
  * @throws {Error} opt 給了而非一般物件(invalid opt: …)或含不認得之鍵、since 給了而非帶時差之時刻字串(invalid opt.since: …)、at 給了而非非空字串
  *   (invalid opt.at: …)、keep 給了而非函數(invalid opt.keep: …)時拋出,先於讀帳——當成未給會回全部之列,交回退即撤銷每一次處置
  * @example
@@ -163,19 +147,19 @@ function undoneRowsOf(all) {
 export function parseStockLedger(file, opt = {}) {
     // 篩選之鍵先驗(先於讀帳):給了而不合即拋——當成未給會回全部列,回退即擴及不該回退者。各取一次:驗的值即篩選的值
     const rd = strictReader('parseStockLedger', opt, 'opt', ['keep', 'since', 'at'])
-    const since = valueOf(rd, 'since')
-    msOfTimeTZParam(since, 'opt.since')
+    const from = msOfTimeTZParam(valueOf(rd, 'since'), 'opt.since') // 未給為 NaN
     const at = rd.strict('at', null, isestr, 'a non-empty string')
     const keep = funOf(rd, 'keep') ?? (() => true)
-    if (!isestr(file)) return { rows: [], bad: [] }
+    if (!isestr(file)) return { rows: [], bad: [], undated: [] }
     // 讀法為 JSONL 共用件(缺檔空、壞行逐行回報;讀取失敗拋)——壞行之處置(拒或略過)在本層
     const bad = []
     const all = readJsonlRows(file, { onBad: (b) => bad.push(b) })
     // 回退列(含作廢列、取代列)之對應(檔頭【一列回退列抵銷一列】)
     const undone = undoneRowsOf(all)
-    const rows = all.filter((r) => !r.rollbackOf && !undone.has(r) && keep(r) &&
-        (!isestr(since) || notBefore(s(r.at), since)) && (at === null || s(r.at) === at))
-    return { rows, bad }
+    const mine = all.filter((r) => !r.rollbackOf && !undone.has(r) && keep(r) && (at === null || s(r.at) === at))
+    if (!Number.isFinite(from)) return { rows: mine, bad, undated: [] }
+    const undated = mine.filter((r) => !Number.isFinite(msOfTimeTZ(r.at)))
+    return { rows: mine.filter((r) => msOfTimeTZ(r.at) >= from), bad, undated }
 }
 
 /**
@@ -186,17 +170,17 @@ export function parseStockLedger(file, opt = {}) {
 export const STOCK_LEDGER_BAD_LINES = 'STOCK_LEDGER_BAD_LINES'
 
 /**
- * 讀處置帳之列(parseStockLedger 之列);有無法解析之列即拋(fail-closed),opt.allowBad 為 true 才略過
+ * 讀處置帳之列(parseStockLedger 之列);有無法解析之列,或給了 since 而有時刻無法解析之列,即拋(fail-closed),opt.allowBad 為 true 才略過
  *
  * @param {String} file 輸入處置帳絕對路徑
  * @param {Object} [opt={}] 輸入設定物件(同 parseStockLedger 再加 allowBad)
  * @param {Function} [opt.keep] 輸入 (列) => Boolean,只留本工作之列(未給＝全部)
  * @param {String} [opt.since] 輸入只取此時刻起之列(帶時差之時刻字串;同 parseStockLedger)
  * @param {String} [opt.at] 輸入只取此時刻之列(某次套用;字面相等)
- * @param {Boolean} [opt.allowBad=false] 輸入是否略過無法解析之列(true 才略過;否則遇壞行即拋)
+ * @param {Boolean} [opt.allowBad=false] 輸入是否略過無法解析之列與時刻無法解析之列(true 才略過;否則遇之即拋)
  * @returns {Array} 回傳列陣列(依檔內順序)
- * @throws {Error} opt、since、at、keep 給了而無效或含不認得之鍵(同 parseStockLedger)、allowBad 給了而非布林(invalid opt.allowBad: …);有無法解析之列而未給 allowBad 時拋出
- *   (訊息列行號;code 為 STOCK_LEDGER_BAD_LINES、bad 為無法解析之列)
+ * @throws {Error} opt、since、at、keep 給了而無效或含不認得之鍵(同 parseStockLedger)、allowBad 給了而非布林(invalid opt.allowBad: …);有無法解析之列或時刻無法解析之列而未給 allowBad 時拋出
+ *   (訊息列行號或筆數;code 為 STOCK_LEDGER_BAD_LINES、bad 為無法解析之列、undated 為時刻無法解析之列)
  * @example
  * import fs from 'fs'
  * let file = './state/demo-ledger.jsonl'
@@ -217,11 +201,14 @@ export const STOCK_LEDGER_BAD_LINES = 'STOCK_LEDGER_BAD_LINES'
 export function stockLedgerRowsOf(file, opt = {}) {
     const rd = strictReader('stockLedgerRowsOf', opt, 'opt', ['keep', 'since', 'at', 'allowBad'])
     const allowBad = boolOf(rd, 'allowBad', false)
-    const { rows, bad } = parseStockLedger(file, { keep: valueOf(rd, 'keep'), since: valueOf(rd, 'since'), at: valueOf(rd, 'at') })
-    if (bad.length && !allowBad) {
-        const e = new Error(`處置帳 ${file} 有 ${bad.length} 行無法解析（${bad.slice(0, 5).map((b) => `第 ${b.line} 行：${b.error}`).join('；')}）——截斷或手改之列其處置前之值不可得，回退與連鎖斷言須先處理（確認後以 allowBad 略過）`)
+    const { rows, bad, undated } = parseStockLedger(file, { keep: valueOf(rd, 'keep'), since: valueOf(rd, 'since'), at: valueOf(rd, 'at') })
+    if ((bad.length || undated.length) && !allowBad) {
+        const e = new Error(bad.length
+            ? `處置帳 ${file} 有 ${bad.length} 行無法解析（${bad.slice(0, 5).map((b) => `第 ${b.line} 行：${b.error}`).join('；')}）——截斷或手改之列其處置前之值不可得，回退與連鎖斷言須先處理（確認後以 allowBad 略過）`
+            : `處置帳 ${file} 有 ${undated.length} 列之時刻無法解析（${undated.slice(0, 5).map((r) => `${s(r.object)}:${s(r.id)}`).join('、')}）——無從判定是否在 since 之後，須先改正其時刻或改以 at 取列（確認後以 allowBad 略過）`)
         e.code = STOCK_LEDGER_BAD_LINES
         e.bad = bad
+        e.undated = undated
         throw e
     }
     return rows
@@ -350,13 +337,13 @@ const ROW_ERROR_PREFIX = 'onRow 拋錯（帳列已記，處置照常）：'
  * 寫列器:每列 { at, ...列 } 立即附寫(首次寫入時建目錄);未給帳檔者只收於記憶體;opt.seq 開啟時每列另帶 seq(由帳內同一 at 既有之最大序號加 1 起,
  *   沒有則 0 起——作廢列與回退列據以精確對應;檔頭【先記後寫之作廢列與 seq】)
  *
- * @param {String} file 輸入處置帳絕對路徑(空字串＝不落檔)
- * @param {String} at 輸入本次處置之時刻
+ * @param {String} file 輸入處置帳路徑(相對者以建立當下之工作目錄為基準;空字串＝不落檔)
+ * @param {String} [at] 輸入本次處置之時刻(帶時差之時刻字串;未給補現在)
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Function} [opt.onRow] 輸入 (列)=>void,每寫一列即呼叫;拋錯或回傳之 Promise 拒絕者收於 rowErrors,不中止處置(檔頭【onRow 之失敗不影響處置】)
  * @param {Boolean} [opt.seq=false] 輸入是否每列帶 seq
  * @returns {Object} 回傳 { log:(列)=>列(附寫失敗即拋,帳上不留該列), rows:Array(本次寫之列), rowErrors:Array(onRow 之失敗;stockErrorOf 之形狀) }
- * @throws {Error} 開 seq 而帳檔讀不到(非不存在)時拋出(建立時即拋,先於任何寫入)
+ * @throws {Error} 時刻給了而非帶時差之時刻字串(invalid at: …)、開 seq 而帳檔讀不到(非不存在)時拋出(建立時即拋,先於任何寫入)
  * @example
  * let { log, rows } = stockLedgerWriter('', '2026-09-01T00:00:00Z', { seq: true })
  * log({ object: 'doc', id: 'd1' })
@@ -368,6 +355,8 @@ const ROW_ERROR_PREFIX = 'onRow 拋錯（帳列已記，處置照常）：'
  * // => ]
  */
 export function stockLedgerWriter(file, at, opt = {}) {
+    const when = timeTZOrNow(at, 'at')
+    const abs = fsGetAbsPath(file)
     const rows = []
     const rowErrors = []
     const tell = (r) => {
@@ -384,11 +373,11 @@ export function stockLedgerWriter(file, at, opt = {}) {
     }
     let n = 0
     if (opt?.seq === true && isestr(file)) {
-        for (const r of readJsonlRows(file)) if (s(r.at) === s(at) && Number.isInteger(r.seq) && r.seq >= n) n = r.seq + 1
+        for (const r of readJsonlRows(abs)) if (r.at === when && Number.isInteger(r.seq) && r.seq >= n) n = r.seq + 1
     }
     const log = (row) => {
-        const r = opt?.seq === true ? { at, seq: n++, ...row } : { at, ...row }
-        if (isestr(file)) appendLedgerRow(file, r)
+        const r = opt?.seq === true ? { at: when, seq: n++, ...row } : { at: when, ...row }
+        if (isestr(file)) appendLedgerRow(abs, r)
         rows.push(r)
         if (isfun(opt?.onRow)) tell(r)
         return r
@@ -402,10 +391,10 @@ export function stockLedgerWriter(file, at, opt = {}) {
  *
  * @param {String} file 輸入處置帳絕對路徑(空字串＝不寫)
  * @param {Object} r 輸入被回退之帳列
- * @param {String} at 輸入回退之時刻
+ * @param {String} [at] 輸入回退之時刻(帶時差之時刻字串;未給補現在)
  * @param {Object} [extra] 輸入附帶欄位(不覆寫 at、rollbackOf、rollbackOfSeq、object、id;被回退列無 seq 者所帶之 rollbackOfSeq 不寫入——會改而抵銷另一列)
  * @returns {undefined} 無回傳值(未給帳檔者不寫)
- * @throws {Error} 附寫失敗時拋出(帳上不留該列)
+ * @throws {Error} 時刻給了而非帶時差之時刻字串(invalid at: …)、附寫失敗時拋出(帳上不留該列)
  * @example
  * import fs from 'fs'
  * let file = './state/demo-ledger.jsonl'
@@ -419,9 +408,10 @@ export function stockLedgerWriter(file, at, opt = {}) {
  * // => 0
  */
 export function appendRollbackRow(file, r, at, extra) {
+    const when = timeTZOrNow(at, 'at')
     if (!isestr(file)) return
     const { rollbackOfSeq, ...rest } = isParamObj(extra) ? extra : {}
-    appendLedgerRow(file, { ...rest, at, rollbackOf: r.at, ...(Number.isInteger(r.seq) ? { rollbackOfSeq: r.seq } : {}), object: r.object, id: r.id })
+    appendLedgerRow(file, { ...rest, at: when, rollbackOf: r.at, ...(Number.isInteger(r.seq) ? { rollbackOfSeq: r.seq } : {}), object: r.object, id: r.id })
 }
 
 /**

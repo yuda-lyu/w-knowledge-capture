@@ -20,6 +20,7 @@
 
 import fs from 'fs'
 import path from 'path'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import { isDirectRun } from '../core/util/cli.mjs'
 import { errText } from '../core/util/errText.mjs'
 
@@ -30,7 +31,8 @@ import { errText } from '../core/util/errText.mjs'
  * @returns {Promise} 回傳 Promise，完成時行程以 exit 0 結束(寫檔失敗 exit 1)
  */
 async function main(argv) {
-    const [url, optsFile, outputPath] = argv
+    const [url, optsFile] = argv
+    const outputPath = fsGetAbsPath(argv[2]) // 抓取完成後才寫
     process.env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH || ''}`
 
     const writeOut = (result) => {

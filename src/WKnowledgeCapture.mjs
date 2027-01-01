@@ -82,6 +82,7 @@ import * as assemblyKitNs from './core/assemblyKit.mjs'
 import * as promptsNs from './core/prompts.mjs'
 import * as runtimeNs from './core/runtime.mjs'
 import * as dirsNs from './core/dirs.mjs'
+import * as uniquePathNs from './core/uniquePath.mjs'
 import * as vocabDefaultNs from './core/vocab/vocabDefault.mjs'
 import * as vocabKitNs from './core/vocab/vocabKit.mjs'
 import * as docPolicyNs from './core/stores/docPolicy.mjs'
@@ -169,6 +170,7 @@ export * from './core/assemblyKit.mjs'
 export * from './core/prompts.mjs'
 export * from './core/runtime.mjs'
 export * from './core/dirs.mjs'
+export * from './core/uniquePath.mjs'
 export * from './core/vocab/vocabDefault.mjs'
 export * from './core/vocab/vocabKit.mjs'
 export * from './core/stores/docPolicy.mjs'
@@ -211,7 +213,7 @@ const NAMESPACES = [
     docStandardsNs, registryNs, auditNs, cs10FixNs, cs12FixNs, verdictNs, textFormsNs, localeNs,
     benchKitNs, benchRolesNs, areaBenchNs, promptFpNs,
     reviveDocsNs, refetchSourcesNs, docStockFixNs, rejectsNs, logContractNs, browserHygieneNs, runSummaryNs, provenanceNs, runnerPackageNs,
-    kernelNs, assemblyKitNs, promptsNs, runtimeNs, dirsNs, vocabDefaultNs, vocabKitNs, docPolicyNs, docTextsNs, noteFieldsNs, frontierPolicyNs, holdsNs, stockLedgerNs, stockRunNs, resendTargetNs, jsonlNs,
+    kernelNs, assemblyKitNs, promptsNs, runtimeNs, dirsNs, uniquePathNs, vocabDefaultNs, vocabKitNs, docPolicyNs, docTextsNs, noteFieldsNs, frontierPolicyNs, holdsNs, stockLedgerNs, stockRunNs, resendTargetNs, jsonlNs,
     fileIoNs, pathEntryNs, queueAgeNs, httpCodeNs, netGuardNs, stageReserveNs, textNs, valuesNs, cliNs, tableNs, webNs, recordsNs, patternsNs, injectablesNs, entryNs,
 ]
 

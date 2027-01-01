@@ -94,7 +94,9 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import strFindSimilar from 'wsemi/src/strFindSimilar.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import buildOutputValidator from 'wsemi/src/buildOutputValidator.mjs'
 import dispatchAiFallback from 'w-dispatch-ai/src/dispatchAiFallback.mjs'
 import dispatchAiWkf from 'w-dispatch-ai/src/dispatchAiWkf.mjs'
@@ -180,12 +182,12 @@ function coolDetect(r) {
 }
 
 /**
- * 取正數值(非正數或非有限數回 null)
+ * 取正數值(數字或十進位之數字字串;非正數、非有限數或其他型別回 null)
  *
  * @param {*} v 輸入任意值
  * @returns {Number|null} 回傳正數或 null
  */
-const posNum = (v) => (Number.isFinite(v) && v > 0 ? v : null)
+const posNum = (v) => (isenum(v, { use: 'positive' }) ? Number(v) : null)
 
 /**
  * 設定值之正整數(席位 budgetMs 等:非正整數視為未給;與 w-dispatch-ai 之設定值同一判準 iseint)
@@ -398,7 +400,8 @@ export function createAiAdapter(opt) {
         opt = {}
     }
 
-    const { ai, envFile, env, workspace, clock } = opt
+    const { ai, envFile, env, clock } = opt
+    const workspace = fsGetAbsPath(opt.workspace) // 每次派送才建立與使用
     if (!isParamObj(ai) || !isestr(workspace)) {
         throw new Error('createAiAdapter 需要 { ai(settings.ai), workspace(AI 子進程工作目錄) }；金鑰以 envFile 或 env 給（皆未給則讀 process.env）')
     }

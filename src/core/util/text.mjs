@@ -7,6 +7,7 @@
 
 import crypto from 'crypto'
 import str2sha from 'wsemi/src/str2sha.mjs'
+import { oneline } from '../runnerPackage.mjs'
 import { dropBlanks } from './blankChars.mjs'
 
 /**
@@ -265,7 +266,7 @@ const meaningfulChars = (s) => [...String(s ?? '').normalize('NFKC').replace(/[\
  * // => { text: '2015-01 至 2025-08；另 2018-2024', cut: false, from: 29 }(上限內無界 → 不截)
  */
 export function cutAtBoundary(text, max, opt = {}) {
-    const s = String(text ?? '').replace(/\s+/g, ' ').trim()
+    const s = oneline(text, null)
     const chars = [...s]
     if (!(Number.isInteger(max) && max > 0) || chars.length <= max) return { text: s, cut: false, from: chars.length }
     const re = opt.boundaryRe instanceof RegExp ? new RegExp(opt.boundaryRe.source, opt.boundaryRe.flags.includes('g') ? opt.boundaryRe.flags : `${opt.boundaryRe.flags}g`) : /[。！？；!?;]/g

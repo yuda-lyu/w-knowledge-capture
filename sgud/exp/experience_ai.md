@@ -1,6 +1,6 @@
 # 累積經驗 — AI 調度層(§1、§1.1、§2、§27)
 
-> 本檔記本套件 AI 調度層(`src/core/ai/`)與其上游 w-dispatch-ai 供應商目錄之累積經驗:目錄 id 漂移之三種形狀、prompt 長度上限、JSON 取最後一段。節號沿用原節號;對應規則見 `../rule/rulebook_core.md`(AI-*),現況見 `../state/state.md`。
+> 本檔記本套件 AI 調度層(`src/core/ai/`)與其上游 w-dispatch-ai 供應商目錄之累積經驗:目錄 id 漂移之三種形狀、prompt 長度上限、JSON 取最後一段。節號沿用原節號;對應規則見 `../rule/rulebook_ai.md`(AI-*),現況見 `../state/state.md`。
 
 ## 1. AI 供應商目錄:id 隨上游目錄漂移之三種形狀
 

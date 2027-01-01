@@ -11,6 +11,8 @@
 // 【上限之來源分兩類】呼叫端明給之逐 id 覆寫,與條目固有之上限(條目自帶 maxPromptChars、kind 之硬上限〔表目前留空〕);
 //   固有上限屬隱含行為,呼叫端可只採明給者(opt.inherent:false)。
 
+import isenum from 'wsemi/src/isenum.mjs'
+
 /** 依 kind 之硬上限(來源:w-dispatch-ai 各 dispatch* 之實作);未列者無上限。目前無命令列型轉接器列入(antigravity 自 w-dispatch-ai 1.0.80 起超長改走 stdin),表留空、機制保留 */
 export const KIND_MAX_PROMPT_CHARS = Object.freeze({})
 
@@ -42,11 +44,11 @@ export function maxPromptCharsOf(entry, overrides = {}, opt = {}) {
     if (!entry) return Infinity
     if (Object.prototype.hasOwnProperty.call(overrides || {}, entry.id)) {
         const v = overrides[entry.id]
-        return Number.isFinite(v) && v > 0 ? v : Infinity
+        return isenum(v, { use: 'positive' }) ? Number(v) : Infinity
     }
     if (opt?.inherent === false) return Infinity
     const n = entry.maxPromptChars ?? KIND_MAX_PROMPT_CHARS[entry.kind]
-    return Number.isFinite(n) && n > 0 ? n : Infinity
+    return isenum(n, { use: 'positive' }) ? Number(n) : Infinity
 }
 
 /**

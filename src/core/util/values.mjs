@@ -1,6 +1,6 @@
 // values.mjs — 值之共用小工具:有無給值(given)、任意值之字串(strOf)、文字值(textValueOf)、只收字串之文字值(strictTextOf)、文字值之清單(textListOf)、
 //   去重(uniq)、JSON 深複本(jsonClone)、碼元序比較(cmp)、物件之鍵集檢核(unknownKeysProblem／checkKeys)、值之正規化比較(canonOf／sameValue)、
-//   帶時差之時刻字串(msOfTimeTZ／msOfTimeTZParam)
+//   帶時差之時刻字串(msOfTimeTZ／msOfTimeTZParam／timeTZOrNow)、記錄之時刻欄之排序(timeOrderOf)
 //
 // 【時刻字串須帶時差】省略偏移之日期時間依主機時區解讀、只給日期者依 UTC 解讀,同一輸入在不同主機得不同結果;公開入口之時刻參數給了而
 //   不合即拋(msOfTimeTZParam);待判期限、重試時刻、剔除清單之決定時刻、處置帳之列、來源記錄之形狀檢核遇不合之已存值得 NaN、走各處之
@@ -12,16 +12,15 @@
 
 import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
-import istimeTZ from 'wsemi/src/istimeTZ.mjs'
-import istimemsTZ from 'wsemi/src/istimemsTZ.mjs'
+import timeTZ2ms from 'wsemi/src/timeTZ2ms.mjs'
 import { isParamObj } from './paramObj.mjs'
 
 /** 帶時差之時刻字串之種類描述(msOfTimeTZParam 之錯誤訊息) */
 const TIME_TZ_KIND = 'a time string with timezone: YYYY-MM-DDTHH:mm:ss[.sss] followed by Z or ±hh:mm'
 
 /**
- * 帶時差之時刻字串 → 毫秒:只收原始字串之秒或毫秒時刻加 Z 或 ±hh:mm(wsemi istimeTZ／istimemsTZ),其餘回 NaN
- *   (不依主機時區解讀;持久化資料之舊值由呼叫端依其「無法解析」處置)
+ * 帶時差之時刻字串 → 毫秒:只收原始字串之秒或毫秒時刻加 Z 或 ±hh:mm(wsemi timeTZ2ms),其餘回 NaN
+ *   (不依主機時區解讀;持久化資料之舊值由呼叫端依其「無法解析」處置)。回 NaN 而不回 null:NaN 與任何值比大小皆為否,null 會被當成 0
  *
  * @param {*} v 輸入任意值
  * @returns {Number} 回傳毫秒;非帶時差之時刻字串回 NaN
@@ -30,7 +29,7 @@ const TIME_TZ_KIND = 'a time string with timezone: YYYY-MM-DDTHH:mm:ss[.sss] fol
  * // => 1791165600000 NaN NaN
  */
 export function msOfTimeTZ(v) {
-    return istimeTZ(v) || istimemsTZ(v) ? Date.parse(v) : NaN
+    return timeTZ2ms(v) ?? NaN
 }
 
 /**
@@ -56,6 +55,74 @@ export function msOfTimeTZParam(v, name, opt = {}) {
     const ms = msOfTimeTZ(v)
     if (!Number.isFinite(ms)) throw new (opt.E ?? Error)(`invalid ${name}: must be ${TIME_TZ_KIND}`)
     return ms
+}
+
+/**
+ * 寫入用之時刻:給了者須為帶時差之時刻字串(不合即拋,同 msOfTimeTZParam),原樣回傳;未給(undefined、null、空字串)補現在(UTC)
+ *   ——記入持久化資料之時刻日後要比先後,不合格式或空白者一旦寫入即無從判定
+ *
+ * @param {*} v 輸入參數值
+ * @param {String} name 輸入參數名稱(用於錯誤訊息)
+ * @param {Object} [opt={}] 輸入設定物件
+ * @param {Function} [opt.E=Error] 輸入錯誤類別
+ * @returns {String} 回傳時刻字串
+ * @throws {Error} 給了而不合時拋出(類別為 opt.E)
+ * @example
+ * console.log(timeTZOrNow('2026-10-05T10:00:00+08:00', 'nowIso'), msOfTimeTZ(timeTZOrNow('', 'nowIso')) > 0)
+ * // => 2026-10-05T10:00:00+08:00 true
+ *
+ * try { timeTZOrNow('昨天', 'o.at') } catch (e) { console.log(e.message) }
+ * // => invalid o.at: must be a time string with timezone: YYYY-MM-DDTHH:mm:ss[.sss] followed by Z or ±hh:mm
+ */
+export function timeTZOrNow(v, name, opt = {}) {
+    return Number.isFinite(msOfTimeTZParam(v, name, { E: opt.E })) ? v : new Date().toISOString()
+}
+
+/** timeOrderOf 依時刻字串暫存之筆數上限 */
+const TIME_MEMO_MAX = 10_000
+
+/**
+ * 依時刻欄升冪之比較器:以毫秒比較(時區表示可不同);未給或無法解析者不與有效時刻比先後,一律排最前(opt.last 為 true 者一律排最後),彼此相等
+ *   ——末位鍵(id 等)由呼叫端以 || 接續
+ *
+ * 各記錄之毫秒只算一次(依記錄暫存,欄值改變即重算),同一時刻字串亦只解析一次(同批寫入者時刻相同):大量排序不因逐次解析而變慢
+ *
+ * @param {String} field 輸入時刻欄名
+ * @param {Object} [opt={}] 輸入設定物件
+ * @param {Boolean} [opt.last=false] 輸入未給或無法解析者是否排最後
+ * @returns {Function} 回傳比較器函數 (a:Object, b:Object)=>Number，供 Array.prototype.sort 使用
+ * @example
+ * let rows = [{ id: 'b', at: '2026-09-01T01:00:00Z' }, { id: 'x' }, { id: 'a', at: '2026-09-01T08:30:00+08:00' }]
+ * console.log(rows.sort(timeOrderOf('at')).map((r) => r.id), rows.sort(timeOrderOf('at', { last: true })).map((r) => r.id))
+ * // => [ 'x', 'a', 'b' ] [ 'a', 'b', 'x' ]
+ */
+export function timeOrderOf(field, opt = {}) {
+    const none = opt.last === true ? Infinity : -Infinity
+    const memo = new WeakMap() // 記錄 → { v:欄值, k:排序鍵 }
+    const byText = new Map() // 時刻字串 → 排序鍵(比較器可能長留於模組,故筆數有上限,滿即清空)
+    const parse = (v) => {
+        const ms = msOfTimeTZ(v)
+        return Number.isFinite(ms) ? ms : none
+    }
+    const orderOf = (v) => {
+        if (typeof v !== 'string') return parse(v)
+        let k = byText.get(v)
+        if (k === undefined) {
+            k = parse(v)
+            if (byText.size >= TIME_MEMO_MAX) byText.clear()
+            byText.set(v, k)
+        }
+        return k
+    }
+    const keyOf = (r) => {
+        const v = r[field]
+        const hit = memo.get(r)
+        if (hit && hit.v === v) return hit.k
+        const k = orderOf(v)
+        memo.set(r, { v, k })
+        return k
+    }
+    return (a, b) => cmp(keyOf(a), keyOf(b))
 }
 
 /**
@@ -257,4 +324,4 @@ export function sameValue(a, b) {
     return canonOf(a) === canonOf(b)
 }
 
-export default { given, strOf, textValueOf, strictTextOf, textListOf, uniq, jsonClone, cmp, unknownKeysProblem, checkKeys, canonOf, sameValue, msOfTimeTZ, msOfTimeTZParam }
+export default { given, strOf, textValueOf, strictTextOf, textListOf, uniq, jsonClone, cmp, unknownKeysProblem, checkKeys, canonOf, sameValue, msOfTimeTZ, msOfTimeTZParam, timeTZOrNow, timeOrderOf }

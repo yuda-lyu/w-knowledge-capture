@@ -129,7 +129,7 @@ async function archiveNow(ctx, msg, rec, o = {}) {
 export const mwTitleSkip = (opt = {}) => {
 
     //check
-    const ownPatterns = strictReader('mwTitleSkip', opt).strict('patterns', null, (v) => Array.isArray(v) && v.every((x) => x instanceof RegExp), 'an array of RegExp')
+    const ownPatterns = strictReader('mwTitleSkip', opt).strictArr('patterns', null, { check: (x) => x instanceof RegExp }, 'an array of RegExp')
     const read = (settings) => readSettings('mwTitleSkip', settings, { articles: { skipTitlePatterns: !ownPatterns && 'patterns' } }).articles
 
     return usingSettings(defineMw({

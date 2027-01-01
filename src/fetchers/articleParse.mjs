@@ -12,8 +12,10 @@
 
 import fetchWeb from 'w-fetch-web/src/fetchWeb.mjs'
 import fetchWebByCurl from 'w-fetch-web/src/fetchWebByCurl.mjs'
+import getHtmlTitleText from 'w-fetch-web/src/getHtmlTitleText.mjs'
 import decodeEntities from 'w-dwdata-hub/src/decodeEntities.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import { oneline } from '../core/runnerPackage.mjs'
 import { normalizeUrl } from '../core/util/web.mjs'
 import { cutAtChar } from '../core/util/text.mjs'
 import { DEFAULT_SITE_ADAPTERS } from './siteAdapters.mjs'
@@ -96,7 +98,7 @@ export function extractLinks(html, baseUrl) {
         if (!m) break
         done = close.lastIndex
         // 連結文字會成為轉錄文件的 title(送 AI 的素材),故須解 HTML 實體
-        const text = decodeEntities(s.slice(end, m.index).replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
+        const text = oneline(decodeEntities(s.slice(end, m.index).replace(/<[^>]+>/g, '')), null)
         try {
             href = new URL(href, baseUrl).toString()
         }
@@ -238,6 +240,28 @@ export const FEED_PROBE_MAX_CANDIDATES = 8
 const COMMON_FEED_PATHS = ['/feed', '/feed/', '/rss', '/rss.xml', '/feed.xml', '/atom.xml', '/index.xml', '/blog/feed']
 
 /**
+ * feed 之標題(檔內第一個 title 元素;可帶屬性,CDATA 取其內容,實體已還原,壓成單行)
+ *
+ * @param {String} xml 輸入 feed 原文
+ * @returns {String} 回傳標題(沒有為空字串)
+ */
+function feedTitleOf(xml) {
+    // CDATA 之內容為純文字:去其外層,其內之小於符號改寫為實體,取標題時才不被當成標籤之開頭。逐段往後找而不用正則:大量未終止之
+    //   起始記號會使正則自每一個起點各掃到檔尾(耗時隨長度平方增加);未終止者其後原樣
+    const open = '<![CDATA['
+    const close = ']]>'
+    let out = ''
+    let from = 0
+    for (;;) {
+        const a = xml.indexOf(open, from)
+        const b = a < 0 ? -1 : xml.indexOf(close, a + open.length)
+        if (b < 0) return getHtmlTitleText(out + xml.slice(from))
+        out += xml.slice(from, a) + xml.slice(a + open.length, b).replaceAll('<', '&lt;')
+        from = b + close.length
+    }
+}
+
+/**
  * 判斷文字前段是否含 RSS/Atom/RDF 的根標籤特徵,用於確認抓回內容確實是 feed(而非僅「路徑看起來像」)
  *
  * @param {*} text 輸入待判斷文字，null／undefined 視為空字串
@@ -299,8 +323,7 @@ export async function discoverFeed(siteUrl) {
     for (const c of [...new Set(candidates)].slice(0, FEED_PROBE_MAX_CANDIDATES)) {
         const fr = await fetchWebByCurl(c, { timeoutMs: FEED_PROBE_TIMEOUT_MS, maxRetries: FEED_PROBE_MAX_RETRIES })
         if (fr.status === 'success' && looksLikeFeed(fr.html)) {
-            const siteTitle = (fr.html.match(/<title>([^<]*)<\/title>/i)?.[1] || '').trim()
-            return { ok: true, feedUrl: c, siteTitle }
+            return { ok: true, feedUrl: c, siteTitle: feedTitleOf(fr.html) }
         }
     }
     return { ok: false, message: r.status === 'success' ? '未找到可用 feed' : `首頁抓取失敗:${r.message}` }

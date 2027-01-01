@@ -59,12 +59,12 @@ const KINDS = Object.freeze({
     bool: (rd, k) => boolOf(rd, k, undefined),
     fun: (rd, k) => funOf(rd, k) ?? undefined,
     str: testOf((v) => typeof v === 'string', 'a string'),
-    strs: testOf((v) => isarr(v) && v.every((x) => typeof x === 'string'), 'an array of strings'),
+    strs: (rd, k) => rd.strictArr(k, undefined, { check: (x) => typeof x === 'string' }, 'an array of strings'),
     patterns: patternsOf,
     seat: whyOf(seatProblem),
     detectors: whyOf((v) => gateDetectorProblems(v).join('；')),
     timers: testOf((v) => isParamObj(v) && Object.values(v).every((x) => iseint(x, TIMER)), 'an object of non-negative integers'),
-    objs: testOf((v) => isarr(v) && v.every(isParamObj), 'an array of objects'),
+    objs: (rd, k) => rd.strictArr(k, undefined, { check: isParamObj }, 'an array of objects'),
 })
 
 /** 健全閘所用之設定(capture.standards;正文閘、feed 退路閘與瀏覽器子行程之閘同一組) */

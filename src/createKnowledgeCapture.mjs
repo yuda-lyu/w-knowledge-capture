@@ -108,7 +108,7 @@ const PIPELINE_NAME = '知識抓取'
  * @param {Object} [cfg.aiAdapter] 輸入整組置換之 AI 調度層(須具 callJson(prompt, check, { spec, budgetMs?, shouldStop? }))，未給用內建 createAiAdapter
  * @param {Object} [cfg.aiOptions] 輸入內建調度層之建構選項(安裝端之資產:{ providerPick?, exes?, persistStore?, usageCounter? };鍵見 core/assemblyKit 之
  *   AI_OPTIONS_KEYS),注入 aiAdapter 時不用
- * @param {Array} [cfg.stages] 輸入整組自訂之子階段陣列({ name, run(ctx) })，給了即取代內建子階段(與 stageOpts 擇一)
+ * @param {Array} [cfg.stages] 輸入整組自訂之子階段陣列({ name, run(ctx, { signal }) };signal 為 AbortSignal，抓取階段逾時或整輪中止時中止)，給了即取代內建子階段(與 stageOpts 擇一)
  * @param {Object} [cfg.stageOpts] 輸入各內建子階段之 opt { hygiene, seedSync, listFetch, detailFetch, docMaintain, expand, areas }(含 tap)
  * @param {Array} [cfg.fetchers] 輸入安裝方抓取器(同 id 置換內建、新 id 追加)
  * @param {Array} [cfg.siteAdapters] 輸入站台 adapter(同 id 置換套件自帶、其餘排前)
@@ -259,7 +259,7 @@ export function createKnowledgeCapture(cfg = {}) {
          * @returns {Object} 回傳 { dirs, settings, clock, ai, domains, registry, identity(去重身分;管線外登記文件之 id 須經之,externalDocOf),
          *   locale(語言設定), lmdb, data, vocab(已解析之詞彙表), deadlineMs, lockStaleMs,
          *   startupWarnings, scheduleLimitMin(未給為 null), envFile, aiWorkspace(注入 cfg.aiAdapter 時為 null), lockFile(cfg.lock 為 false 時為 null),
-         *   collections(openStores 開啟之集合對外名) }；envFile／aiWorkspace／lockFile 為絕對路徑(相對路徑以當下 cwd 解析,與實際讀寫相同)
+         *   collections(openStores 開啟之集合對外名) }；dirs、lmdb.path、envFile／aiWorkspace／lockFile 為絕對路徑(於本函數執行當下定案,與實際讀寫相同;行程其後切換工作目錄不影響)
          */
         info: () => assemblyInfoOf({
             dirs,

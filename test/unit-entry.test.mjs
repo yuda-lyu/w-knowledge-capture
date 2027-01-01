@@ -157,14 +157,14 @@ describe('unit-entry', function() {
             'promptSigText', 'promptSigsProblem', 'promptOverridesOf', 'promptTextOf', 'promptCtxOf', 'overridablePrompt', 'promptDomainOf', 'promptsForDomain', 'promptDomainConflicts', 'mergeDomains', 'checkDataKeys', 'resolveDataCfg',
             'composeNamespaces', 'captureVocabDefaultOf', 'benchVoteMissingOf',
             'runtimeCfgOf', 'applyConceptFold', 'seatsFrom', 'seatLabelsFrom', 'checkKeys', 'unknownKeysProblem', 'vocabHeadOf', 'pickVocabKeys', 'mergeGuideFields', 'renameChainProblems',
-            'holdKey', 'putHold', 'resolveHold', 'waiveHold', 'requestRetry', 'listHolds', 'overdueHolds', 'retryRequestedOf', 'pipelineDueOf', 'holdDeadlineOf',
+            'holdKey', 'putHold', 'resolveHold', 'waiveHold', 'requestRetry', 'listHolds', 'overdueHolds', 'retryRequestedOf', 'pipelineDueOf', 'holdDeadlineOf', 'undatedHoldsOf',
             'holdStockUnfixable', 'closeStockHold', 'rollbackStockHold', 'reopenStockHold', 'stockHoldProblems', 'rollbackPlanOf', 'rollbackWriteOf', 'writeRollback', 'canonOf', 'sameValue',
             'stockLedgerFileOf', 'stockAtOf', 'parseStockLedger', 'stockLedgerRowsOf', 'stockLedgerWriter', 'appendRollbackRow', 'stockErrorOf', 'readJsonlRows', 'appendJsonlRows', 'appendJsonlRow',
             'rejectListOf', 'rowsToCsv', 'rowsToMd', 'refetchSources', 'reviveDeadDocs',
             'buildRunSummary', 'writeRunSummary', 'writeRunStart', 'readRunSummary', 'readRunStart', 'subReportOf', 'createLogger',
-            'resolveRuntime', 'limitMinOfDeadline', 'expandDirs', 'resolveVocab', 'acquireLock', 'inspectLock', 'createNetGuard', 'genClockTZ',
+            'resolveRuntime', 'limitMinOfDeadline', 'expandDirs', 'absPathOf', 'uniquePathOf', 'resolveVocab', 'acquireLock', 'inspectLock', 'createNetGuard', 'genClockTZ',
             'archiveDocText', 'docTextOf', 'packText', 'unpackText', 'defineMw', 'applyTaps', 'runChainOverMsgs', 'stdReport', 'execCliJsonFile',
-            'given', 'strOf', 'textValueOf', 'strictTextOf', 'textListOf', 'uniq', 'jsonClone', 'cmp', 'isDirectRun',
+            'given', 'strOf', 'textValueOf', 'strictTextOf', 'textListOf', 'uniq', 'jsonClone', 'cmp', 'timeTZOrNow', 'timeOrderOf', 'isDirectRun',
             'typeName', 'chunk', 'groupBy', 'vocabKeyOf', 'paginateByVocab', 'inputVocabProblemsOf', 'domainNeedsOf', 'noVerdict', 'benchPintOf', 'batchOption', 'callJsonShapeOf',
         ]
         for (const k of FUNCS) assert.equal(typeof WKnowledgeCapture[k], 'function', k)

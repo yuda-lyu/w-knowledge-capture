@@ -233,6 +233,9 @@ describe('unit-bench-kit', function() {
         assert.deepEqual(plan.pages.map((p) => p.ids), [['t1', 't2', 't3'], ['t4'], ['t5'], ['t6', 't7']])
         assert.match(plan.pages[2].prompt, /（範圍：天文）/, '自帶詞彙之案以其詞彙組提示詞')
         assert.doesNotMatch(plan.pages[0].prompt, /範圍/)
+        const own = (id, vocab) => ({ ...TOPIC.cases[0], id, input: { ...TOPIC.cases[0].input, vocab } })
+        const owns = [own('a1', { scope: '天文', kbLabel: '甲' }), own('a2', { kbLabel: '甲', scope: '天文' }), own('a3', { scope: '化學' })]
+        assert.deepEqual(planBench(topicRole, { cases: { ...TOPIC, cases: owns } }).pages.map((p) => p.ids), [['a1', 'a2'], ['a3']], '自帶詞彙相同者(不論鍵之次序)同頁,不同者換頁')
         const ai = pageStub({ good: right })
         const r = await runBench(topicRole, { models: ['good'], cases: TOPIC, aiAdapter: ai, clock: FIXED })
         assert.deepEqual(ai.calls.map((c) => `${c.texts.join('+')}#${c.k}`), [

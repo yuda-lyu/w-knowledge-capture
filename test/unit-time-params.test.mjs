@@ -2,7 +2,7 @@
 // 規則(依本套件規格 sgud/rule/rulebook_package.md〈時刻字串須帶時差〉):
 //   ①時刻參數給了(非 undefined／null／空字串)即須為帶時差之時刻字串——YYYY-MM-DDTHH:mm:ss[.sss] 後接 Z 或 ±hh:mm;
 //     省略偏移、只給日期、寬鬆寫法、非原始字串一律拋 `invalid <名稱>: must be …`(不回顯輸入值),且先於任何讀寫;未給者行為不變
-//   ②持久化資料中非帶時差之舊值不依主機時區解讀:各讀取處走既有之「無法解析」處置(依字面、不列、時刻不明、記為形狀違反)
+//   ②持久化資料中非帶時差之舊值不依主機時區解讀、亦不比字面:各讀取處走既有之「無法解析」處置(不列並列出、時刻不明、記為形狀違反)
 //   ③同一輸入之結果與主機時區無關
 // 執行:自套件根 npx mocha test/unit-time-params.test.mjs(暫存 test/_tmp/time-params-<pid>,測完即刪;不連網、不呼叫 AI)
 
@@ -107,10 +107,11 @@ describe('unit-time-params', function() {
 
     describe('處置帳之 since', function() {
 
-        it('帶時差之 since 以時刻比較(含邊界);列之 at 省略偏移者依字面比較', () => {
-            for (const since of SAME.slice(0, 1)) assert.deepEqual(parseStockLedger(ledger, { since }).rows.map((r) => r.id), ['on'], since)
-            // 以 Z 寫之同一界線:帶時差之列仍以時刻比較;舊值列依字面(T05 晚於 T02)
-            assert.deepEqual(parseStockLedger(ledger, { since: '2026-10-05T02:00:00Z' }).rows.map((r) => r.id), ['on', 'legacy'])
+        it('帶時差之 since 以時刻比較(含邊界),各寫法同一結果;列之 at 省略偏移者不比先後:不列於 rows、列於 undated', () => {
+            for (const since of SAME) {
+                const r = parseStockLedger(ledger, { since })
+                assert.deepEqual([r.rows.map((x) => x.id), r.undated.map((x) => x.id)], [['on'], ['legacy']], since)
+            }
         })
 
         it('未給(undefined／null／空字串)回全部列', () => {
@@ -172,12 +173,12 @@ describe('unit-time-params', function() {
             for (const now of [...BAD, '', null, undefined]) assert.throws(() => holdDeadlineOf(now, 1), { name: 'RangeError', message: msg('nowIso') }, label(now))
         })
 
-        it('retryRequestedOf:兩者皆帶時差以時刻比較;任一非帶時差依字面比較', () => {
+        it('retryRequestedOf:以時刻比較;要求時刻非帶時差者不算要求,登錄之時刻非帶時差而有要求者算(皆不比字面)', () => {
             assert.equal(retryRequestedOf({ at: '2026-10-05T02:00:00Z', retryRequestedAt: '2026-10-05T10:00:01+08:00' }), true, '時刻較晚')
             assert.equal(retryRequestedOf({ at: '2026-10-05T02:00:00Z', retryRequestedAt: '2026-10-05T09:59:59+08:00' }), false, '時刻較早而字面較大')
-            // 舊值省略偏移:依字面(03 晚於 02),不依主機時區換算
-            assert.equal(retryRequestedOf({ at: '2026-10-05T02:00:00Z', retryRequestedAt: '2026-10-05T03:00:00' }), true)
-            assert.equal(retryRequestedOf({ at: '2026-10-05T03:00:00', retryRequestedAt: '2026-10-05T02:00:00Z' }), false)
+            // 舊值省略偏移:字面較大(03 對 02)亦不算要求;登錄側者字面較大(03 對 02)仍算
+            assert.equal(retryRequestedOf({ at: '2026-10-05T02:00:00Z', retryRequestedAt: '2026-10-05T03:00:00' }), false)
+            assert.equal(retryRequestedOf({ at: '2026-10-05T03:00:00', retryRequestedAt: '2026-10-05T02:00:00Z' }), true)
         })
 
         const H = (deadline) => ({ object: 'note', oid: 'n1', std: 'SS2', reason: 'r', next: 'n', owner: 'user', deadline })
@@ -312,12 +313,13 @@ describe('unit-time-params', function() {
                 rejectsAll: ['on', 'before', 'legacy'],
                 rejectsBad: msg('opt.since'),
                 ledgerSince: ['on'],
+                ledgerUndated: ['legacy'],
                 ledgerBad: msg('opt.since'),
                 overdue: ['due'],
                 overdueBad: msg('nowIso'),
                 deadlineBad: msg('nowIso'),
                 putBad: msg('h.deadline'),
-                retry: true,
+                retry: false,
                 source: ['disabledAt 非時刻字串'],
                 deferBad: msg('cfg.nowIso'),
                 reprobeBad: msg('cfg.nowIso'),

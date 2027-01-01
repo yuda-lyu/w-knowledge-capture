@@ -475,6 +475,7 @@ describe('unit-capture-areas', function() {
                 new Map([[id, { judged: 10, yielded: 4, freshHist: [0.5, 0.7], mode: 'fresh' }]]), { nowIso: NOW })
             assert.match(md, /\| 甲 \| q \| 自動 \| active \| 追新 \| 10 \| 0\.40 \| 0\.60 \| 主概念「甲概念」 \|/)
             assert.match(md, /冷卻中之已拒候選 1 個：乙/)
+            assert.match(renderAreasMd([{ id: 'n', label: '甲|乙\n 丙', origin: 'auto', status: 'active' }], new Map()), /^\| 甲／乙 丙 \| {2}\| 自動 \| active \|/m, '儲存格:豎線換全形、換行併為一格;未給者為空')
         })
 
         it('writeAreasProjection(領域子階段每輪末與維運工具同一寫法):讀領域(中繼記錄不列)與 grid 來源,寫 <dirs.knowledge>/areas.md(內容＝renderAreasMd);回傳絕對路徑與所讀之列', async () => {

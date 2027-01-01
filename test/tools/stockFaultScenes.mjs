@@ -114,7 +114,7 @@ async function refetchWorld() {
 }
 
 /** 全部情境(名稱固定;測試逐一掃描) */
-export const SCENES = [
+export const STOCK_FAULT_SCENES = [
     {
         name: 'CS10 套用',
         files: [LEDGER],
@@ -203,9 +203,9 @@ if (isDirectRun(import.meta.url)) {
     const root = path.resolve(`test/_tmp/stock-fault-${process.pid}`)
     const names = process.argv.slice(2).filter((x) => !x.startsWith('--'))
     foldOn()
-    for (const scene of SCENES.filter((x) => !names.length || names.includes(x.name))) {
+    for (const scene of STOCK_FAULT_SCENES.filter((x) => !names.length || names.includes(x.name))) {
         const t = Date.now()
-        const r = await sweepFaults(scene, `${root}/${SCENES.indexOf(scene)}`)
+        const r = await sweepFaults(scene, `${root}/${STOCK_FAULT_SCENES.indexOf(scene)}`)
         console.log(`${r.name}：動作 ${r.actions.length}、中斷點 ${r.points}、掃 ${r.cells} 格、不符 ${r.bad.length} 格（${Date.now() - t} ms）`)
         if (process.argv.includes('--actions')) r.actions.forEach((a, i) => console.log(`    ${i + 1} ${a}`))
         for (const b of r.bad.slice(0, process.argv.includes('--all') ? Infinity : 12)) console.log(`  k=${b.k} ${b.mode} ${b.way} [${b.fired}] ${b.why}`)
@@ -214,4 +214,4 @@ if (isDirectRun(import.meta.url)) {
     fs.rmSync(root, { recursive: true, force: true })
 }
 
-export default { SCENES, foldOn, foldOff }
+export default { STOCK_FAULT_SCENES, foldOn, foldOff }

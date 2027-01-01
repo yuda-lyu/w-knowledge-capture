@@ -22,6 +22,17 @@ import { sameContentGroups, sameContentNow } from '../src/standards/sameContent.
 import { contentIndexOf, contentIndexIfBuilt, paraKeysOf } from '../src/stores/contentIndex.mjs'
 import { packText } from '../src/core/stores/docTexts.mjs'
 
+// 時刻之代號(寫入端拒收非帶時差之時刻字串)
+const T0 = '2026-10-05T00:00:00+08:00'
+const T1 = '2026-10-05T01:00:00+08:00'
+const T2 = '2026-10-05T02:00:00+08:00'
+const T3 = '2026-10-05T03:00:00+08:00'
+const T4 = '2026-10-05T04:00:00+08:00'
+const T5 = '2026-10-05T05:00:00+08:00'
+const T6 = '2026-10-05T06:00:00+08:00'
+const T9 = '2026-10-05T09:00:00+08:00'
+const T10 = '2026-10-05T10:00:00+08:00'
+
 const AT = '2026-10-06T12:00:00+08:00'
 const URL1 = 'https://arxiv.org/abs/2401.01234'
 const keys = (p, n) => Array.from({ length: n }, (_, i) => `${p}${i}`)
@@ -171,7 +182,8 @@ describe('unit-cs10fix', function() {
         it('段落重疊之群依入庫先後逐篇比對先前者:先入庫者在前,與 id 之序無關', () => {
             const paraKeys = keys('p', 5)
             const of = (a, b) => sameContentGroups([{ id: 'a', url: 'https://x.example/1', notedAt: a, paraKeys }, { id: 'b', url: 'https://y.example/2', notedAt: b, paraKeys }]).map((g) => g.ids)
-            assert.deepEqual([of('2', '1'), of('1', '2'), of('1', '1')], [[['b', 'a']], [['a', 'b']], [['a', 'b']]])
+            const [t1, t2] = ['2026-09-01T00:00:00Z', '2026-09-02T00:00:00Z']
+            assert.deepEqual([of(t2, t1), of(t1, t2), of(t1, t1)], [[['b', 'a']], [['a', 'b']], [['a', 'b']]])
         })
 
         it('預設以原文補算(material:true,與每輪掃描同口徑):無段落雜湊者讀 docTexts 另存原文後成群;material:false 則該等文件不成群並計入未能判定', async () => {
@@ -378,24 +390,24 @@ describe('unit-cs10fix', function() {
         it('檔案不存在或路徑非字串回空陣列;無法解析與非物件之列即拋(列行號),allowBad 才略過;空行不計', () => {
             assert.deepEqual(readCs10Ledger(`${root}/not-exist.jsonl`), [])
             for (const bad of [undefined, null, '', 5, {}]) assert.deepEqual(readCs10Ledger(bad), [])
-            const f = write('bad', [row('T1', 'x'), '', '{壞掉', '123', '"x"', 'null', '[1]', row('T2', 'y')])
+            const f = write('bad', [row(T1, 'x'), '', '{壞掉', '123', '"x"', 'null', '[1]', row(T2, 'y')])
             assert.throws(() => readCs10Ledger(f), /有 5 行無法解析（第 3 行：.*；第 4 行：不是物件；第 5 行：不是物件；第 6 行：不是物件；第 7 行：不是物件）/)
             assert.deepEqual(readCs10Ledger(f, { allowBad: true }).map((r) => r.id), ['x', 'y'])
         })
 
         it('只取本模組之文件列(object doc 且 stds 含 CS10);他物件、他標準之列不取', () => {
-            const f = write('mix', [row('T1', 'a'), row('T1', 'b', { object: 'note' }), row('T1', 'c', { stds: ['CS12'] }), row('T1', 'd', { stds: ['CS12', 'CS10'] }), row('T1', 'e', { stds: 'CS10' })])
+            const f = write('mix', [row(T1, 'a'), row(T1, 'b', { object: 'note' }), row(T1, 'c', { stds: ['CS12'] }), row(T1, 'd', { stds: ['CS12', 'CS10'] }), row(T1, 'e', { stds: 'CS10' })])
             assert.deepEqual(readCs10Ledger(f).map((r) => r.id), ['a', 'd'])
         })
 
         it('排除回退列與已被回退者:回退列以 { rollbackOf: 原列之 at, object, id } 對應;同一文件被處置兩次者只排除對應那次', () => {
             const f = write('rb', [
-                row('T1', 'x'),
-                row('T2', 'x'),
-                row('T3', 'y'),
-                JSON.stringify({ at: 'T9', rollbackOf: 'T2', object: 'doc', id: 'x' }),
+                row(T1, 'x'),
+                row(T2, 'x'),
+                row(T3, 'y'),
+                JSON.stringify({ at: T9, rollbackOf: T2, object: 'doc', id: 'x' }),
             ])
-            assert.deepEqual(readCs10Ledger(f).map((r) => `${r.at}:${r.id}`), ['T1:x', 'T3:y'])
+            assert.deepEqual(readCs10Ledger(f).map((r) => `${r.at}:${r.id}`), [`${T1}:x`, `${T3}:y`])
             assert.equal(readCs10Ledger(f).some((r) => r.rollbackOf), false, '回退列本身不回傳')
         })
 
@@ -427,7 +439,7 @@ describe('unit-cs10fix', function() {
             // 文件逐欄回到處置前:處置時新增之欄位刪除(不留 null 殘留鍵)
             assert.deepEqual(st.docs._dump(), JSON.parse(docsBefore))
             // 冪等:同一列再回退 → 已＝before,視為已完成
-            assert.deepEqual(await rollbackCs10Fix(st, rows, { at: 'T9' }), { restored: 1, accepted: 0, conflicts: [], skipped: [], errors: [] })
+            assert.deepEqual(await rollbackCs10Fix(st, rows, { at: T9 }), { restored: 1, accepted: 0, conflicts: [], skipped: [], errors: [] })
             assert.deepEqual(st.docs._dump(), JSON.parse(docsBefore))
         })
 
@@ -438,27 +450,27 @@ describe('unit-cs10fix', function() {
             assert.deepEqual(ap.skipped, ['d2', 'd3'])
             await st.docs.patch('d2', { status: 'archived' }) // 其後他處改動(非處置前之值)
             await st.docs.del('d3')
-            const rb = await rollbackCs10Fix(st, readCs10Ledger(file), { at: 'T9', ledgerFile: file })
+            const rb = await rollbackCs10Fix(st, readCs10Ledger(file), { at: T9, ledgerFile: file })
             assert.deepEqual(rb, { restored: 0, accepted: 0, conflicts: [{ id: 'd3', object: 'doc', units: ['（記錄不在）'] }, { id: 'd2', object: 'doc', units: ['status'] }], skipped: [], errors: [] })
             assert.deepEqual([(await st.docs.get('d2')).dupOf, await st.docs.get('d3')], ['d1', null], '不覆寫、不復活')
             assert.deepEqual(readCs10Ledger(file).map((r) => r.id), ['d2', 'd3'], '衝突之列仍列於帳')
-            const ac = await rollbackCs10Fix(st, readCs10Ledger(file), { at: 'T10', ledgerFile: file, acceptCurrent: true })
+            const ac = await rollbackCs10Fix(st, readCs10Ledger(file), { at: T10, ledgerFile: file, acceptCurrent: true })
             assert.deepEqual([ac.restored, ac.accepted, ac.conflicts], [0, 2, []])
             assert.deepEqual(readCs10Ledger(file), [], '接受現值:取代列使之不再列')
             const last = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).slice(-2)
-            assert.deepEqual(last, [{ accepted: 'current', units: ['（記錄不在）'], at: 'T10', rollbackOf: AT, rollbackOfSeq: 1, object: 'doc', id: 'd3' }, { accepted: 'current', units: ['status'], at: 'T10', rollbackOf: AT, rollbackOfSeq: 0, object: 'doc', id: 'd2' }])
+            assert.deepEqual(last, [{ accepted: 'current', units: ['（記錄不在）'], at: T10, rollbackOf: AT, rollbackOfSeq: 1, object: 'doc', id: 'd3' }, { accepted: 'current', units: ['status'], at: T10, rollbackOf: AT, rollbackOfSeq: 0, object: 'doc', id: 'd2' }])
             assert.equal((await st.docs.get('d2')).dupOf, 'd1', '接受現值不寫值')
         })
 
         it('依帳逆序還原:同一文件有多列時最終回到最早之 before(各列處置前不存在之欄位刪除);只處理本模組之列(文件列且 stds 含 CS10),他模組之列略過;本模組之列缺 before 或 after 者記 errors', async () => {
-            const st = mk({ docs: [{ id: 'x', status: 'skip', skipKind: 'duplicate', dupOf: 'w', notedAt: 'T0' }] })
+            const st = mk({ docs: [{ id: 'x', status: 'skip', skipKind: 'duplicate', dupOf: 'w', notedAt: T0 }] })
             const rows = [
-                { at: 'T1', object: 'doc', id: 'x', stds: ['CS10'], before: { status: 'noted' }, after: { status: 'skip', skipKind: 'duplicate' } },
-                { at: 'T2', object: 'doc', id: 'x', stds: ['CS10'], before: { status: 'skip', skipKind: 'duplicate' }, after: { status: 'skip', skipKind: 'duplicate', dupOf: 'w' } },
-                { at: 'T3', object: 'note', id: 'n', stds: ['CS10'], before: { status: 'x' }, after: { status: 'y' } },
-                { at: 'T4', object: 'doc', id: 'z', before: { status: 'x' }, after: { status: 'y' } },
-                { at: 'T5', object: 'doc', id: 'y', stds: ['CS10'] },
-                { at: 'T6', object: 'doc', id: 'x', stds: ['CS10'], before: { status: 'skip' } },
+                { at: T1, object: 'doc', id: 'x', stds: ['CS10'], before: { status: 'noted' }, after: { status: 'skip', skipKind: 'duplicate' } },
+                { at: T2, object: 'doc', id: 'x', stds: ['CS10'], before: { status: 'skip', skipKind: 'duplicate' }, after: { status: 'skip', skipKind: 'duplicate', dupOf: 'w' } },
+                { at: T3, object: 'note', id: 'n', stds: ['CS10'], before: { status: 'x' }, after: { status: 'y' } },
+                { at: T4, object: 'doc', id: 'z', before: { status: 'x' }, after: { status: 'y' } },
+                { at: T5, object: 'doc', id: 'y', stds: ['CS10'] },
+                { at: T6, object: 'doc', id: 'x', stds: ['CS10'], before: { status: 'skip' } },
                 null,
             ]
             const rb = await rollbackCs10Fix(st, rows)
@@ -466,7 +478,7 @@ describe('unit-cs10fix', function() {
             assert.deepEqual(rb.errors.map((e) => [e.id, e.object]), [['x', 'doc'], ['y', 'doc']])
             assert.match(rb.errors[0].error, /帳列缺 after（處置後之值），無從判定其後是否被改動/, '缺 after 之值列即錯(無舊版退路)')
             assert.match(rb.errors[1].error, /文件 y 之帳列缺 before/)
-            assert.deepEqual(await st.docs.get('x'), { id: 'x', status: 'noted', notedAt: 'T0' }, '逆序:先退 T2 再退 T1,最終為最早之 before;處置前不存在之欄位刪除')
+            assert.deepEqual(await st.docs.get('x'), { id: 'x', status: 'noted', notedAt: T0 }, '逆序:先退 T2 再退 T1,最終為最早之 before;處置前不存在之欄位刪除')
             assert.equal(await st.docs.get('z'), null, '無 stds 之列非本模組之列,不動')
         })
 
@@ -476,17 +488,17 @@ describe('unit-cs10fix', function() {
             st.docs.patch = async (id, f) => patch(id, id === 'x' ? Object.fromEntries(Object.entries(f).filter(([k]) => k !== 'status')) : f)
             const file = ledgerPath()
             const rows = [
-                { at: 'T1', object: 'doc', id: 'x', stds: ['CS10'], before: { status: 'noted' }, after: { status: 'skip' } },
-                { at: 'T1', object: 'doc', id: 'y', stds: ['CS10'], before: { status: 'noted' }, after: { status: 'skip' } },
+                { at: T1, object: 'doc', id: 'x', stds: ['CS10'], before: { status: 'noted' }, after: { status: 'skip' } },
+                { at: T1, object: 'doc', id: 'y', stds: ['CS10'], before: { status: 'noted' }, after: { status: 'skip' } },
             ]
-            const rb = await rollbackCs10Fix(st, rows, { at: 'T9', ledgerFile: file })
+            const rb = await rollbackCs10Fix(st, rows, { at: T9, ledgerFile: file })
             assert.equal(rb.restored, 1)
             assert.equal(rb.errors.length, 1)
             assert.deepEqual([rb.errors[0].id, rb.errors[0].object], ['x', 'doc'])
             assert.match(rb.errors[0].error, /文件 x 還原後回驗不符/)
             assert.equal((await st.docs.get('y')).status, 'noted')
             const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
-            assert.deepEqual(lines, [{ at: 'T9', rollbackOf: 'T1', object: 'doc', id: 'y' }])
+            assert.deepEqual(lines, [{ at: T9, rollbackOf: T1, object: 'doc', id: 'y' }])
         })
 
         it('只回退部分列:其餘列仍在帳上(讀帳仍列)', async () => {
@@ -496,7 +508,7 @@ describe('unit-cs10fix', function() {
             const plan = await planCs10Fix(st)
             const ap = await applyCs10Fix(st, plan, { at: AT, ledgerFile: file })
             assert.deepEqual(ap.skipped, ['b', 'd'])
-            await rollbackCs10Fix(st, readCs10Ledger(file).filter((r) => r.id === 'b'), { ledgerFile: file, at: 'T9' })
+            await rollbackCs10Fix(st, readCs10Ledger(file).filter((r) => r.id === 'b'), { ledgerFile: file, at: T9 })
             assert.deepEqual(readCs10Ledger(file).map((r) => r.id), ['d'])
             assert.equal((await st.docs.get('b')).status, 'noted')
             assert.equal((await st.docs.get('d')).status, 'skip')

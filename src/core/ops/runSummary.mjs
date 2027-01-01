@@ -21,7 +21,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import { dropBom } from '../util/blankChars.mjs'
+import { readJson } from '../util/fileIo.mjs'
 import { isParamObj } from '../util/paramObj.mjs'
 
 /**
@@ -208,14 +208,9 @@ export function readRunSummary(file) {
         return null
     }
 
-    try {
-        const j = JSON.parse(dropBom(fs.readFileSync(file, 'utf8')))
-        if (!j || typeof j !== 'object' || j.version !== RUN_SUMMARY_VERSION || !Array.isArray(j.stages)) return null
-        return j
-    }
-    catch {
-        return null
-    }
+    const j = readJson(file)
+    if (!j || typeof j !== 'object' || j.version !== RUN_SUMMARY_VERSION || !Array.isArray(j.stages)) return null
+    return j
 }
 
 /**
@@ -299,14 +294,9 @@ export function readRunStart(file) {
         return null
     }
 
-    try {
-        const j = JSON.parse(dropBom(fs.readFileSync(file, 'utf8')))
-        if (!isobj(j) || j.version !== RUN_START_VERSION) return null
-        return j
-    }
-    catch {
-        return null
-    }
+    const j = readJson(file)
+    if (!isobj(j) || j.version !== RUN_START_VERSION) return null
+    return j
 }
 
 /**

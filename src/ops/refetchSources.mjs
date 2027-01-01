@@ -43,6 +43,7 @@ import isbol from 'wsemi/src/isbol.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import fetchWebByCurl from 'w-fetch-web/src/fetchWebByCurl.mjs'
 import decodeEntities from 'w-dwdata-hub/src/decodeEntities.mjs'
 import { docTextOf, archiveDocText } from '../core/stores/docTexts.mjs'
@@ -169,7 +170,7 @@ export function judgeAbstractRefetch(doc, rec, o = {}) {
     if (!isobj(rec)) return { outcome: 'not-found', why: 'API 查無此記錄' }
     const sameTitle = titleKeyOf(rec.title) === titleKeyOf(doc.title)
     if (!sameTitle && o.byId !== true) return { outcome: 'identity-mismatch', why: `題名不同（API：${oneline(rec.title, 60)}）` }
-    const abs = String(rec.abstract || '').replace(/\s+/g, ' ').trim()
+    const abs = oneline(rec.abstract || '', null)
     const gc = gridAbstractCheck(abs)
     if (!gc.ok) return { outcome: 'gate-failed', why: gc.kind }
     return { outcome: 'archived', text: cutAtChar(abs, ABSTRACT_MAX), fullLength: abs.length, ...(sameTitle ? {} : { why: `以編號確認同一記錄（記錄標題與 API 題名不同：${oneline(rec.title, 60)}）` }) }
@@ -258,8 +259,8 @@ export function parseArxivFeed(xml) {
     const out = new Map()
     for (const [, e] of s.matchAll(/<entry>([\s\S]*?)<\/entry>/g)) {
         const full = ((e.match(/<id>([^<]+)<\/id>/) || [])[1] || '').replace(/^https?:\/\/arxiv\.org\/abs\//i, '').trim()
-        const title = decodeEntities((e.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || '').replace(/\s+/g, ' ').trim()
-        const abstract = decodeEntities((e.match(/<summary>([\s\S]*?)<\/summary>/) || [])[1] || '').replace(/\s+/g, ' ').trim()
+        const title = oneline(decodeEntities((e.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || ''), null)
+        const abstract = oneline(decodeEntities((e.match(/<summary>([\s\S]*?)<\/summary>/) || [])[1] || ''), null)
         if (!full) continue
         out.set(full, { title, abstract })
         const bare = full.replace(/v\d+$/, '')
@@ -323,6 +324,7 @@ export async function refetchSources(deps, opt = {}) {
     })
     const maxTextChars = use.articles.maxTextChars ?? 20_000
     const ledgerFile = path.join(dirs.state, REFETCH_LEDGER_FILE)
+    const ledgerAbs = fsGetAbsPath(ledgerFile) // 附寫隔著集合與抓取之等待
     if ((ids && !ids.length) || (methodList && !methodList.length)) return { candidates: 0, finishing: 0, byMethod: {}, processed: 0, outcomes: {}, sample: [], ledgerFile }
 
     const cap = deps.settings?.capture || {}
@@ -330,7 +332,7 @@ export async function refetchSources(deps, opt = {}) {
     //   (使用端以 flow.info().envFile 傳入;皆未給＝不帶金鑰)
     const net = ownNet || defaultNet(cap, { openAlexAuth: deps.openAlexAuth ?? createOpenAlexAuth(openAlexApiKeyOf(cap, deps.envFile), { envName: cap.services?.openAlex?.apiKeyEnv }), fetchWebByCurl: fetchFn, log })
     const seen = new Map() // 帳上各文件之最後結論(缺檔空、壞行略過:JSONL 共用件)
-    for (const r of readJsonlRows(ledgerFile)) if (isestr(r.id)) seen.set(r.id, r.outcome)
+    for (const r of readJsonlRows(ledgerAbs)) if (isestr(r.id)) seen.set(r.id, r.outcome)
     // 對象:noted 文件,其原文 docs 與另存皆無(docTextOf 回 null);有筆記集合(stores.notes)時限於被筆記引用者,沒有時為全部 noted 文件
     const targetIds = isfun(stores.notes?.select)
         ? new Set((await stores.notes.select()).map(noteDocIdOf).filter(isestr))
@@ -361,7 +363,7 @@ export async function refetchSources(deps, opt = {}) {
     const out = { candidates: cands.length, finishing: cands.filter((c) => c.saved).length, byMethod, processed: 0, outcomes: {}, sample: todo.slice(0, 5).map((c) => `${c.d.id}｜${c.method}｜${oneline(c.d.title, 40)}`), ledgerFile }
     if (!apply) return out
 
-    fs.mkdirSync(dirs.state, { recursive: true })
+    fs.mkdirSync(path.dirname(ledgerAbs), { recursive: true })
     const gates = createHealthGates(cap.standards)
     const handled = new Set() // 已入處置帳之文件 id
     const record = async (c, j) => {
@@ -374,7 +376,7 @@ export async function refetchSources(deps, opt = {}) {
             //   以現值判斷:抓取期間該篇可已由他處改動或不在(patch 會另建一筆)
             else if ((await stores.docs.get(c.d.id))?.paraKeysNoText) await stores.docs.patch(c.d.id, { paraKeysNoText: null })
         }
-        appendJsonlRow(ledgerFile, { at, id: c.d.id, method: c.method, outcome: j.outcome, why: j.why || '', chars: j.text ? j.text.length : 0 })
+        appendJsonlRow(ledgerAbs, { at, id: c.d.id, method: c.method, outcome: j.outcome, why: j.why || '', chars: j.text ? j.text.length : 0 })
         out.outcomes[j.outcome] = (out.outcomes[j.outcome] || 0) + 1
         out.processed++
     }

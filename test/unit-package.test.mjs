@@ -1119,29 +1119,32 @@ describe('unit-package', function() {
         })
 
         /**
-         * wsemi 自行規定並安裝之依賴(dayjs、lodash-es 等):自有套件之慣例是依賴由該自有套件統籌,使用端不重列
-         * (自 node_modules 之 wsemi/package.json 讀取,依 Node 之由近而遠解析)
+         * 自有套件自行規定並安裝之依賴(wsemi 之 dayjs、lodash-es 等):自有套件之慣例是依賴由該自有套件統籌,使用端不重列
+         * (自 node_modules 之該套件 package.json 讀取,依 Node 之由近而遠解析)
          *
+         * @param {String} name 輸入自有套件名
          * @returns {Set} 回傳套件名集合
          */
-        function providedByWsemi() {
+        function providedBy(name) {
             for (let dir = ROOT; ; dir = path.dirname(dir)) {
-                const f = `${dir}/node_modules/wsemi/package.json`
+                const f = `${dir}/node_modules/${name}/package.json`
                 if (fs.existsSync(f)) return new Set(Object.keys(JSON.parse(fs.readFileSync(f, 'utf8')).dependencies || {}))
-                if (path.dirname(dir) === dir) throw new Error('找不到 node_modules/wsemi(須先安裝套件依賴)')
+                if (path.dirname(dir) === dir) throw new Error(`找不到 node_modules/${name}(須先安裝套件依賴)`)
             }
         }
 
-        it('依賴對帳:src/ 之 import 套件＝dependencies(wsemi 自帶者除外);測試與編譯工具(g.mjs、toolg/)另 import 者在 devDependencies;所列者皆有使用者', () => {
+        it('依賴對帳:src/ 之 import 套件＝dependencies(wsemi 自帶者除外);測試與編譯工具(g.mjs、toolg/)另 import 者在 devDependencies(編譯工具套件自帶者除外);所列者皆有使用者', () => {
             const scan = scanAll()
             const deps = new Set(Object.keys(pkg.dependencies || {}))
             const dev = new Set(Object.keys(pkg.devDependencies || {}))
-            const byWsemi = providedByWsemi()
+            const byWsemi = providedBy('wsemi')
+            // 編譯工具套件所帶入者(如語法樹解析之 acorn)只供測試與工具;src/ 不得取用(正式安裝時不在)
+            const byTools = providedBy(BUILD_TOOLS)
             assert.ok(deps.has('wsemi') && byWsemi.has('dayjs'), '前提：wsemi 為依賴且其依賴含 dayjs')
             const used = { lib: new Set(), test: new Set(), tool: new Set() }
             for (const r of scan.rows.filter((x) => x.kind === 'package' && x.pkg && !x.problem)) used[groupOf(r.file)].add(r.pkg)
             const libMissing = [...used.lib].filter((p) => !deps.has(p) && !byWsemi.has(p))
-            const devMissing = [...used.test, ...used.tool].filter((p) => !deps.has(p) && !dev.has(p) && !byWsemi.has(p))
+            const devMissing = [...used.test, ...used.tool].filter((p) => !deps.has(p) && !dev.has(p) && !byWsemi.has(p) && !byTools.has(p))
             assert.deepEqual([libMissing, devMissing], [[], []], '被 import 之套件須列於 package.json')
             assert.deepEqual([...deps].filter((p) => !used.lib.has(p) && !DIST_EXTERNAL_ONLY.includes(p)), [], 'dependencies 不得有 src/ 未使用者(DIST_EXTERNAL_ONLY 所列之 dist 執行期外部件除外)')
             assert.deepEqual(DIST_EXTERNAL_ONLY.filter((p) => !deps.has(p)), [], 'DIST_EXTERNAL_ONLY 所列者須在 dependencies')

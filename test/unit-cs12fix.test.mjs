@@ -26,6 +26,18 @@ import { auditCaptureStandards, CS12_HOLD_OBJECT } from '../src/standards/audit.
 import { clueKey } from '../src/core/stores/frontierPolicy.mjs'
 import { readJsonlRows } from '../src/core/util/jsonl.mjs'
 
+// 時刻之代號(寫入端拒收非帶時差之時刻字串)
+const T0 = '2026-10-05T00:00:00+08:00'
+const T1 = '2026-10-05T01:00:00+08:00'
+const T2 = '2026-10-05T02:00:00+08:00'
+const T3 = '2026-10-05T03:00:00+08:00'
+const T4 = '2026-10-05T04:00:00+08:00'
+const T5 = '2026-10-05T05:00:00+08:00'
+const T6 = '2026-10-05T06:00:00+08:00'
+const T8 = '2026-10-05T08:00:00+08:00'
+const T9 = '2026-10-05T09:00:00+08:00'
+const T10 = '2026-10-05T10:00:00+08:00'
+
 const AT = '2026-10-06T12:00:00+08:00'
 
 const SIMP = 'GJR-GARCH杠杆效应'
@@ -244,9 +256,9 @@ describe('unit-cs12fix', function() {
         it('檔案不存在或路徑非字串回空陣列;壞行即拋(allowBad 才略過);只取本模組之列(area／clue 或 CS12_HOLD_OBJECT 之待判與結案列,且 stds 含 CS12)', () => {
             assert.deepEqual(readCs12Ledger(`${root}/not-exist.jsonl`), [])
             for (const bad of [undefined, null, '', 5, {}]) assert.deepEqual(readCs12Ledger(bad), [])
-            const hold = (id, object, key) => JSON.stringify({ at: 'T1', object, id: key, stds: ['CS12'], before: {}, hold: key })
+            const hold = (id, object, key) => JSON.stringify({ at: T1, object, id: key, stds: ['CS12'], before: {}, hold: key })
             const f = write('mix', [
-                row('T1', 'a'), '{壞掉', row('T1', 'b', { object: 'clue' }), row('T1', 'c', { object: 'doc' }), row('T1', 'd', { stds: ['CS10'] }), row('T1', 'e', { stds: 'CS12' }),
+                row(T1, 'a'), '{壞掉', row(T1, 'b', { object: 'clue' }), row(T1, 'c', { object: 'doc' }), row(T1, 'd', { stds: ['CS10'] }), row(T1, 'e', { stds: 'CS12' }),
                 hold('h1', 'hold', 'label:x:CS12'), hold('h2', 'hold-resolved', 'label:y:CS12'), hold('h3', 'hold', 'note:z:CS12'),
             ])
             assert.throws(() => readCs12Ledger(f), /有 1 行無法解析（第 2 行：/)
@@ -285,12 +297,12 @@ describe('unit-cs12fix', function() {
         it('依帳逆序還原(同一物件多列時最終回到最早之 before);只處理本模組之列(他模組之列、無 stds 之列略過);本模組之列缺 before 或 after 者記 errors;回驗不符記 errors 不附寫', async () => {
             const st = mk({ areas: [{ id: 'x', label: '丙', origin: 'auto' }, { id: 'y', label: '丙', origin: 'auto' }] })
             const rows = [
-                { at: 'T1', object: 'area', id: 'x', stds: ['CS12'], before: { label: '甲' }, after: { label: '乙' } },
-                { at: 'T2', object: 'area', id: 'x', stds: ['CS12'], before: { label: '乙' }, after: { label: '丙' } },
-                { at: 'T3', object: 'doc', id: 'd', before: { status: 'x' } },
-                { at: 'T4', object: 'area', id: 'y', before: { label: '丁' }, after: { label: '丙' } },
-                { at: 'T5', object: 'area', id: 'y', stds: ['CS12'] },
-                { at: 'T6', object: 'area', id: 'y', stds: ['CS12'], before: { label: '戊' } },
+                { at: T1, object: 'area', id: 'x', stds: ['CS12'], before: { label: '甲' }, after: { label: '乙' } },
+                { at: T2, object: 'area', id: 'x', stds: ['CS12'], before: { label: '乙' }, after: { label: '丙' } },
+                { at: T3, object: 'doc', id: 'd', before: { status: 'x' } },
+                { at: T4, object: 'area', id: 'y', before: { label: '丁' }, after: { label: '丙' } },
+                { at: T5, object: 'area', id: 'y', stds: ['CS12'] },
+                { at: T6, object: 'area', id: 'y', stds: ['CS12'], before: { label: '戊' } },
                 null,
             ]
             const rb0 = await rollbackCs12Fix(st, rows)
@@ -303,7 +315,7 @@ describe('unit-cs12fix', function() {
             const st2 = mk({ areas: [{ id: 'x', label: '丙', origin: 'auto' }] })
             st2.areas.patch = async () => {}
             const file = ledgerPath()
-            const rb = await rollbackCs12Fix(st2, [{ at: 'T1', object: 'area', id: 'x', stds: ['CS12'], before: { label: '甲' }, after: { label: '丙' } }], { ledgerFile: file })
+            const rb = await rollbackCs12Fix(st2, [{ at: T1, object: 'area', id: 'x', stds: ['CS12'], before: { label: '甲' }, after: { label: '丙' } }], { ledgerFile: file })
             assert.equal(rb.restored, 0)
             assert.match(rb.errors[0].error, /area x 還原後回驗不符/)
             assert.equal(fs.existsSync(file), false, '回驗不符不附寫回退列')
@@ -317,11 +329,11 @@ describe('unit-cs12fix', function() {
             await applyCs12Fix(st, await planCs12Fix(st), { at: AT, ledgerFile: file })
             await st.areas.patch('a1', { label: '機器學習因子（使用者改名）' })
             await st.frontier.del(clueKey('keyword', SIMP))
-            const rb = await rollbackCs12Fix(st, readCs12Ledger(file), { at: 'T9', ledgerFile: file })
+            const rb = await rollbackCs12Fix(st, readCs12Ledger(file), { at: T9, ledgerFile: file })
             assert.deepEqual(rb, { restored: 0, accepted: 0, conflicts: [{ id: clueKey('keyword', SIMP), object: 'clue', units: ['（記錄不在）'] }, { id: 'a1', object: 'area', units: ['label'] }], skipped: [], errors: [] })
             assert.deepEqual([(await st.areas.get('a1')).label, await st.frontier.get(clueKey('keyword', SIMP))], ['機器學習因子（使用者改名）', null])
             assert.equal(readCs12Ledger(file).length, 2, '衝突之列仍列於帳')
-            const ac = await rollbackCs12Fix(st, readCs12Ledger(file), { at: 'T10', ledgerFile: file, acceptCurrent: true })
+            const ac = await rollbackCs12Fix(st, readCs12Ledger(file), { at: T10, ledgerFile: file, acceptCurrent: true })
             assert.deepEqual([ac.accepted, readCs12Ledger(file)], [2, []])
         })
     })
@@ -362,7 +374,7 @@ describe('unit-cs12fix', function() {
         })
 
         it('已不再違反之未結登錄:預演列 resolvable(掃描全部違反已無該物件者;ids 只取指定物件;已結、已豁免、他標準、他物件不列),套用結案並記結案列', async () => {
-            const open = (oid, o = {}) => ({ id: hk(oid), object: CS12_HOLD_OBJECT, oid, std: 'CS12', status: 'open', reason: 'r', next: 'n', owner: 'user', since: 'T0', at: 'T0', tries: 0, ctx: {}, ...o })
+            const open = (oid, o = {}) => ({ id: hk(oid), object: CS12_HOLD_OBJECT, oid, std: 'CS12', status: 'open', reason: 'r', next: 'n', owner: 'user', since: T0, at: T0, tries: 0, ctx: {}, ...o })
             const holds = [open('a3'), open('gone'), open('a2'), open('a1'), open('a4', { status: 'resolved' }), open('a5', { status: 'waived' }), { ...open('a6'), id: 'label:a6:CS10', std: 'CS10' }, { ...open('a7'), id: 'doc:a7:CS12', object: 'doc' }]
             const st = mk({ holds })
             const plan = await planCs12Fix(st)
@@ -382,7 +394,7 @@ describe('unit-cs12fix', function() {
         })
 
         it('只結已確認者(⑧):只交一個集合者不列另一集合之登錄;套用前又違反者不結案(列 stale);無從確認者列 errors;修不了而已改正或已不在者不登錄', async () => {
-            const open = (oid) => ({ id: hk(oid), object: CS12_HOLD_OBJECT, oid, std: 'CS12', status: 'open', reason: 'r', next: 'n', owner: 'user', since: 'T0', at: 'T0', tries: 0, ctx: {} })
+            const open = (oid) => ({ id: hk(oid), object: CS12_HOLD_OBJECT, oid, std: 'CS12', status: 'open', reason: 'r', next: 'n', owner: 'user', since: T0, at: T0, tries: 0, ctx: {} })
             const cid = clueKey('keyword', SIMP)
             const st = mk({ areas: [{ id: 'a1', label: '机器学习因子', origin: 'seed' }, { id: 'a3', label: '動量策略', origin: 'auto' }], frontier: [clue(SIMP)], holds: [open('a1'), open('a3'), open(cid)] })
             const idsOf = async (s) => (await planCs12Fix(s)).resolvable.map((x) => x.id)
@@ -418,7 +430,7 @@ describe('unit-cs12fix', function() {
         })
 
         it('連鎖斷言(verifyCs12Chain):套用後無問題;值被他處改寫、記錄不在、待判未登錄、結案列仍未結者列出;只驗本模組之列', async () => {
-            const st = mk({ holds: [{ id: hk('a3'), object: CS12_HOLD_OBJECT, oid: 'a3', std: 'CS12', status: 'open', reason: 'r', next: 'n', owner: 'user', since: 'T0', at: 'T0', tries: 0, ctx: {} }] })
+            const st = mk({ holds: [{ id: hk('a3'), object: CS12_HOLD_OBJECT, oid: 'a3', std: 'CS12', status: 'open', reason: 'r', next: 'n', owner: 'user', since: T0, at: T0, tries: 0, ctx: {} }] })
             const r = await applyCs12Fix(st, await planCs12Fix(st), { at: AT })
             assert.deepEqual(r.ledger.map((x) => x.object), ['area', 'clue', 'hold-resolved', 'hold'])
             const rows = [...r.ledger, { at: AT, object: 'doc', id: 'd', stds: ['CS10'] }]
@@ -439,7 +451,7 @@ describe('unit-cs12fix', function() {
         })
 
         it('回退:值還原;登錄列只動同一登錄(已豁免不改寫);結案列仍為該次所結者復原為結案前之登錄(其後已重開者不動);未開 holds 集合 → errors;再預演回到原處置', async () => {
-            const open3 = { id: hk('a3'), object: CS12_HOLD_OBJECT, oid: 'a3', std: 'CS12', status: 'open', reason: 'r', next: 'n', owner: 'user', since: 'T0', at: 'T0', tries: 0, ctx: {} }
+            const open3 = { id: hk('a3'), object: CS12_HOLD_OBJECT, oid: 'a3', std: 'CS12', status: 'open', reason: 'r', next: 'n', owner: 'user', since: T0, at: T0, tries: 0, ctx: {} }
             const st = mk({ holds: [open3] })
             const file = ledgerPath()
             const plan0 = await planCs12Fix(st)
@@ -459,10 +471,10 @@ describe('unit-cs12fix', function() {
             // 其後已被裁示或重開者不動
             const st2 = mk({ holds: [open3] })
             const ap = await applyCs12Fix(st2, await planCs12Fix(st2), { at: AT })
-            await waiveHold(st2.holds, hk('a2'), { by: '使用者', ruling: '維持', at: 'T8' })
-            await st2.holds.patch(hk('a3'), { status: 'open', at: 'T8' })
+            await waiveHold(st2.holds, hk('a2'), { by: '使用者', ruling: '維持', at: T8 })
+            await st2.holds.patch(hk('a3'), { status: 'open', at: T8 })
             assert.deepEqual(await rollbackCs12Fix(st2, ap.ledger.filter((x) => x.object !== 'area' && x.object !== 'clue')), { restored: 2, accepted: 0, conflicts: [], skipped: [], errors: [] })
-            assert.deepEqual([(await st2.holds.get(hk('a2'))).status, (await st2.holds.get(hk('a3'))).at], ['waived', 'T8'])
+            assert.deepEqual([(await st2.holds.get(hk('a2'))).status, (await st2.holds.get(hk('a3'))).at], ['waived', T8])
             // 未開 holds 集合
             const rb3 = await rollbackCs12Fix({ areas: st2.areas }, ap.ledger.filter((x) => x.object === 'hold' || x.object === 'hold-resolved'))
             assert.deepEqual(rb3.errors.map((e) => [e.object, e.error]), [['hold', '未開 holds 集合，待判未結案'], ['hold-resolved', '未開 holds 集合，待判未處置']])

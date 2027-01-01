@@ -34,16 +34,15 @@ export function readJson(file, fallback = null) {
 
 /**
  * 原子寫檔:先寫同目錄暫存檔再 rename(寫到一半中止不會留下半份檔案);rename 被暫時占用(EPERM／EBUSY／EACCES)時短重試,
- * 仍失敗者——opt.fallbackOverwrite 為 true(投影檔:可由真理重建者)退回直接覆寫,否則拋錯
- * (真理檔:退回非原子覆寫即失去「中止不留半份」之保證,寧可本次不寫)。實作委派 wsemi 之 fsWriteTextAtomic,本函數只把信封轉為拋錯
+ * 仍失敗即拋錯,目標維持原內容(不退回直接覆寫:非原子覆寫即失去「中止不留半份」之保證,寧可本次不寫)。
+ * 實作委派 wsemi 之 fsWriteTextAtomic,本函數只把信封轉為拋錯
  *
  * @param {String} file 輸入目標檔案路徑字串
  * @param {String} text 輸入檔案內容
  * @param {Object} [opt={}] 輸入設定物件
  * @param {Integer} [opt.retries=3] 輸入 rename 被占用時之重試次數
- * @param {Boolean} [opt.fallbackOverwrite=false] 輸入重試仍被占用時是否退回直接覆寫
  * @returns {String} 回傳 file
- * @throws {Error} file 非有效字串、寫暫存檔失敗、rename 非占用類失敗、或占用重試後仍失敗且未允許覆寫時拋出(暫存檔已清除)
+ * @throws {Error} file 非有效字串、寫暫存檔失敗、rename 非占用類失敗、或占用重試後仍失敗時拋出(暫存檔已清除)
  * @example
  * need test in nodejs.
  *

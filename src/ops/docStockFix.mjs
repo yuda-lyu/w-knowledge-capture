@@ -13,7 +13,7 @@
 
 import isarr from 'wsemi/src/isarr.mjs'
 import { noteConsumedOf } from '../core/stores/noteFields.mjs'
-import { cmp } from '../core/util/values.mjs'
+import { timeOrderOf } from '../core/util/values.mjs'
 
 /**
  * 重疊之群合併為連通群(聯集)
@@ -57,8 +57,8 @@ export function mergeDupGroups(groups) {
  * @param {Object} o 輸入 { docOf:(id)=>文件記錄|null, noteOfDoc:(id)=>筆記記錄|null(無筆記集合時回 null), edges?:Array(原始群,每群為文件 id 陣列;未給視為全群互連) }
  * @returns {Object} 回傳 { keeper:文件 id, keeperNote:筆記 id|null, others:[{ doc, note:筆記 id|null, consumed:Boolean }], deferred:Array(與留存者不直接相連之文件 id) }
  * @example
- * let docs = { d1: { notedAt: '2026-09-02' }, d2: { notedAt: '2026-09-01' }, d3: { notedAt: '2026-09-03' } }
- * let notes = { d1: { id: 'n1', extractedAt: '2026-09-10' }, d2: { id: 'n2', extractedAt: '' } }
+ * let docs = { d1: { notedAt: '2026-09-02T00:00:00Z' }, d2: { notedAt: '2026-09-01T00:00:00Z' }, d3: { notedAt: '2026-09-03T00:00:00Z' } }
+ * let notes = { d1: { id: 'n1', extractedAt: '2026-09-10T00:00:00Z' }, d2: { id: 'n2', extractedAt: '' } }
  * let plan = dupPlanOf(['d1', 'd2', 'd3'], {
  *     docOf: (id) => docs[id],
  *     noteOfDoc: (id) => notes[id] || null,
@@ -73,7 +73,8 @@ export function dupPlanOf(ids, o) {
         const n = o.noteOfDoc(id)
         return { doc: id, note: n?.id || null, consumed: noteConsumedOf(n), notedAt: String(d?.notedAt || d?.createdAt || '') }
     })
-    rows.sort((a, b) => Number(b.consumed) - Number(a.consumed) || Number(!!b.note) - Number(!!a.note) || cmp(a.notedAt, b.notedAt) || (a.doc < b.doc ? -1 : 1))
+    const byNotedAt = timeOrderOf('notedAt')
+    rows.sort((a, b) => Number(b.consumed) - Number(a.consumed) || Number(!!b.note) - Number(!!a.note) || byNotedAt(a, b) || (a.doc < b.doc ? -1 : 1))
     const [keep, ...rest] = rows
     // 與留存者同屬一個原始群者才處置;未給 edges 時全群視為互連(單一原始群)
     const linked = isarr(o.edges) ? new Set(o.edges.filter((g) => isarr(g) && g.map(String).includes(String(keep?.doc))).flat().map(String)) : null

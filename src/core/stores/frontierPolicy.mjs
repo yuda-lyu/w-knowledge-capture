@@ -21,7 +21,7 @@ import { sha1, normalizeClue, cutAtChar } from '../util/text.mjs'
 import { normalizeUrl } from '../util/web.mjs'
 import { scriptOf } from '../locale.mjs'
 import { backoffUntil, inBackoff } from './docPolicy.mjs'
-import { msOfTimeTZParam, cmp } from '../util/values.mjs'
+import { msOfTimeTZParam, timeOrderOf } from '../util/values.mjs'
 import { strictReader, countOf, numOf, strListOf, isParamObj } from '../captureOptions.mjs'
 
 /**
@@ -50,21 +50,24 @@ const skipDerived = (c) => (/^skip:/.test(String(c?.fromRef || '')) ? 1 : 0)
 /** 線索之來源文件留痕上限(refs 只留最近者;distinctDocs 照實累計) */
 const CLUE_REFS_MAX = 10
 
+/** 先來後到:addedAt 之時刻升冪;未給或無法解析者一律排最前 */
+const byAddedAt = timeOrderOf('addedAt')
+
 /**
- * 線索優先序（高 → 低）：hits 降冪 → 來自知識文件者先 → 先來後到；挑選與淘汰共用同一份
+ * 線索優先序（高 → 低）：hits 降冪 → 來自知識文件者先 → 先來後到（addedAt 以時刻比較；未給或無法解析者一律排最前）；挑選與淘汰共用同一份
  *
  * @param {Object} a 輸入線索記錄 a
  * @param {Object} b 輸入線索記錄 b
  * @returns {Number} 回傳比較結果，供 Array.prototype.sort 使用
  * @example
- * let list = [{ hits: 1, addedAt: '2026-09-01' }, { hits: 5, addedAt: '2026-09-02' }]
+ * let list = [{ hits: 1, addedAt: '2026-09-01T00:00:00Z' }, { hits: 5, addedAt: '2026-09-02T00:00:00Z' }]
  * console.log(list.sort(cluePriority).map((c) => c.hits))
  * // => [ 5, 1 ]
  */
 export function cluePriority(a, b) {
     return (b.hits || 1) - (a.hits || 1) ||
     skipDerived(a) - skipDerived(b) ||
-    cmp(String(a.addedAt || ''), String(b.addedAt || ''))
+    byAddedAt(a, b)
 }
 
 /**
@@ -220,9 +223,9 @@ export async function saveClues(frontier, clues, cfg = {}) {
  * @throws {Error} frontier 缺 select 方法、limit 給了而非非負整數(invalid limit: …)、opt 非物件、opt.nowMs 給了而無效時拋出(先於讀集合)
  * @example
  * let rows = [
- *     { id: 'c1', value: '黑洞光譜', status: 'pending', hits: 1, addedAt: '2026-09-01' },
- *     { id: 'c2', value: '脈衝星計時', status: 'pending', hits: 3, addedAt: '2026-09-02' },
- *     { id: 'c3', value: '暗物質', status: 'done', hits: 9, addedAt: '2026-09-03' },
+ *     { id: 'c1', value: '黑洞光譜', status: 'pending', hits: 1, addedAt: '2026-09-01T00:00:00Z' },
+ *     { id: 'c2', value: '脈衝星計時', status: 'pending', hits: 3, addedAt: '2026-09-02T00:00:00Z' },
+ *     { id: 'c3', value: '暗物質', status: 'done', hits: 9, addedAt: '2026-09-03T00:00:00Z' },
  * ]
  * let frontier = { select: async (f) => rows.filter((r) => r.status === f.status) }
  * console.log((await pickClues(frontier, 1)).map((c) => c.value), (await pickClues(frontier)).map((c) => c.value))
@@ -331,9 +334,9 @@ export async function reprobeFailedClues(frontier, cfg = {}) {
  * @throws {Error} frontier 缺 select／patch 方法、cfg 非物件、cfg.maxPending 給了而非非負整數時拋出(先於讀集合)
  * @example
  * let rows = new Map([
- *     ['c1', { id: 'c1', status: 'pending', hits: 1, addedAt: '2026-09-01' }],
- *     ['c2', { id: 'c2', status: 'pending', hits: 3, addedAt: '2026-09-02' }],
- *     ['c3', { id: 'c3', status: 'pending', hits: 2, addedAt: '2026-09-03' }],
+ *     ['c1', { id: 'c1', status: 'pending', hits: 1, addedAt: '2026-09-01T00:00:00Z' }],
+ *     ['c2', { id: 'c2', status: 'pending', hits: 3, addedAt: '2026-09-02T00:00:00Z' }],
+ *     ['c3', { id: 'c3', status: 'pending', hits: 2, addedAt: '2026-09-03T00:00:00Z' }],
  * ])
  * let frontier = {
  *     select: async (f) => [...rows.values()].filter((r) => r.status === f.status),

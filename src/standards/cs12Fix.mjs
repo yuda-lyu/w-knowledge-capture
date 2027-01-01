@@ -32,13 +32,14 @@
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import { withoutForeignSpans } from '../core/standards/textForms.mjs'
 import { scriptOf } from '../core/locale.mjs'
 import { clueKey } from '../core/stores/frontierPolicy.mjs'
 import { holdKey, holdDeadlineOf, holdStockUnfixable, closeStockHold, rollbackStockHold, reopenStockHold, stockHoldProblems } from '../core/stores/holds.mjs'
 import { stockAtOf, stockLedgerRowsOf, rollbackRowsOf, appendRollbackRow, rollbackPlanOf, rollbackWriteOf, writeRollback, stockErrorOf } from '../core/stores/stockLedger.mjs'
 import { stockRunOf, valueStateOf, holdStateOf, holdOidOf } from '../core/stores/stockRun.mjs'
-import { strOf as str, msOfTimeTZParam } from '../core/util/values.mjs'
+import { strOf as str } from '../core/util/values.mjs'
 import { strictReader, countOf, boolOf, strListOf, valueOf, ledgerFileOf, isParamObj } from '../core/captureOptions.mjs'
 import { auditCaptureStandards, CS12_HOLD_OBJECT } from './audit.mjs'
 
@@ -257,12 +258,10 @@ export async function applyCs12Fix(stores, plan, opt = {}) {
     }
     // 處置時刻為待判期限之起點(holdDeadlineOf):於任何讀寫之前驗,否則改寫與帳列已落地才於期限處失敗
     const rd = strictReader('applyCs12Fix', opt, 'opt', ['at', 'ledgerFile', 'locale'])
-    const optAt = valueOf(rd, 'at')
-    msOfTimeTZParam(optAt, 'opt.at')
+    const at = stockAtOf(null, { at: valueOf(rd, 'at') })
     const ledgerFile = ledgerFileOf(rd)
     const fns = kindFnsOf(valueOf(rd, 'locale'))
 
-    const at = stockAtOf(null, { at: optAt })
     const run = stockRunOf(ledgerFile, 'cs12', at, isCs12Row)
     const fixed = []
     const stale = []
@@ -481,7 +480,7 @@ export async function rollbackCs12Fix(stores, rows, opt = {}) {
 
     const rd = strictReader('rollbackCs12Fix', opt, 'opt', ['at', 'ledgerFile', 'acceptCurrent'])
     const at = stockAtOf(null, { at: valueOf(rd, 'at') })
-    const ledgerFile = ledgerFileOf(rd)
+    const ledgerFile = fsGetAbsPath(ledgerFileOf(rd)) // 附寫隔著集合之等待
     const acceptCurrent = boolOf(rd, 'acceptCurrent', false)
     let restored = 0
     let accepted = 0

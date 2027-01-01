@@ -113,6 +113,7 @@ if (isMain) {
             rejectsAll: await rows({}),
             rejectsBad: await messageOf(() => rows({ since: noOffset })),
             ledgerSince: E.parseStockLedger(arg.ledger, { since }).rows.map((x) => x.id),
+            ledgerUndated: E.parseStockLedger(arg.ledger, { since }).undated.map((x) => x.id),
             ledgerBad: await messageOf(() => E.parseStockLedger(arg.ledger, { since: noOffset })),
             overdue: E.overdueHolds(holds, since).map((h) => h.oid),
             overdueBad: await messageOf(() => E.overdueHolds(holds, noOffset)),

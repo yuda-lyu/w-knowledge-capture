@@ -4,7 +4,11 @@
 > 摘要／關聯／提煉三段之標準、納入閘與存量處置屬下游各套件;本套件只提供其共用件(掃描累計器、字形政策、待判登錄、處置帳協定、JSONL 讀寫),下游經主入口或深層路徑取用(GEN-19)。現況見 `../state/state.md`。
 > 本檔不含之編號(STD-02、STD-27、STD-28 及他段之標準)屬下游套件或使用端。
 
+本檔於 2026-12-30 續拆為 `rulebook_standards.md`(本檔)、`rulebook_standards_stock.md`(只搬移,標題與內容不變);各條所在之檔見 `rulebook.md` 之索引,或以條號 Grep 本資料夾.
+
 ## 11. 檢定標準(抓取段 CS1～CS12 與共用件)
+
+本節之 STD-22、24～26、29 已分冊,所在之檔見 `rulebook.md` 之索引.
 
 原則:達標才納入、有問題即剔除、不以機率過濾篩選(違規以數量判,見 STD-00)。
 
@@ -56,34 +60,6 @@
   - 測試:`test/unit-bench.test.mjs`、`test/unit-bench-kit.test.mjs`(題組驗證、逐案判準、指紋)、`test/unit-capture-areas.test.mjs`(`areaDomain` 區塊:契約、提示詞可覆寫、輸出驗證)。
 - **STD-14 品質／實網測試逐案化**(比率指標留在評比、不作驗收):放行一律為「每一項輸出過生產同一套納入閘／檢定標準,零違反」;比率類(包含率、落地率、拒收率…)只印作診斷。本套件之實例 `test/api-capture-live.test.mjs`(`WK_LIVE_NET=1`;真 curl＋Readability、真健全閘、真分流、真瀏覽器階梯子行程,不呼叫 AI;未設即略過):確定性之案(HTTP 404／410、轉址至站台首頁之軟 404)逐案斷言去向(一輪即 dead、`lastReason`、`httpCode`、`tries`);站方相依之案(去向隨站方之限流、反自動化與時段翻轉)只斷言分流不變式——raw(另驗無假救回)、留瀏覽器佇列、或暫時性失敗依分流規則重試三者之一,不得 dead、不得延後;題組所記之觀察只列資訊。**無假救回**:每篇 raw 須過現版健全閘(`planHealthRecheck`,與存量重判同一函數)且非 CS2 確定錯頁(`checkTitleBody`,與正文閘同一判定)。下游三套件之品質測試同此原則,屬其套件。
   - 盤點:`git grep -nE "rate|比率|率" -- test/api-capture-live.test.mjs` 應為空(放行斷言不含比率門檻);`git grep -c "assert\." -- test/api-capture-live.test.mjs` 所列之每條放行斷言須對到一條標準或規格句(註解寫明)。
-- **STD-22 存量處置工具**(原則「存量:不合格 → 修正 → 修不了 → 移除」):本套件提供 CS10／CS12 之存量處置與其共用機制——`src/standards/cs10Fix.mjs`(`planCs10Fix`／`applyCs10Fix`／`verifyCs10Chain`／`readCs10Ledger`／`rollbackCs10Fix`)、`src/standards/cs12Fix.mjs`(同形之 `planCs12Fix`／`applyCs12Fix`／`verifyCs12Chain`／`readCs12Ledger`／`rollbackCs12Fix`)、`src/ops/docStockFix.mjs`(`mergeDupGroups`、`dupPlanOf`:群之合併與留存者選定)、帳協定 `src/core/stores/stockLedger.mjs`、待判機制 `src/core/stores/holds.mjs`。下游各套件之存量處置(筆記、邊、核心)與使用端之統一入口不在本套件,它們同用本套件之帳協定與待判機制(GEN-19)。
-  - 目標取自符合度掃描(`auditCaptureStandards`,同一判定):只處置現行違反者(已豁免者不在其列)。
-  - **可處置**:CS10——群聯集(`mergeDupGroups`)、留存序 ①筆記已被下游消化 ②有筆記 ③較早成筆記(文件之 `notedAt`)④id;**只動文件、不刪筆記**:他份文件 skip＋`dupOf`(與新進之 CS10 同一處置欄位 `sameContentPatch`),筆記屬下游產物,套用之回傳 `notesToHandle` 列出須由呼叫端以刪筆記之正規路徑處置(可還原)者——只改文件而筆記仍在,知識庫仍見同一內容兩份;預設以原文補算無段落雜湊之 noted 文件(`opt.material` 預設 true,與每輪符合度掃描同一口徑)。CS12——領域標籤整個以字形政策 `fix` 修、線索值以 `fixKeepLinks` 修(網址與 `[[連結]]` 不轉;判定與修正同一定義);轉換後仍違反者不寫、列 `unfixable`,不留半套;**種子領域不寫庫**(標籤以安裝方之種子為準、每輪同步覆寫,改庫下輪即被改回)→ 列 unfixable、請改種子;**線索鍵不得因此改變**(線索 id＝`clueKey(型別, 值)`,轉換後之鍵須等於記錄 id,否則就地改值會使同一線索另建一筆、去重失效)→ 列 unfixable。
-  - **程序**:預演(`plan*`)純讀、不寫任何集合;套用(`apply*`)逐件以現值重算再寫(現值已無須修正者計 `stale`),**先記帳列、再寫集合、再回驗**(`src/core/stores/stockRun.mjs`;帳列寫不進即不寫集合;集合寫入失敗者附作廢列 `{ rollbackOf, rollbackOfSeq, voided:原因 }`),兩支皆開 `seq`;進行中於帳檔旁記 `<帳檔名>.<cs10|cs12>-apply.json`(本次之時刻與所記之列),完成即刪,中止後再執行時據以認出「帳列已寫而集合未寫」者並完成之,不列 `stale`;標記檔所記而帳上找不到之列以 `lost` 回報其數(不自行停下);帳列附寫失敗者,檔尾新增之內容恰為該列之前段才截回原大小,有他方寫入者不動(`stockLedger.mjs` 之 `takeBack`);`onRow` 拋錯或拒絕收於 `rowErrors`,不中止處置;逐件隔離(失敗之件記 `stockErrorOf` 形狀之 `errors` 而續處置他件);處置帳 `STOCK_LEDGER_FILE`(`stock-fix.jsonl`,`dirs.state` 下;給 `opt.ledgerFile` 者逐件附寫);回退依帳逆序(已回退者不再列;STD-25)。**呼叫端負責**:取執行鎖、一致備份、使用者同意(對真實知識庫套用時)、套用後重掃與回退判準;`apply*` 不呼叫 AI。連鎖斷言:`verifyCs10Chain`(文件仍在且帳列 `after` 之各欄＝現值)、`verifyCs12Chain`(值列同上;待判列已登錄、結案列已結案),他模組之列略過;帳列沒有可比較之 `after` 者列為問題(無從驗證),不計為通過。
-  - **現值確認**:改狀態、結案、登錄待判之前以現值重新判定,不憑預演時之結論——CS10 之留存者與該文件須仍在、仍為 `noted`(該文件可已為本次所改之 `skip`)且仍為同一內容(`src/standards/sameContent.mjs`,與掃描同一規則),否則 `stale` 且不入 `notesToHandle`;CS12 之結案與 `unfixable` 之登錄亦然,計畫後之豁免以現登錄為準;`resolvable` 只列本次有掃描之集合所屬者。
-  - **中斷點掃描**(`test/tools/stockFaultScenes.mjs`,底層 `test/tools/faultKit.mjs`,可供下游共用):以「第 k 次集合或帳檔動作拋錯、於該處中止」走過每一個 k,再執行後須等於一次做完、或能以帳回退到原狀。改動寫入次序後重跑:`node test/tools/stockFaultScenes.mjs --all` 之〔不符〕須全為 0。
-  - **修不了者登錄待判**:CS12 修不了者由 `applyCs12Fix` 自行登錄使用者待判(`holdStockUnfixable`:物件 `CS12_HOLD_OBJECT`、期限 `CS12_HOLD_DEADLINE_DAYS` 30 天、下一步 `CS12_HOLD_NEXT`;已有未結或已豁免者不重登——使用者之裁示不被改寫;未開 holds 集合者列 `errors`,不靜默);符合度掃描以同一鍵認豁免;已不再違反之未結登錄由預演列 `resolvable`、套用結案(STD-29)。
-  - **帳協定一份**(`stockLedger`):一本帳 `stock-fix.jsonl`——寫列器 `stockLedgerWriter` 即記帳、首寫建目錄、未給帳檔者只收於記憶體;`opt.seq` 開啟時每列帶序號(由帳內同一 `at` 既有之最大序號加 1 起,沒有則 0;帳檔讀不到者拒絕),先記後寫之作廢列與回退列以 `rollbackOfSeq` 精確對應;回退列 `{ at, rollbackOf, object, id }`,**一列回退列只抵銷其前之一列**(沒有 `rollbackOfSeq` 者為同 `at`、同物件、同 id 之最後一列,先取未帶序號者;一次抵銷全部會使同一時刻對同一件之前一次處置無從回退);處置時刻 `stockAtOf`:`opt.at` 未給者取 `deps.clock.iso8()`,其回 `undefined`、`null`、空字串才取現在,回其他而非帶時差之時刻字串者於任何寫入前即拋;讀帳 `stockLedgerRowsOf` 遇壞行即拒(拒絕而不略過:訊息列行號、`code` 為 `STOCK_LEDGER_BAD_LINES`),確認後 `allowBad` 才略過——截斷或手改之列其處置前之值已失,略過即無從還原、亦無人知道;`since` 以時刻比較;各工作只讀本工作之列(`keep`);逐件錯誤列一律 `stockErrorOf`(`{ id, object, error }`,訊息上限 200 字)。
-  - 盤點:`git grep -nE "^[^*/]*(stockLedgerWriter|stockLedgerRowsOf)\(" -- src` 之非定義命中應只在 `src/standards/cs10Fix.mjs`、`src/standards/cs12Fix.mjs`(及帳協定檔內部)。
-  - 測試:`test/unit-cs10fix.test.mjs`(預演、套用、讀帳、回退與回到原群、同一內容索引之同步)、`test/unit-cs12fix.test.mjs`(預演、套用、讀帳、回退、修不了者之待判與已不再違反者之結案與連鎖斷言)、`test/unit-capture-ops.test.mjs`(`docStockFix` 之計畫)、`test/unit-stock-ledger.test.mjs`(帳協定、壞行即拒、逐件錯誤列)、`test/unit-holds.test.mjs`、`test/unit-capture-interrupt.test.mjs`(中斷後再執行、掃描工具之自檢)。
-- **STD-24 只告警／計數項之歸類**(原則:各段之「只告警／計數」清單逐項歸類為違規〔立標準〕／資訊〔附理由〕／已變更〔已由標準接手〕／缺口〔補〕;嚴重度分級):抓取段屬「資訊」之項,理由如下(不立標準之依據,改動前先看是否推翻其理由)。
-  - 補全文延後 `deferrals` 無上限:延後由配額、時間、環境造成,非文件之過,不計 `tries`、不判死。
-  - 非自動來源連空不停用(`sourceStopReasonOf` 只對自動衍生來源判連空):種子來源經人工選定,空回＝一時無新文,真失效由連敗計數停用。
-  - 非領域來源之新件率不作停用依據:多回已知內容者由入庫去重(`seen`、CS10)擋下,不致重複入庫,零產出另由 CS5 停用。
-  - 線索 `yieldDocs`、領域 `validation`:判定發生於寫入前,欄位只是追溯紀錄。
-  - 批內重複(`dupInBatch`)不記入跨輪「已抓過」:同批同鍵已入一份,併入會使統計自撞。
-- **STD-25 存量處置之回退＝撤銷該次處置之效果**:回退只還原該次處置改過之單位,且只在現值仍為該次處置之結果時寫回;其後被改動者不覆寫、報 `conflicts`(該列不記回退列、仍列於帳;`opt.acceptCurrent` 記取代列 `{ accepted:'current', units }`、值不動);單位已回到處置前者為已完成(冪等、可續作);處置前不存在之鍵刪除(不留 null;`rollbackWriteOf` 之 `unset`、`writeRollback` 以 `replace` 寫整筆);記錄已不在者為衝突(不復活);缺 `after` 之值列即錯(`rollbackPlanOf` 拋,無從判定其後是否被改動)。**所給之列已回退、已作廢、已接受現值或重複給者不再處置**,列 `skipped`(`stockLedger.mjs rollbackRowsOf`,兩支 `rollback*` 皆先經之;帳檔讀不到即拋,先於任何寫入)。待判列只動同一登錄(`rollbackStockHold`:open 且 `since`＝列之 `at`、登錄序號〔`history` 之段數〕相符者,`holds.mjs isHoldOfRow`——同一時刻登錄、結案、又重開者時刻分不出;有 `before.hold` 寫回、無則結案;其後之裁示、他次登錄或已結案者不動;`reopenStockHold` 復原結案列)。
-  - 為何:回退以處置前之整份值覆寫,會吞掉其後之他方改動(下游維護、使用者)、殘留 null 鍵、把其後重登之待判誤結。
-  - 單位與判準:CS10 文件欄位(`status`、`skipKind`、`skipReason`、`notedAt`、`dupOf`)、CS12 之 `label`／`value`(`rollbackPlanOf`,`src/core/stores/stockLedger.mjs`)。下游各套件之單位由其自行定義,同用 `rollbackPlanOf`／`rollbackWriteOf`／`writeRollback`。
-  - 盤點:`git grep -lE "acceptCurrent" -- src` 應恰 `src/standards/cs10Fix.mjs`、`src/standards/cs12Fix.mjs` 2 檔;`git grep -nE "^[^*/]*rollbackRowsOf\(" -- src` 應為 `stockLedger.mjs` 定義＋`cs10Fix.mjs`、`cs12Fix.mjs` 各 1 處;`git grep -nE "^[^*/]*rollbackPlanOf\(" -- src` 應為 `src/core/stores/stockLedger.mjs` 定義＋`src/core/stores/stockRun.mjs` 1 處＋`src/standards/cs10Fix.mjs`、`src/standards/cs12Fix.mjs` 各 2 處;`git grep -nE "^[^*]*before: \{ hold" -- src` 應只在 `src/core/stores/holds.mjs`(登錄列、結案列記登錄前之值)。
-  - 測試:`test/unit-cs10fix.test.mjs`、`test/unit-cs12fix.test.mjs`、`test/unit-holds.test.mjs`、`test/unit-stock-ledger.test.mjs`(回退防護:三態、記錄不在、缺 `after` 即拋、刪處置前不存在之單位、取代列)、`test/unit-core-recovery.test.mjs`(中斷與失敗後接續之共用件:標記檔、失聯之列、登錄序號、收回半列、已處置之列、`onRow` 隔離、重送判定)。
-- **STD-26 持久檔語意:JSONL 讀寫只一份、缺檔／壞行／讀取失敗三種分流、預演純讀**:`src/core/util/jsonl.mjs` 唯一一份(存量處置帳、回溯帳,與下游各套件之稽核帳、事件帳、影響帳等 append-only 帳皆經此):`readJsonlRows(file, { onBad })`(缺檔 `[]`、壞行〔無法解析或非物件〕略過並逐行回報行號與原因、讀取失敗〔非缺檔〕拋)、`appendJsonlRows(file, rows)`／`appendJsonlRow(file, row)`(建目錄;檔尾非換行先補換行——前次被砍之半行不與新列黏成一行;空陣列不寫、不建目錄)。壞行之處置(拒或略過)在各帳之層:存量處置帳 `stockLedgerRowsOf` 預設拒、`allowBad` 才略過;回溯帳(`refetch-sources.jsonl`)等略過。預演(`planCs10Fix`／`planCs12Fix`)純讀,不寫集合、不建檔。JSON 帳(關聯之待投影、墓碑等)之逐帳驗結構與隔離屬下游關聯套件。
-  - 為何:壞檔當空帳覆寫＝無聲丟資料;半行續寫＝兩列一起變壞行;各帳各寫一份讀法＝缺檔、壞行、讀取失敗三種分流各不相同;預演開帳＝「只看看」卻改了檔。
-  - 盤點:`git grep -nE "^[^*/]*appendFileSync" -- src` 應只剩 `src/core/util/jsonl.mjs`;`git grep -nE "^[^*/]*JSON\.parse\((l|line)\b" -- src` 應只剩 `src/core/util/jsonl.mjs`。
-  - 測試:`test/unit-jsonl.test.mjs`(缺檔、壞行回報、讀取失敗拋、尾端半行續寫、建目錄與空陣列不寫、單列與多列)、`test/unit-stock-ledger.test.mjs`(壞行即拒)。
-- **STD-29 已不再違反之存量待判結案**:機制一份(`src/core/stores/holds.mjs`):`closeStockHold(store, key, std, { at, log })`(未結者結案、先記結案列 `{ object:'hold-resolved', id:鍵, stds, before:{ hold:結案前之登錄 }, hold:鍵 }` 再結案)、`reopenStockHold(store, row)`(仍為該次所結者復原)、`stockHoldProblems`(連鎖斷言:結案列之登錄在且已結案)。抓取 CS12:存量處置預演列 `resolvable:[{ key, id, std }]`(本工作所登錄之使用者待判而重掃已無此違反者;受 `ids` 限、不受 `limit` 限)、套用結案(`resolved`)、回退復原、連鎖斷言認結案列(`verifyCs12Chain`)。下游各工作同用本機制,其入項前預檢屬各自套件。
-  - 盤點:`git grep -nE "^[^*/]*(closeStockHold|reopenStockHold)\(" -- src` 應為 `src/core/stores/holds.mjs` 兩個定義＋`src/standards/cs12Fix.mjs` 兩處(結案、回退復原)。
-  - 測試:`test/unit-holds.test.mjs`、`test/unit-cs12fix.test.mjs`(`修不了者之待判、已不再違反者之結案與連鎖斷言`)。
 
 ## 使用端須知(濃縮)
 

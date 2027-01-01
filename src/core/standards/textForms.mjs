@@ -14,6 +14,7 @@
 //   合法用法被判誤用。故偵測只用上述明列表;opencc 只用於「修正」(且只改違規處與其緊鄰字,見 toTw)。
 // 【不在範圍】網址、程式碼、原文引述(來源章之原文標題)不屬內容欄位,由呼叫端排除。
 
+import escapeRegExp from 'lodash-es/escapeRegExp.js'
 import OpenCC from 'opencc-js'
 import ST_CHARS from 'opencc-js/dict/STCharacters'
 import ST_PHRASES from 'opencc-js/dict/STPhrases'
@@ -184,7 +185,7 @@ const built = buildPhrases()
  */
 export const TW_MISUSE_PHRASES = built.out
 const PHRASE_GUARDS = built.guards
-const PHRASE_RE = new RegExp([...TW_MISUSE_PHRASES.keys()].sort((a, b) => b.length - a.length).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g')
+const PHRASE_RE = new RegExp([...TW_MISUSE_PHRASES.keys()].sort((a, b) => b.length - a.length).map((p) => escapeRegExp(p)).join('|'), 'g')
 const PRACTICAL_EXCEPT = Object.fromEntries(Object.entries(TW_MISUSE_CHARS).map(([c, [, ex]]) => [c, ex.split(/\s+/).filter(Boolean)]))
 // ①②之碼位表:scriptProblems 逐碼位以數值查表,命中才配置字串——與「每碼位配置一字串再查字串表」同一結果(兩表之成員皆為單一碼位;
 //   多碼位者原本即不可能命中);後者佔全量符合度掃描約 1/10(剖析:約 1.8 萬篇筆記之內容、標題、概念)

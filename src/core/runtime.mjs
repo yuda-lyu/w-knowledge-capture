@@ -17,6 +17,7 @@ import isenum from 'wsemi/src/isenum.mjs'
 import { deadlineMsOf, DEADLINE_MARGIN_MS } from './runnerPackage.mjs'
 // 設定值之顯示字串與設定合併之訊息同一份
 import { showSettingValue as show } from './settingsDefault.mjs'
+import { absPathOf } from './dirs.mjs'
 import { isParamObj } from './util/paramObj.mjs'
 
 const MIN = 60_000
@@ -104,7 +105,7 @@ export function runtimeCfgOf(cfg) {
  *
  * @param {Object} cfg 輸入總組裝之設定物件，非物件時視為{}
  * @param {Object} ctx 輸入路徑脈絡 { workDir:String, dirs:Object(core/dirs 之 expandDirs 產物) }
- * @returns {Object} 回傳 { envFile:String, aiWorkspace:String(注入 cfg.aiAdapter 時為 null), lockFile:String(cfg.lock 為 false 時為 null),
+ * @returns {Object} 回傳 { envFile:String, aiWorkspace:String(注入 cfg.aiAdapter 時為 null), lockFile:String(cfg.lock 為 false 時為 null)(三者為絕對路徑),
  *   scheduleLimitMin:Number(未給為 null), limitMin:Number(未給為 null), deadlineMs:Number, lockStaleMs:Integer, warnings:Array(字串) }
  * @throws {Error} ctx 缺 workDir／dirs、cfg.lock 非 false／true／字串，或 cfg.envFile／cfg.aiWorkspace 給了非字串時拋出
  * @example
@@ -169,7 +170,8 @@ export function resolveRuntime(cfg, ctx) {
     // ── 本輪宣告之上限:排程上限;只明給預算者由預算推回;皆無為 null(檔頭)──
     const limitMin = scheduleLimitMin ?? (dl.value !== null ? limitMinOfDeadline(dl.value) : null)
 
-    return { envFile, aiWorkspace, lockFile, scheduleLimitMin, limitMin, deadlineMs, lockStaleMs, warnings }
+    // 三者於此定案(core/dirs 之 absPathOf):鎖每輪才取、工作區每次派送才建,其間行程之工作目錄可能已切換
+    return { envFile: absPathOf(envFile), aiWorkspace: absPathOf(aiWorkspace), lockFile: absPathOf(lockFile), scheduleLimitMin, limitMin, deadlineMs, lockStaleMs, warnings }
 }
 
 

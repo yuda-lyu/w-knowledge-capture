@@ -22,6 +22,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import strOneline from 'wsemi/src/strOneline.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import { queueAge } from './core/util/queueAge.mjs'
 import { strOf as str, cmp, msOfTimeTZ, msOfTimeTZParam } from './core/util/values.mjs'
 import { strictReader, countOf, numOf, valueOf, namesOf, oneOfEach, ledgerFileOf } from './core/captureOptions.mjs'
@@ -382,7 +383,7 @@ export async function rejectListOf(stores, opt = {}) {
     const capture = rd.strict('capture', null, isParamObj, 'an object')
     const browser = capture ? valueOf(strictReader('rejectListOf', capture, 'opt.capture'), 'browser') : null
     countOf(strictReader('rejectListOf', browser, 'opt.capture.browser'), 'perRun', 0, 0) // 由 browserQueueOn 讀
-    const ledgerFile = ledgerFileOf(rd)
+    const ledgerFile = fsGetAbsPath(ledgerFileOf(rd)) // 各集合讀完後才讀
 
     // ── 讀(只 select;全部讀完才算,中途不寫任何東西)──
     const wantDocs = objs.includes('docs')

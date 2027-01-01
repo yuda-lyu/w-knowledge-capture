@@ -3,14 +3,14 @@
 // 【為何取最後一段】模型偶會先回一段 JSON,再寫「等等…更正如下」回完整一段(實測:正式調度層 6 次呼叫中 1 次);
 //   取第一段(上游 extractJsonLoose 之作法)即拿到被模型自己作廢之那段、其後之項全缺。前言含括號(「依意見 [3]」)、尾隨說明含小片段者,
 //   由 check 篩掉——由後往前,取第一段 check(d) === true 者;皆不合格即不合格(換下一家)。
-// 【片段之找法】去終端控制序列(色碼、清行、游標移動與顯隱、標題等;node 內建 util.stripVTControlCharacters)與頭尾空白
+// 【片段之找法】去終端控制序列(色碼、清行、游標移動與顯隱、標題等;w-dispatch-ai 之 stripVt,耗時與長度成正比)與頭尾空白
 //   → 整段可解析即唯一一段 → 否則略過字串外之圍欄標記(見下),於頂層自每個 { 或 [ 起以括號配對(字串與跳脫感知)取完整片段:可解析者為一段;
 //   閉合而解析失敗者(前言之「[注意]」等)整段略過、自其後續找;未閉合者為截斷之尾段,其後不再找(其內之元素不另當作一段)。只收物件與陣列。
 //   圍欄標記(``` 與 ```json)只略過字串外者:一段 JSON 被切成兩個圍欄、或截斷之尾段內夾有標記時,略過後才解析得成、搶救得回;
 //   字串值內之標記屬內容(模型回覆之程式碼片段),原樣保留。字串之內外只於括號之內追蹤,前言與片段之間之引號不論配對與否皆不影響。
 //   控制序列不只去色碼:序列本身含「[」(如清行之 ESC[2K),留下者之「[」會被當成未閉合之陣列起點,其後合格之 JSON 整段遺失。
-//   只去 ESC 起頭者:單一字元之 C1 起始符 U+009B 不含「[」、留下不礙取段,而該函數會連其後之英數字一起刪(字串值「U+009B 2026 年」失去 2026)。
-//   已知限制:內建函數不認得無參數或只帶中介字元之少數序列(ESC[!p、ESC[ q、ESC[X、ESC[d、ESC[@),留下者仍使其後之 JSON 遺失;
+//   只去 ESC 起頭者:單一字元之 C1 起始符 U+009B 不含「[」、留下不礙取段,連其後之英數字一起刪者即失去內容(字串值「U+009B 2026 年」失去 2026)。
+//   已知限制:不認得無參數或只帶中介字元之少數序列(ESC[!p、ESC[ q、ESC[X、ESC[d、ESC[@),留下者仍使其後之 JSON 遺失;
 //   未終止之標題序列(ESC]0;…)會一直去到其後第一個 BEL 或 ST,其間之 JSON 一併遺失。
 // 【截斷放行】opt.acceptTruncated 為 true 時,截斷之尾段以上游 salvageTruncatedArray 搶救(只收前段完整之頂層物件元素),救得回即為最後一段
 //   ——模型之最終輸出被截時,前段完整之項仍可部分接受(未涵蓋者由呼叫端之批次層處置);未開即不搶救(全有全無之輸出)。
@@ -26,7 +26,7 @@
 //   (標記夾在物件之內,JSON.parse 不成;寬鬆解析依注入者而定)。
 // 【選取只有一份】兩種來源之候選皆「由後往前,取第一個 judge(值) === true 者」(lastPassing;拋錯視同不合格)——同一規則不各寫一份。
 
-import { stripVTControlCharacters } from 'util'
+import stripVt from 'w-dispatch-ai/src/stripVt.mjs'
 import salvageTruncatedArray from 'w-dispatch-ai/src/wkf/salvageTruncatedArray.mjs'
 import { cutAtChar } from '../util/text.mjs'
 import { errText } from '../util/errText.mjs'
@@ -38,8 +38,7 @@ import { errText } from '../util/errText.mjs'
  * @returns {String} 回傳清理後之文字
  */
 function cleanReply(text) {
-    const c1 = '\u009b'
-    return String(text ?? '').split(c1).map((s) => stripVTControlCharacters(s)).join(c1).trim()
+    return stripVt(text).trim()
 }
 
 /**

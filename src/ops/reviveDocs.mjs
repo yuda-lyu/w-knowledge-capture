@@ -18,8 +18,9 @@
 
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import escapeRegExp from 'lodash-es/escapeRegExp.js'
 import { cutAtChar } from '../core/util/text.mjs'
-import { cmp } from '../core/util/values.mjs'
+import { cmp, timeOrderOf } from '../core/util/values.mjs'
 import { strictReader, countOf, boolOf, namesOf, valueOf, isParamObj } from '../core/captureOptions.mjs'
 import { BROWSER_CLASS_LADDER, browserQueueOn, browserQueueFields } from '../stores/fetchPolicy.mjs'
 
@@ -77,7 +78,8 @@ export async function reviveDeadDocs(stores, cfg) {
     const tries = countOf(rd, 'fetchTries', maxTries - 1, 0)
 
     const dead = await stores.docs.select({ status: 'dead' })
-    const targets = dead.filter(match).sort((a, b) => cmp(String(a.deadAt || ''), String(b.deadAt || '')) || cmp(String(a.id), String(b.id)))
+    const byDeadAt = timeOrderOf('deadAt')
+    const targets = dead.filter(match).sort((a, b) => byDeadAt(a, b) || cmp(String(a.id), String(b.id)))
     const picks = targets.slice(0, limit)
     const byClass = new Map() // 鍵為文件所記之類別或原因(自訂抓取器可給任何字串)
     for (const d of picks) {
@@ -136,8 +138,8 @@ export function deadMatcher(opt = {}) {
     const rd = strictReader('deadMatcher', opt, 'opt', ['host', 'error', 'cls', 'untriedBrowser'])
     const host = rd.strict('host', '', isestr, 'a non-empty string')
     const error = rd.strict('error', '', isestr, 'a non-empty string')
-    const hostRe = host ? new RegExp(`(^|\\.)${host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') : null
-    const errRe = error ? new RegExp(error.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') : null
+    const hostRe = host ? new RegExp(`(^|\\.)${escapeRegExp(host)}$`, 'i') : null
+    const errRe = error ? new RegExp(escapeRegExp(error), 'i') : null
     const cls = namesOf(rd, 'cls')
     const clsSet = cls ? new Set(cls) : null
     const untried = boolOf(rd, 'untriedBrowser', false)

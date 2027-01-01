@@ -26,6 +26,7 @@ import { cmp, strOf } from '../core/util/values.mjs'
 import { writeFileAtomic } from '../core/util/fileIo.mjs'
 import { entryExists } from '../core/util/pathEntry.mjs'
 import { isParamObj } from '../core/util/paramObj.mjs'
+import { uniquePathOf } from '../core/uniquePath.mjs'
 
 /**
  * 呼叫失敗類別之欄名(鍵與 benchKit 之 BENCH_FAIL_KINDS 同一組;逐模型 CSV 依此順序各列一欄)
@@ -327,12 +328,13 @@ export function writeBenchReport(result, outDir, opt = {}) {
     if (!isestr(outDir)) throw new Error('writeBenchReport 需要輸出目錄路徑字串')
     const dir = path.resolve(outDir)
     fs.mkdirSync(dir, { recursive: true })
-    const base = isestr(opt.name) ? opt.name : `${role.id}-bench-${result.meta.stamp || 'result'}`
+    // 以時戳命名者不覆寫同一秒之另一次(四檔同名,以 .json 之有無為準);名稱由呼叫端給者照該名寫
+    const base = isestr(opt.name) ? path.join(dir, opt.name) : uniquePathOf(path.join(dir, `${role.id}-bench-${result.meta.stamp || 'result'}`), '.json').slice(0, -'.json'.length)
     const files = {
-        modelsCsv: path.join(dir, `${base}-models.csv`),
-        casesCsv: path.join(dir, `${base}-cases.csv`),
-        md: path.join(dir, `${base}.md`),
-        json: path.join(dir, `${base}.json`),
+        modelsCsv: `${base}-models.csv`,
+        casesCsv: `${base}-cases.csv`,
+        md: `${base}.md`,
+        json: `${base}.json`,
     }
     fs.writeFileSync(files.modelsCsv, benchModelsCsv(result, role), 'utf8')
     fs.writeFileSync(files.casesCsv, benchCasesCsv(result, role), 'utf8')

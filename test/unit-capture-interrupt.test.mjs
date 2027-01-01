@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { tmpRoot, removeRoots } from './tools/captureTestKit.mjs'
 import { deepStore, withFault, sweepFaults, KilledError } from './tools/faultKit.mjs'
-import { SCENES, foldOn, foldOff } from './tools/stockFaultScenes.mjs'
+import { STOCK_FAULT_SCENES, foldOn, foldOff } from './tools/stockFaultScenes.mjs'
 import { applyCs10Fix, planCs10Fix, readCs10Ledger } from '../src/standards/cs10Fix.mjs'
 import { applyCs12Fix, planCs12Fix, readCs12Ledger } from '../src/standards/cs12Fix.mjs'
 import { appendRollbackRow, stockLedgerWriter } from '../src/core/stores/stockLedger.mjs'
@@ -87,8 +87,8 @@ describe('unit-capture-interrupt', function() {
                     const open = live(w)
                     const cur = await docs.get('d')
                     if (cur.v === 1) return { done: flaw === '只列已合格' ? [] : ['d'], errors: [] }
-                    if (flaw !== '作廢漏記') for (const r of open) appendRollbackRow(file(w), r, 'T', { voided: 'interrupted' })
-                    const { log } = stockLedgerWriter(file(w), 'T', { seq: true })
+                    if (flaw !== '作廢漏記') for (const r of open) appendRollbackRow(file(w), r, AT, { voided: 'interrupted' })
+                    const { log } = stockLedgerWriter(file(w), AT, { seq: true })
                     const row = { object: 'doc', id: 'd', before: { v: 0 }, after: { v: 1 } }
                     if (flaw !== '先寫後記') log(row)
                     await docs.patch('d', { v: 1 })
@@ -103,7 +103,7 @@ describe('unit-capture-interrupt', function() {
                 undo: async (w) => {
                     for (const r of live(w).reverse()) {
                         await w.stores.docs.patch('d', r.before)
-                        appendRollbackRow(file(w), r, 'T')
+                        appendRollbackRow(file(w), r, AT)
                     }
                     return []
                 },
@@ -124,10 +124,10 @@ describe('unit-capture-interrupt', function() {
         const MIN = { 'CS10 套用': 40, 'CS10 回退': 20, 'CS12 套用': 45, 'CS12 回退': 30, '原文回溯': 35, '死件回收': 7 }
 
         it('情境齊備', () => {
-            assert.deepEqual(SCENES.map((x) => x.name).sort(), Object.keys(MIN).sort())
+            assert.deepEqual(STOCK_FAULT_SCENES.map((x) => x.name).sort(), Object.keys(MIN).sort())
         })
 
-        for (const scene of SCENES) {
+        for (const scene of STOCK_FAULT_SCENES) {
             it(`${scene.name}:中斷後再執行即與一次做完相同,或能以帳回到處置前`, async () => {
                 // N1、N2、N3
                 const r = await sweepFaults(scene, newDir())

@@ -45,7 +45,7 @@ import { resolveSettings } from '../core/settingsDefault.mjs'
 import { genClockTZ, oneline } from '../core/runnerPackage.mjs'
 import { sha1 } from '../core/util/text.mjs'
 import { dropBom } from '../core/util/blankChars.mjs'
-import { unknownKeysProblem } from '../core/util/values.mjs'
+import { unknownKeysProblem, canonOf } from '../core/util/values.mjs'
 import { errText } from '../core/util/errText.mjs'
 import { isParamObj } from '../core/captureOptions.mjs'
 import { appendJsonlRow } from '../core/util/jsonl.mjs'
@@ -771,18 +771,6 @@ function roleOptOf(role, opt) {
 }
 
 /**
- * 穩定序列化(物件鍵排序):判斷兩案之詞彙是否相同(同頁之案須同一份詞彙)
- *
- * @param {*} v 輸入值
- * @returns {String} 回傳序列化字串
- */
-function stableKey(v) {
-    if (isarr(v)) return `[${v.map(stableKey).join(',')}]`
-    if (isParamObj(v)) return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${stableKey(v[k])}`).join(',')}}`
-    return String(JSON.stringify(v))
-}
-
-/**
  * 去掉與共通欄位同名之鍵(角色欄位不得蓋掉共通欄位)
  *
  * @param {*} o 輸入角色欄位物件
@@ -815,7 +803,7 @@ function prepare(role, set, domains, ctx) {
         }
         const expect = role.expectOf(c)
         if (!isestr(expect)) throw new Error(`${name} 之 expectOf 須回傳非空字串（案 ${c.id}）`)
-        return { i, c, domain, vkey: own ? stableKey(cv) : '', expect, fields: ownFields(role.caseFieldsOf(c), CASE_RESERVED) }
+        return { i, c, domain, vkey: own ? canonOf(cv) : '', expect, fields: ownFields(role.caseFieldsOf(c), CASE_RESERVED) }
     })
 
     let groups = []

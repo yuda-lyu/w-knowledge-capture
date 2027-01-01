@@ -186,13 +186,23 @@ describe('unit-prompt-fp', function() {
         for (const o of [undefined, null, 'x', 5, []]) assert.equal(typeof createPromptFpCache(o).promptFpOf, 'function')
     })
 
-    it('opt 之詞彙或角色參數非物件:視為未給(輸入參數檢測機制 K3),與不給同值', () => {
-        const { role } = countingRole()
-        const cache = createPromptFpCache()
+    it('opt 之詞彙或角色參數:未給(undefined、null;opt 本身非物件)與不給同值;給了而非物件(空字串亦然)即以固定訊息拒絕,不靜默當成未給(無內建題組之角色亦同);帶 Symbol.toStringTag 之物件照用', () => {
+        const { role, st } = countingRole()
+        const cache = createPromptFpCache({ onFail: () => assert.fail('不是算不出,不走 onFail') })
         const base = cache.promptFpOf(role)
-        for (const opt of [null, 'x', 5, [], { vocab: null }, { vocab: 'x' }, { vocab: [] }, { roleOpt: 'x' }, { roleOpt: [] }, { unknown: 1 }]) {
+        for (const opt of [undefined, null, 'x', 5, [], {}, { vocab: undefined }, { vocab: null }, { roleOpt: null }, { unknown: 1 }]) {
             assert.equal(cache.promptFpOf(role, opt), base, JSON.stringify(opt))
         }
+        const calls = st.calls
+        const noCases = countingRole({ id: 'fp-none', name: '無題組(none)', casesFile: undefined }).role
+        for (const key of ['vocab', 'roleOpt']) {
+            for (const v of ['', 'x', 5, 0, true, false, NaN, [], ['x'], () => 1, new Map(), new Date(0), Symbol('s'), 1n]) {
+                for (const r of [role, noCases]) assert.throws(() => cache.promptFpOf(r, { [key]: v }), (e) => e instanceof Error && e.message === `invalid opt.${key}: must be an object`, `${key} ${typeof v}`)
+            }
+        }
+        assert.equal(st.calls, calls, '拒絕者未組提示詞')
+        const tagged = { kbLabel: '某庫', [Symbol.toStringTag]: 'X' }
+        assert.equal(cache.promptFpOf(role, { vocab: tagged }), cache.promptFpOf(role, { vocab: { kbLabel: '某庫' } }))
     })
 
     it('非 JSON 可表達之角色參數(含函數)不快取:每次重算,以免不同參數撞同一鍵而回錯值', () => {

@@ -354,6 +354,8 @@ describe('unit-ai-adapter-workflow', function() {
             assert.deepEqual(ad.seatSpec({ use: 'w:ops', fallback: ['w:ops2'], timeoutMs: 600 }, 20), { use: 'w:ops', fallback: ['w:ops2'], timeoutMs: 600, budgetMs: 1200, minAttemptMs: 300 }, '①席位逾時優先;預算＝席位逾時×留存數')
             const bare = createAiAdapter({ ai: {}, workspace: `${TMP}/ws-bare`, env: {}, catalogue: [restEntry('b:1', 'ops'), restEntry('b:2', 'ops')], workflow: true })
             assert.deepEqual(bare.seatSpec({ use: 'b:1', fallback: ['b:2'] }), { use: 'b:1', fallback: ['b:2'], timeoutMs: 300_000, budgetMs: 600_000 }, '③套件統一預設;④一半 ≥ 20 秒 → 不帶(上游預設)')
+            const ownTimeout = (timeoutMs) => createAiAdapter({ ai: {}, workspace: `${TMP}/ws-bare`, env: {}, catalogue: [restEntry('b:1', 'ops', { timeoutMs })], workflow: true }).seatSpec({ use: 'b:1' }).timeoutMs
+            assert.deepEqual([0, -5, '0x10', '3000'].map(ownTimeout), [300_000, 300_000, 300_000, 3000], '條目之逾時非正數或非十進位數字者視為未給')
             assert.deepEqual(bare.seatSpec({ use: 'b:1', timeoutMs: 40_000 }), { use: 'b:1', fallback: [], timeoutMs: 40_000, budgetMs: 40_000 }, '④40 秒之一半恰 20 秒 → 不帶')
             assert.deepEqual(bare.seatSpec({ use: 'b:1', timeoutMs: 20_000 }).minAttemptMs, 10_000, '④恰 20 秒 → 門檻 10 秒(否則末家開工時剩餘因開銷略低於 20 秒而不開工)')
         })

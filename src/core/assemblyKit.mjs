@@ -39,10 +39,13 @@ import { given, checkKeys, msOfTimeTZParam } from './util/values.mjs'
 import { strictReader, funOf } from './captureOptions.mjs'
 import { errText } from './util/errText.mjs'
 import { promptSigText, promptSigsProblem } from './prompts.mjs'
-import { expandDirs } from './dirs.mjs'
+import { absPathOf, expandDirs } from './dirs.mjs'
 import { buildRunSummary, writeRunSummary, writeRunStart, runSeqOf } from './ops/runSummary.mjs'
 import { createAiAdapter } from './ai/adapter.mjs'
 import { isParamObj } from './util/paramObj.mjs'
+
+/** 帶通訊協定之連線字串(cfg.lmdb.WOrm 注入他種儲存者):不是檔案路徑 */
+const CONN_URL = /^[a-z][a-z0-9+.-]+:\/\//i
 
 /**
  * cfg.lmdb 之可用鍵
@@ -357,7 +360,7 @@ export function checkOptionalCollections(optional) {
  * @param {Array} opt.keys 輸入集合之對外名陣列(cfg.lmdb.cls 之可用鍵;依序)
  * @param {Object} [opt.defaults={}] 輸入預設集合名 { 對外名: 集合名 }，未列者即對外名
  * @param {Object} [opt.optional] 輸入選開之集合 { 對外名: { value:cfg 之值, label:集合之稱呼 } }(對外名須在 keys 內;形狀同 checkOptionalCollections)
- * @returns {Object} 回傳 { WOrm, path(預設 dirs.db), db(預設 'knowledge'), cls:{ 對外名: 集合名 }(依 keys 之序) }
+ * @returns {Object} 回傳 { WOrm, path(預設 dirs.db;絕對路徑,帶通訊協定之連線字串〔注入之 ORM 用〕原樣), db(預設 'knowledge'), cls:{ 對外名: 集合名 }(依 keys 之序) }
  * @throws {Error} opt.keys 非非空字串陣列、dirs 缺 db、opt.defaults／opt.optional 含 keys 以外之鍵(呼叫端錯誤);
  *   cfg.lmdb 形狀不合、含不認得之鍵、cls 之值非非空字串、選開之集合之 cfg 值形狀不合，或其集合名與 cfg.lmdb.cls 不一致時拋出
  * @example
@@ -408,7 +411,9 @@ export function resolveLmdbCfg(l, dirs, opt) {
         if (isestr(l.cls?.[key]) && l.cls[key] !== v) throw new Error(`cfg.${key}（${v}）與 cfg.lmdb.cls.${key}（${l.cls[key]}）不一致：${label}集合名擇一給`)
         cls[key] = v
     }
-    return { WOrm: l.WOrm || WOrmDefault, path: l.path || dirs.db, db: l.db || LMDB_DB_DEFAULT, cls }
+    // 集合每輪才開,路徑須於此定案
+    const at = l.path || dirs.db
+    return { WOrm: l.WOrm || WOrmDefault, path: CONN_URL.test(at) ? at : absPathOf(at), db: l.db || LMDB_DB_DEFAULT, cls }
 }
 
 /**
@@ -430,7 +435,8 @@ export function resolveLogFactory(logFactory, opt = {}) {
     if (isfun(logFactory)) return logFactory
     const { dir, clock } = isParamObj(opt) ? opt : {}
     if (!isestr(dir) || !isParamObj(clock)) throw new Error('resolveLogFactory 之預設日誌工廠需要 { dir, clock }')
-    return () => createLogger('run', { dir, clock })
+    const root = absPathOf(dir) // 每輪才建日誌檔
+    return () => createLogger('run', { dir: root, clock })
 }
 
 /**
@@ -926,13 +932,14 @@ export function createRoundRunner(p) {
     if (!isParamObj(p)) {
         p = {}
     }
-    const { name, dirs, clock, mkLog, runtime, openStores, closeStores, buildDeps, ai, roundLog } = p
+    const { name, clock, mkLog, runtime, openStores, closeStores, buildDeps, ai, roundLog } = p
     if (!isestr(name)) {
         throw new Error('createRoundRunner 需要 name（管線名）')
     }
-    if (!isParamObj(dirs) || !isestr(dirs.log)) {
+    if (!isParamObj(p.dirs) || !isestr(p.dirs.log)) {
         throw new Error('createRoundRunner 需要 dirs（含 log）')
     }
+    const dirs = Object.fromEntries(Object.entries(p.dirs).map(([k, v]) => [k, absPathOf(v)])) // 每輪才建資料夾與寫檔
     if (!isParamObj(clock) || !isfun(clock.iso8) || !isfun(clock.stamp8)) {
         throw new Error('createRoundRunner 需要 clock（時鐘物件）')
     }

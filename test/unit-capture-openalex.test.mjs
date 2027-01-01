@@ -472,7 +472,7 @@ describe('unit-capture-openalex', function() {
                 assert.ok(noKey(stderr), `stderr 含金鑰：${stderr}`)
                 assert.ok(!/\/works/.test(stderr), `有金鑰之 OpenAlex 請求不經 w-fetch-web 之重試輸出(其重試行含網址)：${stderr}`)
                 assert.ok(all.length > 200, '非空洞:各站點確有訊息可驗')
-                if (mode === 'refused') assert.match(all, /api_key=\*\*\*/, 'curl 失敗訊息含網址(原含金鑰)→ 已遮罩而非被丟棄')
+                if (mode === 'refused') assert.match(all, /curl[^]*127\.0\.0\.1:8830\/works/, 'curl 失敗訊息保留(含所連之網址;其查詢段連同金鑰已去)')
                 if (mode === 'echo') assert.match(all, /回應缺 results.*\*\*\*/, '站方回顯金鑰時,錯誤摘錄已遮罩')
                 if (mode === 'http429') assert.match(all, /OpenAlex HTTP 429/, '429 為固定訊息')
             })

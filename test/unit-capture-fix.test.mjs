@@ -344,6 +344,10 @@ describe('unit-capture-fix', function() {
             const m = parseArxivFeed('<feed><entry><id>http://arxiv.org/abs/2401.01234v2</id><title>T</title><summary>S</summary></entry></feed>')
             assert.deepEqual([m.get('2401.01234v2').title, m.get('2401.01234').title], ['T', 'T'])
             assert.throws(() => parseArxivFeed('<html>rate limited</html>'), /非 Atom feed/, '不得當成「查無」')
+            // 題名與摘要:實體解碼、連續空白(含換行)併為一格;回應未載者為空字串
+            const rows = parseArxivFeed('<feed><entry><id>http://arxiv.org/abs/2401.00001v1</id><title>A &amp;\n  B</title><summary>\n  first line\n  second &lt;line&gt; </summary></entry><entry><id>http://arxiv.org/abs/2401.00002</id></entry></feed>')
+            const one = { title: 'A & B', abstract: 'first line second <line>' }
+            assert.deepEqual([...rows], [['2401.00001v1', one], ['2401.00001', one], ['2401.00002', { title: '', abstract: '' }]])
             assert.equal(refetchMethodOf({ textFrom: 'abstract', url: 'https://arxiv.org/abs/2401.01234v3' }).key, '2401.01234v3')
             assert.equal(refetchMethodOf({ textFrom: 'abstract', url: 'https://arxiv.org/abs/2401.01234' }).key, '2401.01234')
         })
@@ -410,9 +414,9 @@ describe('unit-capture-fix', function() {
 
         it('reviveDeadDocs:清當前類別欄、留歷史(revivedFrom／revivedFromClass／revives)、tries 由呼叫端定、limit 依 deadAt 先後;deadMatcher 之 cls／untriedBrowser', async () => {
             const docs = memStore([
-                { id: 'a', status: 'dead', url: 'https://s.example/a', deadClass: 'http-blocked', lastClass: '', lastReason: 'http-error', lastError: 'HTTP 403', deadAt: '2026-09-01', httpCode: 403, deadBy: 'article', refetchSkip: ['curl'] },
-                { id: 'b', status: 'dead', url: 'https://s.example/b', deadClass: 'http-blocked', lastClass: 'http-blocked', curlReason: 'http-error', lastError: 'camofox', deadAt: '2026-09-02', deadBy: 'browser' },
-                { id: 'c', status: 'dead', url: 'https://s.example/c', deadClass: 'http-final', lastError: 'HTTP 404', deadAt: '2026-08-01' },
+                { id: 'a', status: 'dead', url: 'https://s.example/a', deadClass: 'http-blocked', lastClass: '', lastReason: 'http-error', lastError: 'HTTP 403', deadAt: '2026-09-01T00:00:00Z', httpCode: 403, deadBy: 'article', refetchSkip: ['curl'] },
+                { id: 'b', status: 'dead', url: 'https://s.example/b', deadClass: 'http-blocked', lastClass: 'http-blocked', curlReason: 'http-error', lastError: 'camofox', deadAt: '2026-09-02T00:00:00Z', deadBy: 'browser' },
+                { id: 'c', status: 'dead', url: 'https://s.example/c', deadClass: 'http-final', lastError: 'HTTP 404', deadAt: '2026-08-01T00:00:00Z' },
             ])
             const m = deadMatcher({ cls: 'http-blocked', untriedBrowser: true })
             assert.deepEqual([m(await docs.get('a')), m(await docs.get('b')), m(await docs.get('c'))], [true, false, false], '從未經瀏覽器嘗試之 http-blocked')

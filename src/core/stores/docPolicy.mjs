@@ -16,7 +16,7 @@ import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import { queueAge } from '../util/queueAge.mjs'
-import { cmp } from '../util/values.mjs'
+import { strOf, cmp, timeOrderOf } from '../util/values.mjs'
 import { strictReader, numOf, boolOf, valueOf, strListOf } from '../captureOptions.mjs'
 import { DOC_TEXT_STATUSES, archiveDocText } from './docTexts.mjs'
 import { isParamObj } from '../util/paramObj.mjs'
@@ -121,14 +121,16 @@ export async function slimTerminalDocs(docs, cfg = {}) {
 }
 
 /**
- * 待處理佇列的選取順序(補全文與下游處理共用):tries 升冪 → tier 升冪 → collectedAt 升冪。
+ * 待處理佇列的選取順序(補全文與下游處理共用):tries 升冪 → tier 升冪 → collectedAt 之時刻升冪 → id 升冪。
  *
  * 【tries 擺第一:失敗件排隊末(隊頭防阻塞)】失敗者退回佇列時保留原 collectedAt,若只按 collectedAt 排
  *   就永遠黏在隊頭、每輪重耗名額直到試滿——隊頭被已知會失敗之件(如包裝頁、401／403)占滿,每輪只剩少數名額給其餘件;
  *   下游處理側同一批壞批永遠排隊頭則整條線被擋死。
  * 【tier 次之】來源品質優先;層內 FIFO(先收先處理)。若改為 collectedAt 降冪(最新優先):同層級沒搶到名額者
  *   每輪被更新者擠掉直到過期——對新聞合理,對知識庫是丟棄機制。
- * 【一份比較器】補全文與下游處理共用同一份三段比較:規則若各寫一份,改一處另一處必漂移。
+ * 【collectedAt 以時刻比較】時區表示可不同;未給或無法解析者不與有效時刻比先後,固定排同層(tries、tier 皆同者)之最後。時刻相同者依 id,
+ *   不隨集合之列出順序而異。
+ * 【一份比較器】補全文與下游處理共用同一份比較:規則若各寫一份,改一處另一處必漂移。
  *
  * 【鏈異常另計而同樣排隊尾】程式／環境之逐項鏈異常記於另一欄(如 fetchChainFails),不入判死次數;
  *   排序以兩欄之和(opt.plus),鏈異常者仍排隊尾、不擋隊頭。
@@ -138,7 +140,7 @@ export async function slimTerminalDocs(docs, cfg = {}) {
  * @param {String} [opt.plus] 輸入排序時一併加計之欄位名(鏈異常次數)
  * @returns {Function} 回傳比較器函數 (a:Object, b:Object)=>Number，供 Array.prototype.sort 使用
  * @example
- * let rows = [{ fetchTries: 1, sourceTier: 1, collectedAt: '2026-09-01' }, { fetchTries: 0, sourceTier: 2, collectedAt: '2026-09-02' }]
+ * let rows = [{ id: 'd1', fetchTries: 1, sourceTier: 1, collectedAt: '2026-09-01T00:00:00Z' }, { id: 'd2', fetchTries: 0, sourceTier: 2, collectedAt: '2026-09-02T00:00:00Z' }]
  * console.log(rows.sort(byRetryTierFifo('fetchTries')).map((r) => r.fetchTries))
  * // => [ 0, 1 ]
  */
@@ -151,9 +153,11 @@ export function byRetryTierFifo(triesField = 'fetchTries', opt = {}) {
     const plus = isestr(opt?.plus) ? opt.plus : ''
 
     const n = (r) => (r[triesField] || 0) + (plus ? (r[plus] || 0) : 0)
+    const byCollectedAt = timeOrderOf('collectedAt', { last: true })
     return (a, b) => n(a) - n(b) ||
     (a.sourceTier || 2) - (b.sourceTier || 2) ||
-    cmp(String(a.collectedAt || ''), String(b.collectedAt || ''))
+    byCollectedAt(a, b) ||
+    cmp(strOf(a.id), strOf(b.id))
 }
 
 /**

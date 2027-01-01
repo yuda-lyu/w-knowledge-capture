@@ -12,6 +12,9 @@ import { docTextOf, packText } from '../src/core/stores/docTexts.mjs'
 import { createHealthGates } from '../src/stores/healthRecheck.mjs'
 import { titleKeyOf, refetchMethodOf, judgeArticleRefetch, judgeAbstractRefetch, refetchSources, REFETCH_LEDGER_FILE } from '../src/ops/refetchSources.mjs'
 
+// 時刻之代號(寫入端拒收非帶時差之時刻字串)
+const T0 = '2026-10-05T00:00:00+08:00'
+
 const TMP = path.resolve(`test/_tmp/refetch-${process.pid}`).replace(/\\/g, '/')
 const clock = genClockTZ('Asia/Taipei')
 const ABS = 'We study momentum portfolios in US equities from 1990 to 2020 and find annual excess returns of about seven percent. '.repeat(4).trim()
@@ -98,6 +101,10 @@ describe('unit-capture-refetch', function() {
         assert.equal((await docs.get('dA')).text, undefined, '不改 docs')
         const led = fs.readFileSync(`${TMP}/state/${REFETCH_LEDGER_FILE}`, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
         assert.deepEqual(led.map((x) => [x.id, x.outcome]).sort(), [['dA', 'archived'], ['dB', 'not-found'], ['dC', 'archived'], ['dD', 'fetch-failed']])
+        const ledA = led.find((x) => x.id === 'dA')
+        assert.ok(Number.isFinite(Date.parse(ledA.at)), '帳列帶時刻')
+        assert.deepEqual(ledA, { at: ledA.at, id: 'dA', method: 'arxiv', outcome: 'archived', why: '', chars: a.text.length }, '帳列各欄')
+        assert.equal(led.find((x) => x.id === 'dD').chars, 0, '未取得原文者字數為 0')
         // 重跑:已另存者不再列、帳上有結論者略過;retry 只重試 fetch-failed(抓取或端點失敗);retry 'all' 連同內容判定(not-found 等)
         //   (內容判定之結論以同一網址再抓多半同一結果,不應隨 retry 一併重試)
         calls.length = 0
@@ -118,7 +125,7 @@ describe('unit-capture-refetch', function() {
         // f1 帳上無列、f2 記為另存失敗而原文在、f3 已有結論、f4 為瘦身所另存、f5～f7 為摘要類(依 arXiv 編號、DOI、題名重取者各一)
         const docTexts = memStore([saved('f1', 'refetch:article'), saved('f2', 'refetch:article'), saved('f3', 'refetch:article'), saved('f4', 'article'), saved('f5', 'refetch:arxiv'), saved('f6', 'refetch:openalex'), saved('f7', 'refetch:openalex')])
         fs.mkdirSync(state, { recursive: true })
-        fs.writeFileSync(`${state}/${REFETCH_LEDGER_FILE}`, [['f2', 'fetch-failed'], ['f3', 'archived']].map(([id, outcome]) => JSON.stringify({ at: 'T0', id, method: 'article', outcome })).join('\n') + '\n')
+        fs.writeFileSync(`${state}/${REFETCH_LEDGER_FILE}`, [['f2', 'fetch-failed'], ['f3', 'archived']].map(([id, outcome]) => JSON.stringify({ at: T0, id, method: 'article', outcome })).join('\n') + '\n')
         const calls = []
         const refetch = Object.fromEntries(['arxiv', 'openalexDoi', 'openalexTitle', 'article'].map((k) => [k, async (x) => {
             calls.push([k, x])
@@ -160,6 +167,27 @@ describe('unit-capture-refetch', function() {
             const r = await refetchSources({ stores: { docs, docTexts: memStore([]) }, dirs: { state: `${TMP}/state-gone-${gone}` }, clock, settings: settingsOf({ standards: { minTextChars: 300 } }), refetch }, { apply: true })
             assert.deepEqual([r.outcomes, writes, docs._dump().length], [{ archived: 1 }, [], gone ? 0 : 1])
         }
+    })
+
+    it('處置帳之資料夾建不起來(其位置為既有之檔)→ 於任何抓取與寫入之前拋出:原文先另存而後記帳,不先擋即留下已另存而沒有結論者', async () => {
+        const state = `${TMP}/state-blocked`
+        fs.writeFileSync(state, 'x')
+        const docs = memStore([{ id: 'h1', status: 'noted', textFrom: 'article', url: 'https://e.com/h1', title: '台股動量策略之長期實證研究', paraKeysNoText: true }])
+        const docTexts = memStore([])
+        const before = JSON.stringify(docs._dump())
+        let calls = 0
+        const refetch = {
+            article: async () => {
+                calls++
+                return { ok: true, title: 'x', content: BODY('台股動量策略之長期實證研究') }
+            }
+        }
+        const run = (dir) => refetchSources({ stores: { docs, docTexts }, dirs: { state: dir }, clock, settings: settingsOf({ standards: { minTextChars: 300 } }), refetch }, { apply: true })
+        await assert.rejects(() => run(state))
+        assert.deepEqual([calls, docTexts._dump().length, JSON.stringify(docs._dump()) === before], [0, 0, true])
+        // 對照:資料夾可建者照常另存並記帳
+        assert.deepEqual((await run(`${TMP}/state-free`)).outcomes, { archived: 1 })
+        assert.deepEqual([calls, docTexts._dump().length], [1, 1])
     })
 
     it('對象之定義:有筆記集合(stores.notes)時限於被筆記引用之 noted 文件;筆記集合可缺,缺時對象為全部無原文之 noted 文件(有原文者、非 noted 者不列),apply 照常另存', async () => {

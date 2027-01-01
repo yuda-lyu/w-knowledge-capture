@@ -70,8 +70,10 @@ export function listProcessesWin() {
         "Get-CimInstance Win32_Process | Select-Object Name,ProcessId,ParentProcessId,@{n='Created';e={ if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' } }}," +
         "@{n='CommandLine';e={ if ($_.Name -match '^(node|chrome|camoufox)\\.exe$') { $_.CommandLine } else { '' } }} | " +
         'ConvertTo-Json -Compress -Depth 2'
+    // 以完整路徑啟動:只給程式名者先找目前資料夾,同名之他檔會被執行
+    const exe = path.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     return new Promise((resolve, reject) => {
-        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
+        execFile(exe, ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
             if (err) return reject(err)
             let j = []
             try {
@@ -161,6 +163,7 @@ export async function sweepOrphanBrowsers(opt = {}) {
     const filter = funOf(rd, 'filter')
     const tmpDir = rd.strictPath('tmpDir', os.tmpdir(), { nonBlank: true })
     const removeDir = funOf(rd, 'removeDir') || ((d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 2 }))
+    const tmpRoot = path.resolve(tmpDir).toLowerCase() // 先於列行程之等待定案
     const profiles = { removed: [], failed: [] }
     if (!ownList && process.platform !== 'win32') return { scanned: 0, orphans: [], killed: [], failed: [], profiles, skipped: '非 Windows：不動作' }
     const procs = await list()
@@ -184,7 +187,6 @@ export async function sweepOrphanBrowsers(opt = {}) {
         else killed.push(o)
     }
     // 已回驗殺除之孤兒 Chrome:刪其暫存 profile(只限暫存目錄之直屬子目錄且帶 Playwright 前綴;刪後回驗)
-    const tmpRoot = path.resolve(tmpDir).toLowerCase()
     for (const o of killed) {
         if (!o.profileDir) continue
         const abs = path.resolve(o.profileDir)

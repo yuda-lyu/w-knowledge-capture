@@ -33,7 +33,7 @@ import { DOC_TEXT_STATUSES, archiveDocText, docTextOf } from '../core/stores/doc
 import { STATUS } from '../core/standards/verdict.mjs'
 import { createHealthGates, planHealthRecheck, planDeadRecheck, GATE_DEAD_CLASSES } from '../stores/healthRecheck.mjs'
 import { paraKeysOf, contentIndexIfBuilt } from '../stores/contentIndex.mjs'
-import { cmp } from '../core/util/values.mjs'
+import { cmp, timeOrderOf } from '../core/util/values.mjs'
 import { errText } from '../core/util/errText.mjs'
 import { strictReader, countOf, boolOf, strListOf, chainOf } from '../core/captureOptions.mjs'
 import { GATE_USES, readSettings, usingSettings, checkChainSettings } from '../core/settingsUse.mjs'
@@ -56,6 +56,11 @@ const HEALTH_RECHECK_PER_RUN = 500
 const PARA_KEYS_PER_RUN = 2000
 /** 報告中列出之未能判定 id 上限 */
 const LIST_MAX = 20
+/** 存量重判與補算之處理次序:時刻欄升冪(未給或無法解析者排最前)、id */
+const byTimeThenId = (field) => {
+    const byTime = timeOrderOf(field)
+    return (a, b) => byTime(a, b) || cmp(String(a.id), String(b.id))
+}
 /** 重判分流之說明(日誌用) */
 const ROUTE_LABELS = { final: '終態（dead）', browser: '瀏覽器佇列', refetch: '補全文佇列（feed 退路不成立，重抓）', retry: '補全文佇列（自訂抓取器重試）' }
 
@@ -132,7 +137,7 @@ export const mwRecheckHealth = (opt = {}) => {
             const nowIso = clock?.iso8?.() || ''
             const due = (await allDocsOf(msg, stores.docs))
                 .filter((d) => d.status === 'raw' && d.healthV !== gates.version)
-                .sort((a, b) => cmp(String(a.rawAt || ''), String(b.rawAt || '')) || cmp(String(a.id), String(b.id)))
+                .sort(byTimeThenId('rawAt'))
             const undetermined = []
             const routed = { final: 0, browser: 0, refetch: 0, retry: 0 }
             let written = 0
@@ -178,7 +183,7 @@ export const mwRecheckHealth = (opt = {}) => {
             // 內容類 dead 依版重判(檔頭):與 raw 重判共用每輪名額;依據取 docs 或 docTexts(瘦身後)
             const deadDue = (await allDocsOf(msg, stores.docs))
                 .filter((d) => d.status === 'dead' && d.healthV && d.healthV !== gates.version && GATE_DEAD_CLASSES.includes(d.deadClass))
-                .sort((a, b) => cmp(String(a.deadAt || ''), String(b.deadAt || '')) || cmp(String(a.id), String(b.id)))
+                .sort(byTimeThenId('deadAt'))
             let deadRevived = 0
             let deadKept = 0
             let deadLeft = 0
@@ -280,7 +285,7 @@ export const mwFillParaKeys = (opt = {}) => {
             const docs = use.sameContent === false ? [] : await allDocsOf(msg, stores.docs)
             const due = docs
                 .filter((d) => d.status === 'noted' && !Array.isArray(d.paraKeys) && !d.paraKeysNoText)
-                .sort((a, b) => cmp(String(a.notedAt || ''), String(b.notedAt || '')) || cmp(String(a.id), String(b.id)))
+                .sort(byTimeThenId('notedAt'))
             let filled = 0
             let noText = 0
             let reserveCut = false // 是否因保留而停(逾整輪預算者不是)
